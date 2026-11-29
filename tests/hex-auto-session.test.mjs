@@ -55,3 +55,14 @@ test('auto session hides cleanly without guessing a pick if cursor was outside t
  session.onDetection({visible:false,foreground:true,now:2000});
  assert.deepEqual(session.onDetection({visible:false,foreground:true,now:2600}),{action:'hide',reason:'closed'});
 });
+
+test('reset drops a previous game’s offers and cursor pick when the next game starts',()=>{
+ const session=createHexAutoSession({closeConfirmFrames:2});
+ const slots=[{slot:0,id:1156},{slot:1,id:1030},{slot:2,id:1048}];
+ session.onDetection({visible:true,slots,foreground:true,now:1000});
+ assert.equal(session.noteCursor({x:960,y:540},bounds,1100),1);
+ session.reset();
+ assert.equal(session.snapshot().lastCardSlot,null);
+ assert.equal(session.onDetection({visible:false,foreground:true,now:1200}).action,'noop');
+ assert.equal(session.onDetection({visible:true,slots,foreground:true,now:1300}).action,'show');
+});

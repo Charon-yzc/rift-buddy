@@ -546,7 +546,9 @@ async function boot(){
   const activeLive=latestLive?.available?latestLive:observedGuideLive?.available?observedGuideLive:null;
   const snap=hexRounds.snapshot();
   const mode=activeLive?.mode||latestClient.mode?.id||own?.mode||actualGuideSelection()?.mode||(snap.live?.hero?'hex':null);
-  const maybeMayhemMap=!mode&&(activeLive?.mapId===12||latestClient.game?.mapId===12||['ARAM','KIWI'].includes(latestClient.game?.gameMode));
+  // With elevated WeGame and disconnected LCU, Live Client can report Mayhem as ARAM/map 12.
+  // Passive OCR only triggers when at least two aligned augment titles appear.
+  const maybeMayhemMap=!mode&&!latestClient.connected&&activeLive?.mapId===12;
   const inPlay=['GameStart','InProgress','Reconnect'].includes(latestClient.phase)||!!activeLive||observedGuideActive===true;
   const inHexGame=(mode==='hex'||maybeMayhemMap)&&inPlay;
   const foreground=!!(observedWindows?.game&&!observedWindows.game.minimized&&observedWindows.game.foreground);

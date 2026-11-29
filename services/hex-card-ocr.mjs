@@ -4,7 +4,7 @@ import path from 'node:path';
 import {execFile,spawn} from 'node:child_process';
 
 const OCR_PS_SCRIPT=`
-param([string[]]$Files)
+param([Parameter(ValueFromRemainingArguments=$true)][string[]]$Files)
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
@@ -119,7 +119,8 @@ while ($true) {
 `;
 
 export function createPersistentOcrWorker(){
- let proc=null,dir=null,frameSeq=0,readyPromise=null,buffer='',pending=null,disposed=false;
+ let proc=null,dir=null,frameSeq=0,readyPromise=null,pending=null,disposed=false;
+ let generation=0,requestQueue=Promise.resolve();
 
  function failPending(err){
   if(!pending)return;
@@ -127,21 +128,37 @@ export function createPersistentOcrWorker(){
  }
 
  async function ensureStarted(){
+  const gen=generation;
   if(disposed||process.platform!=='win32')return false;
   if(proc&&!proc.killed&&readyPromise)return readyPromise;
   if(!dir){
-   dir=await fs.mkdtemp(path.join(os.tmpdir(),'rift-hex-ocr-worker-'));
-   await fs.writeFile(path.join(dir,'worker.ps1'),OCR_WORKER_PS,'utf8');
+   const newDir=await fs.mkdtemp(path.join(os.tmpdir(),'rift-hex-ocr-worker-'));
+   try{
+    if(disposed||gen!==generation)return false;
+    await fs.writeFile(path.join(newDir,'worker.ps1'),OCR_WORKER_PS,'utf8');
+    if(disposed||gen!==generation)return false;
+    dir=newDir;
+   }finally{
+    if(dir!==newDir)await fs.rm(newDir,{recursive:true,force:true}).catch(()=>{});
+   }
   }
-  buffer='';
   const scriptPath=path.join(dir,'worker.ps1');
   readyPromise=new Promise((resolve)=>{
    let settled=false;
    const done=ok=>{if(!settled){settled=true;resolve(ok);}};
-   const startTimer=setTimeout(()=>done(false),5000);
-   proc=spawn('powershell.exe',['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',scriptPath],{windowsHide:true,stdio:['pipe','pipe','ignore']});
-   proc.stdout.setEncoding('utf8');
-   proc.stdout.on('data',chunk=>{
+   const child=spawn('powershell.exe',['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',scriptPath],{windowsHide:true,stdio:['pipe','pipe','ignore']});
+   proc=child;
+   let buffer='';
+   const startTimer=setTimeout(()=>{
+    if(proc===child){
+     try{child.kill();}catch{}
+     proc=null;readyPromise=null;
+    }
+    done(false);
+   },5000);
+   child.stdout.setEncoding('utf8');
+   child.stdout.on('data',chunk=>{
+    if(proc!==child)return;
     buffer+=chunk;
     let idx;
     while((idx=buffer.indexOf('\n'))>=0){
@@ -158,48 +175,67 @@ export function createPersistentOcrWorker(){
      }
     }
    });
-   proc.once('exit',()=>{
+   child.once('exit',()=>{
     clearTimeout(startTimer);done(false);
-    failPending(Error('OCR worker exited'));
-    proc=null;readyPromise=null;
+    if(proc===child){
+     proc=null;readyPromise=null;
+     failPending(Error('OCR worker exited'));
+    }
    });
-   proc.once('error',()=>{
+   child.once('error',()=>{
     clearTimeout(startTimer);done(false);
-    failPending(Error('OCR worker spawn error'));
-    proc=null;readyPromise=null;
+    if(proc===child){
+     proc=null;readyPromise=null;
+     failPending(Error('OCR worker spawn error'));
+    }
    });
   });
   return readyPromise;
  }
 
- async function recognizeLines(pngBuffer,{timeoutMs=1800}={}){
-  if(disposed||process.platform!=='win32'||!Buffer.isBuffer(pngBuffer)||!pngBuffer.length)return [];
-  const ok=await ensureStarted();
-  if(!ok||!proc||proc.killed||!dir)return [];
-  const imgFile=path.join(dir,`frame-${(frameSeq++)&1}.png`);
-  await fs.writeFile(imgFile,pngBuffer);
-  return new Promise(resolve=>{
-   const timer=setTimeout(()=>{
-    pending=null;
-    try{proc?.kill();}catch{}
-    proc=null;readyPromise=null;
-    resolve([]);
-   },timeoutMs);
-   pending={resolve,reject:()=>resolve([]),timer};
-   try{proc.stdin.write(imgFile+'\n');}catch{clearTimeout(timer);pending=null;resolve([]);}
-  });
+ function recognizeLines(pngBuffer,{timeoutMs=1800}={}){
+  const gen=generation;
+  const exec=async()=>{
+   if(disposed||gen!==generation||process.platform!=='win32'||!Buffer.isBuffer(pngBuffer)||!pngBuffer.length)return [];
+   const ok=await ensureStarted();
+   if(!ok||gen!==generation||!proc||proc.killed||!dir)return [];
+   const child=proc;
+   const imgFile=path.join(dir,`frame-${(frameSeq++)&1}.png`);
+   await fs.writeFile(imgFile,pngBuffer);
+   if(proc!==child||gen!==generation)return [];
+   return new Promise(resolve=>{
+    const req={resolve,reject:()=>resolve([]),timer:null};
+    req.timer=setTimeout(()=>{
+     if(pending!==req)return;
+     pending=null;
+     if(proc===child){
+      try{child.kill();}catch{}
+      proc=null;readyPromise=null;
+     }
+     resolve([]);
+    },timeoutMs);
+    pending=req;
+    try{child.stdin.write(imgFile+'\n');}catch{clearTimeout(req.timer);pending=null;resolve([]);}
+   });
+  };
+  const run=requestQueue.then(exec,exec);
+  requestQueue=run.catch(()=>{});
+  return run;
  }
 
  async function stop(){
-  failPending(Error('OCR worker stopped'));
-  if(proc&&!proc.killed){
-   try{proc.stdin.write('EXIT\n');}catch{}
-   setTimeout(()=>{try{proc?.kill();}catch{}},250).unref?.();
-  }
+  generation++;
+  const target=proc;
   proc=null;readyPromise=null;
+  failPending(Error('OCR worker stopped'));
+  if(target&&!target.killed){
+   try{target.stdin.write('EXIT\n');}catch{}
+   setTimeout(()=>{try{target.kill();}catch{}},250).unref?.();
+  }
  }
 
  async function destroy(){
+  generation++;
   disposed=true;
   await stop();
   if(dir){const d=dir;dir=null;await fs.rm(d,{recursive:true,force:true}).catch(()=>{});}

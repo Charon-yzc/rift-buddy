@@ -31,11 +31,14 @@ const server=http.createServer(async(req,res)=>{
    res.writeHead(200,{'Content-Type':types['.json'],'Cache-Control':'no-store'});res.end(JSON.stringify({data,state:defaultState(),desktop:false,version:manifest.version+'-preview'}));return;
   }
   const resource=url.pathname==='/'?'/src/index.html':decodeURIComponent(url.pathname);
-  const allowed=['/src/','/data/images/','/assets/'];
-  if(!allowed.some(p=>resource.startsWith(p))){res.writeHead(404);res.end('Not found');return;}
   const filename=path.resolve(root,'.'+resource);
-  if(!filename.startsWith(root+path.sep)){res.writeHead(403);res.end();return;}
-  const bytes=await fs.readFile(filename);res.writeHead(200,{'Content-Type':types[path.extname(filename)]||'application/octet-stream','Cache-Control':'no-cache'});res.end(bytes);
+  const allowedDirs=['src','data/images','assets'].map(d=>path.resolve(root,d)+path.sep);
+  const allowedFile=path.resolve(root,'data/hex-hero-observations.json');
+  const inAllowedDir=file=>allowedDirs.some(d=>file.startsWith(d));
+  if(!inAllowedDir(filename)&&filename!==allowedFile){res.writeHead(404);res.end('Not found');return;}
+  const realFile=await fs.realpath(filename);
+  if(!inAllowedDir(realFile)&&realFile!==await fs.realpath(allowedFile)){res.writeHead(403);res.end();return;}
+  const bytes=await fs.readFile(realFile);res.writeHead(200,{'Content-Type':types[path.extname(filename)]||'application/octet-stream','Cache-Control':'no-cache'});res.end(bytes);
  }catch{res.writeHead(404);res.end('Not found');}
 });
 server.listen(Number(process.env.PORT)||4173,'127.0.0.1',()=>console.log('Preview ready at http://127.0.0.1:4173/src/index.html'));

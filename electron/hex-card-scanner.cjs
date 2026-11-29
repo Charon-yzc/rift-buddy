@@ -12,8 +12,10 @@ const {pathToFileURL}=require('node:url');
 module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getGameBounds,isQuitting,onPick=async()=>{},onResult=()=>{},diagnostic=()=>{}}){
  const {BrowserWindow,ipcMain,screen,desktopCapturer,nativeImage}=require('electron');
  let win=null,ready=false,hudWin=null,hudReady=false;
+ let overlayWanted=false,overlayManual=false;
  let templates=null,templateVersion=null,lastResult=null,lastHud=null,lastGeometry=null,scanning=false;
  let depsCache=null,ocrWorker=null,autoSession=null,watchTimer=null,cursorTimer=null,toastTimer=null;
+ let ctxVersion=0;
  let ctx={active:false,foreground:false,gameId:null,hero:null};
 
  async function loadDeps(){
@@ -81,8 +83,9 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getG
   return {x,y,width,height};
  }
 
- function showOverlay(result,kind='cards',geometry=null){
+ function showOverlay(result,kind='cards',geometry=null,{manual=false}={}){
   clearTimeout(toastTimer);toastTimer=null;
+  overlayWanted=true;overlayManual=!!manual;
   lastResult=result;
   if(kind==='cards'&&geometry)lastGeometry=geometry;
   const bounds=overlayBounds(kind,kind==='cards'?(geometry||lastGeometry):null);
@@ -100,13 +103,13 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getG
    win.webContents.on('will-navigate',(event,next)=>{if(next!==url)event.preventDefault();});
    win.once('ready-to-show',()=>{
     ready=true;
-    if(win&&!win.isDestroyed()&&lastResult){
+    if(win&&!win.isDestroyed()&&overlayWanted&&lastResult&&(overlayManual||(ctx.active&&ctx.foreground))){
      win.setAlwaysOnTop(true,'screen-saver');
      win.webContents.send('hex-scan-update',lastResult);
      win.showInactive();
     }
    });
-   win.on('close',event=>{if(!isQuitting()){event.preventDefault();win.hide();}});
+   win.on('close',event=>{if(!isQuitting()){event.preventDefault();hideOverlay();}});
    win.on('closed',()=>{win=null;ready=false;});
    win.loadFile(path.join(root,'src/hex-scan.html'));
    return;
@@ -117,8 +120,12 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getG
   if(ready){win.webContents.send('hex-scan-update',lastResult);win.showInactive();}
  }
 
- function hideOverlay(){clearTimeout(toastTimer);toastTimer=null;lastGeometry=null;if(win&&!win.isDestroyed())win.hide();}
- function hideHud(){if(hudWin&&!hudWin.isDestroyed())hudWin.hide();}
+ function hideOverlay(){
+  clearTimeout(toastTimer);toastTimer=null;
+  overlayWanted=false;overlayManual=false;lastResult=null;lastGeometry=null;
+  if(win&&!win.isDestroyed())win.hide();
+ }
+ function hideHud(){lastHud=null;if(hudWin&&!hudWin.isDestroyed())hudWin.hide();}
  function hide(){hideOverlay();hideHud();}
 
  async function syncHud(){
@@ -127,7 +134,9 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getG
   const hero=ctx.hero||getHero();
   if(!hero||!owned.length){hideHud();return;}
   try{
+   const hudVersion=ctxVersion;
    const {tiers}=await loadDeps();
+   if(hudVersion!==ctxVersion||!ctx.active||!ctx.foreground||isQuitting())return;
    const data=getData();
    const plan=tiers.buildHexOwnedEquipmentPlan({data,hero,owned});
    if(!plan.ownedAugments.length){hideHud();return;}
@@ -147,7 +156,7 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getG
     hudWin.webContents.on('will-navigate',(event,next)=>{if(next!==url)event.preventDefault();});
     hudWin.once('ready-to-show',()=>{
      hudReady=true;
-     if(hudWin&&!hudWin.isDestroyed()&&lastHud&&ctx.active&&ctx.foreground){
+     if(hudWin&&!hudWin.isDestroyed()&&lastHud&&ctx.active&&ctx.foreground&&!isQuitting()){
       hudWin.setAlwaysOnTop(true,'screen-saver');
       hudWin.webContents.send('hex-hud-update',lastHud);
       hudWin.showInactive();
@@ -296,7 +305,7 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getG
   try{
    const img=await captureGameImage(imagePath);
    const {result,geometry}=await detectFromImage(img,{hero,owned,forceFallback:true});
-   if(show)showOverlay(result,'cards',geometry);
+   if(show)showOverlay(result,'cards',geometry,{manual:true});
    onResult(result);
    return result;
   }catch(error){
@@ -311,13 +320,18 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getG
   if(scanning||!ctx.active||!ctx.foreground||isQuitting())return;
   const game=getGameBounds();
   if(!game||game.width<320||game.height<200)return;
+  const tickVersion=ctxVersion;
+  const stillCurrent=()=>ctxVersion===tickVersion&&ctx.active&&ctx.foreground&&!isQuitting();
   scanning=true;
   try{
    await loadDeps();
+   if(!stillCurrent())return;
    const img=await captureGameImage(null);
+   if(!stillCurrent())return;
    const hero=ctx.hero||getHero();
    const owned=getOwned();
    const {visible,geometry,result}=await detectFromImage(img,{hero,owned,forceFallback:false});
+   if(!stillCurrent())return;
 
    if(visible){
     if(geometry)lastGeometry=geometry;
@@ -331,7 +345,9 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getG
     if(action.action==='picked'){
      const pickHero=ctx.hero||getHero();
      await onPick(action.id,pickHero);
+     if(!stillCurrent())return;
      await syncHud();
+     if(!stillCurrent())return;
      const aug=getData().augments?.find(a=>a.id===action.id);
      if(aug){
       showOverlay({kind:'picked',id:aug.id,name:aug.name,images:getData().imageOverrides||{}},'picked');
@@ -379,15 +395,23 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getG
  }
 
  function setContext(next={}){
-  const changedGame=next.gameId!==ctx.gameId||next.active!==ctx.active;
+  const gameIdChanged=(next.gameId||null)!==ctx.gameId;
+  const deactivated=ctx.active&&!next.active;
+  if(gameIdChanged||ctx.active!==!!next.active||ctx.foreground!==!!next.foreground){
+   ctxVersion++;
+   hideHud();
+  }
   ctx={active:!!next.active,foreground:!!next.foreground,gameId:next.gameId||null,hero:next.hero||null};
-  if(changedGame&&!ctx.active){
-   autoSession?.reset();lastGeometry=null;hide();
+  if(gameIdChanged||deactivated){
+   autoSession?.reset();
+   hideOverlay();
+   if(!ctx.active)hideHud();
   }else if(autoSession&&!ctx.foreground){
    const action=autoSession.onDetection({visible:false,foreground:false});
    if(action.action==='hide')hideOverlay();
    hideHud();
-  }else if(ctx.active&&ctx.foreground){
+  }
+  if(ctx.active&&ctx.foreground){
    syncHud().catch(()=>{});
   }
   syncTimers();

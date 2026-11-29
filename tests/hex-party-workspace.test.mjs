@@ -10,6 +10,8 @@ import {preparationEquipment} from '../src/core/complete-gear.mjs';
 import {configurationChoices} from '../src/core/configuration-choices.mjs';
 import {validatePreparation} from '../src/core/preparation.mjs';
 import {hexPartyCells,hexPartyDraft} from '../src/core/hex-party-draft.mjs';
+import {hexDraftProfile} from '../src/core/hex-draft-profiles.mjs';
+import {characterSourceURL,dataDragonMechanicURL} from '../src/core/mechanic-source.mjs';
 import {hexChampionStatistics,normalizeHexChampionStatistics} from '../src/core/hex-champion-statistics.mjs';
 import {pickEligibilityContext} from '../src/core/pick-eligibility.mjs';
 import {hexDraftView} from '../src/hex-draft-view.mjs';
@@ -30,6 +32,19 @@ test('fresh local eligibility does not borrow ownership for friends, and stale r
  let model=hexPartyDraft({data,client:c});assert(model.lineups.every(r=>r.members.find(p=>p.self).hero.id==='Lux'));assert(model.lineups.some(r=>r.members.some(p=>!p.self&&p.hero.id==='Xerath')));assert(!model.lineups.some(r=>r.members.some(p=>p.hero.id==='Malphite')));
  c.eligibility.receivedAt=new Date(Date.now()-60000).toISOString();model=hexPartyDraft({data,client:c});assert(model.lineups.some(r=>r.members.some(p=>p.hero.id==='Malphite')));
  for(const next of [{...c,connected:false},{...c,phase:'InProgress'},{...c,mode:{id:'rift'}}])assert.equal(hexPartyDraft({data,client:next}).lineups.length,0);
+});
+test('16.23 carries forward an unchanged reviewed kit and keeps changed source content pending',()=>{
+ const hero=structuredClone(reviewedHex.champions.find(h=>h.id==='Malphite'));
+ const reviewed=hexDraftProfile(hero,'16.21');
+ assert.equal(reviewed?.traits.frontline,true);
+ const patch='16.23',version=`${patch}.1`;
+ Object.assign(hero.mechanicSource,{
+  patch,version,dataDragonURL:dataDragonMechanicURL(version),
+  character:{...hero.mechanicSource.character,url:characterSourceURL(patch,hero.id)},
+ });
+ assert.deepEqual(hexDraftProfile(hero,patch),reviewed);
+ hero.mechanicSource.character.sha256='0'.repeat(64);
+ assert.equal(hexDraftProfile(hero,patch),null);
 });
 test('unavailable current statistics never turn archived percentages into current hero or team rates',()=>{
  const unavailable={...data,augmentError:'offline'};assert.equal(hexChampionStatistics(unavailable),null);const html=hexDraftView({data:unavailable,client:client()});
