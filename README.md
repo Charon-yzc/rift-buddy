@@ -9,12 +9,12 @@
 
 <p align="center"><strong>选人有搭子，进局有参考。</strong><br>阵容推荐 · 分路配置 · 局内小窗 · 海克斯大乱斗</p>
 <p align="center">
-  <a href="https://room.riftbuddy.dpdns.org/downloads/v1.0.2/RiftBuddy-1.0.2-Setup.exe"><strong>↓ 下载 Windows 版</strong></a>　 ·　
+  <a href="https://room.riftbuddy.dpdns.org/downloads/v1.0.3/RiftBuddy-1.0.3-Setup.exe"><strong>↓ 下载 Windows 版</strong></a>　 ·　
   <a href="https://room.riftbuddy.dpdns.org/downloads/">浏览官网</a>　 ·　
-  <a href="https://github.com/Legender134/rift-buddy/releases/tag/v1.0.2">GitHub 下载</a>　 ·　
-  <a href="https://gitee.com/legender134/rift-buddy/releases/v1.0.2">Gitee 镜像</a>
+  <a href="https://github.com/Legender134/rift-buddy/releases/tag/v1.0.3">GitHub 下载</a>　 ·　
+  <a href="https://gitee.com/legender134/rift-buddy/releases/v1.0.3">Gitee 镜像</a>
 </p>
-<p align="center"><sub>1.0.2 正式版 · Windows x64 · 免费使用 · 无需注册助手账号</sub></p>
+<p align="center"><sub>1.0.3 正式版 · Windows x64 · 免费使用 · 无需注册助手账号</sub></p>
 
 ---
 
@@ -112,15 +112,16 @@
 2. **进选人，点头像。** 在侧栏查看阵容，点本人英雄预选并准备配置，再去客户端确认锁定。
 3. **无边框，抬眼看。** 进局前按提示切换无边框，游戏中用小窗查看参考。
 
-**下载 1.0.2 正式版** → [完整安装包（约 143 MiB）](https://room.riftbuddy.dpdns.org/downloads/v1.0.2/RiftBuddy-1.0.2-Setup.exe) · [GitHub](https://github.com/Legender134/rift-buddy/releases/tag/v1.0.2) · [Gitee](https://gitee.com/legender134/rift-buddy/releases/v1.0.2) · [SHA-256 校验](https://room.riftbuddy.dpdns.org/downloads/v1.0.2/SHA256SUMS-1.0.2.txt)
+**下载 1.0.3 正式版** → [完整安装包（约 143 MiB）](https://room.riftbuddy.dpdns.org/downloads/v1.0.3/RiftBuddy-1.0.3-Setup.exe) · [GitHub](https://github.com/Legender134/rift-buddy/releases/tag/v1.0.3) · [Gitee](https://gitee.com/legender134/rift-buddy/releases/v1.0.3) · [SHA-256 校验](https://room.riftbuddy.dpdns.org/downloads/v1.0.3/SHA256SUMS-1.0.3.txt)
 
 <details>
 <summary><strong>已经安装？查看增量更新与镜像下载说明</strong></summary>
 
 在「数据与连接 → 软件更新」检查更新。适用的补丁会在助手退出后后台安装，完成后自动打开新版，保留收藏和个人配置。
 
-- **1.0.1 → 1.0.2**：[专用增量补丁（约 344 KiB）](https://room.riftbuddy.dpdns.org/downloads/v1.0.2/RiftBuddy-1.0.2-From-1.0.1-Update.exe)。
-- **1.0.0 → 1.0.2**：[专用增量补丁（约 760 KiB）](https://room.riftbuddy.dpdns.org/downloads/v1.0.2/RiftBuddy-1.0.2-From-1.0.0-Update.exe)。仅适用于对应旧版本，其他版本请使用完整包。
+- **1.0.2 → 1.0.3**：[专用增量补丁（约 310 KiB）](https://room.riftbuddy.dpdns.org/downloads/v1.0.3/RiftBuddy-1.0.3-From-1.0.2-Update.exe)。
+- **1.0.1 → 1.0.3**：[专用增量补丁（约 364 KiB）](https://room.riftbuddy.dpdns.org/downloads/v1.0.3/RiftBuddy-1.0.3-From-1.0.1-Update.exe)。
+- **1.0.0 → 1.0.3**：[专用增量补丁（约 778 KiB）](https://room.riftbuddy.dpdns.org/downloads/v1.0.3/RiftBuddy-1.0.3-From-1.0.0-Update.exe)。仅适用于对应旧版本，其他版本请使用完整包。
 - **Gitee 手动下载**：将全部分卷与 `Merge.cmd` 放在同一文件夹，运行 `Merge.cmd` 合并生成完整安装包。
 
 </details>
@@ -159,7 +160,7 @@ pnpm start
 
 提交前运行 `pnpm test`、`pnpm check`，并按改动验证打包后的应用。Electron 主进程与预加载在 `electron/`，界面在 `src/`，共享推荐逻辑在 `src/core/`。
 
-README 下载入口指向已发布的 **1.0.2**，`main` 可能包含发布后的文档或开发改动。
+README 下载入口指向已发布的 **1.0.3**，`main` 可能包含发布后的文档或开发改动。
 
 </details>
 
