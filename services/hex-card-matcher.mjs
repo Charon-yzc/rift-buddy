@@ -326,3 +326,183 @@ export function fuseCardRecognition(iconResult,ocrText,augments,{preferIds=null}
   candidates:mergedCandidates,
  };
 }
+
+function matchOcrCandidateText(text,augments,{preferIds=null}={}){
+ const clean=normalizeName(text);
+ if(clean.length<2||clean.length>18)return null;
+ const matches=matchAugmentByText(clean,augments,4);
+ if(!matches.length)return null;
+ // For 2-char names, require an exact normalized match so random 2-char UI labels never false-positive.
+ // For 3+ char names, tolerate minor OCR typos (>= 0.62 Dice) and break ties with champion-relevant preferIds.
+ const minScore=clean.length<=2?0.99:0.62;
+ const viable=matches.filter(m=>{
+  const targetLen=normalizeName(m.name).length;
+  const req=Math.min(clean.length,targetLen)<=2?0.99:minScore;
+  return m.score>=req;
+ });
+ if(!viable.length)return null;
+ const topScore=viable[0].score;
+ const tied=viable.filter(m=>topScore-m.score<=0.02);
+ const chosen=(preferIds&&tied.find(m=>preferIds.has(m.id)))||tied[0];
+ return {id:chosen.id,name:chosen.name,score:chosen.score,candidates:viable.slice(0,4),text:String(text||'').trim()};
+}
+
+function buildOcrSlot(slotIdx,hit){
+ if(!hit)return null;
+ return {
+  slot:slotIdx,
+  id:hit.id,
+  confidence:hit.score>=0.85?'high':'medium',
+  method:'ocr',
+  iconScore:null,
+  ocrText:hit.text,
+  ocrScore:hit.score,
+  candidates:hit.candidates||[{id:hit.id,name:hit.name,score:hit.score}],
+ };
+}
+
+// Detects the 3-card ARAM: Mayhem augment offer directly from wide-band WinRT OCR lines
+// with pixel bounding boxes. Independent of resolution, DPI, aspect ratio, or HUD scale.
+// Returns exact pixel + normalized card geometry so overlays anchor pixel-perfectly above
+// the real in-game cards and targeted icon rescue can fill any single OCR-missed slot.
+export function detectAugmentOffersFromOcrLines(lines,augments,{imageWidth=1920,imageHeight=1080,preferIds=null}={}){
+ const W=Math.max(1,Number(imageWidth)||1920),H=Math.max(1,Number(imageHeight)||1080);
+ const empty={visible:false,slots:[],missingSlots:[0,1,2],geometry:null};
+ if(!Array.isArray(lines)||!lines.length||!Array.isArray(augments)||!augments.length)return empty;
+
+ const validLines=lines
+  .map(l=>({
+   text:String(l?.text||'').trim(),
+   x:Number(l?.x)||0,y:Number(l?.y)||0,
+   width:Math.max(1,Number(l?.width)||0),height:Math.max(1,Number(l?.height)||0),
+  }))
+  .filter(l=>{
+   if(!l.text)return false;
+   const cx=l.x+l.width/2,cy=l.y+l.height/2;
+   return cx>=W*0.06&&cx<=W*0.94&&cy>=H*0.14&&cy<=H*0.78&&l.height>=8&&l.height<=H*0.09;
+  });
+ if(!validLines.length)return empty;
+
+ // Build candidate title hits from single lines AND vertically-wrapped 2-line titles.
+ const rawHits=[];
+ for(let i=0;i<validLines.length;i++){
+  const a=validLines[i];
+  const m=matchOcrCandidateText(a.text,augments,{preferIds});
+  if(m){
+   rawHits.push({...m,cx:a.x+a.width/2,cy:a.y+a.height/2,x:a.x,y:a.y,width:a.width,height:a.height,span:1});
+  }
+  for(let j=0;j<validLines.length;j++){
+   if(i===j)continue;
+   const b=validLines[j];
+   const dy=b.y-(a.y+a.height);
+   if(dy<-a.height*0.35||dy>a.height*1.45)continue;
+   const cxA=a.x+a.width/2,cxB=b.x+b.width/2;
+   if(Math.abs(cxA-cxB)>H*0.14)continue;
+   const merged=matchOcrCandidateText(`${a.text}${b.text}`,augments,{preferIds});
+   if(merged&&(!m||merged.score>m.score+0.05)){
+    const x=Math.min(a.x,b.x),y=Math.min(a.y,b.y);
+    const right=Math.max(a.x+a.width,b.x+b.width),bottom=Math.max(a.y+a.height,b.y+b.height);
+    rawHits.push({...merged,cx:(x+right)/2,cy:(y+bottom)/2,x,y,width:right-x,height:bottom-y,span:2});
+   }
+  }
+ }
+ if(rawHits.length<2)return empty;
+
+ // Deduplicate spatially overlapping hits (prefer higher score, then single-line hit).
+ rawHits.sort((a,b)=>b.score-a.score||a.span-b.span);
+ const hits=[];
+ for(const h of rawHits){
+  if(hits.some(k=>Math.abs(k.cx-h.cx)<H*0.09&&Math.abs(k.cy-h.cy)<H*0.055))continue;
+  hits.push(h);
+ }
+ if(hits.length<2)return empty;
+
+ // Cluster hits by horizontal row (card titles sit on the same baseline within ~4.5% H).
+ const rowTol=H*0.05,minStep=H*0.18,maxStep=H*0.48,centerTol=H*0.15;
+ const midX=W/2;
+ let best=null;
+
+ const consider=(arr,centersX,titleY,missingSlots,bonus)=>{
+  const present=arr.filter(Boolean);
+  const ids=new Set(present.map(p=>p.id));
+  if(ids.size<present.length)return; // Duplicate augment ID in same offer is not a valid 3-card row.
+  const avgScore=present.reduce((s,p)=>s+p.score,0)/present.length;
+  const centerPenalty=Math.abs(centersX[1]-midX)/H;
+  const rank=bonus+avgScore*2-centerPenalty*0.35;
+  if(!best||rank>best.rank){
+   best={rank,arr,centersX,titleY,missingSlots};
+  }
+ };
+
+ for(const anchor of hits){
+  const row=hits.filter(h=>Math.abs(h.cy-anchor.cy)<=rowTol).sort((a,b)=>a.cx-b.cx);
+  if(row.length<2)continue;
+  // Deduplicate same-column hits within the row (keep highest score).
+  const cols=[];
+  for(const h of row){
+   const prev=cols[cols.length-1];
+   if(prev&&h.cx-prev.cx<H*0.12){
+    if(h.score>prev.score)cols[cols.length-1]=h;
+   }else cols.push(h);
+  }
+  if(cols.length>=3){
+   for(let i=0;i<cols.length-2;i++){
+    for(let j=i+1;j<cols.length-1;j++){
+     for(let k=j+1;k<cols.length;k++){
+      const L=cols[i],C=cols[j],R=cols[k];
+      const d1=C.cx-L.cx,d2=R.cx-C.cx;
+      if(d1<minStep||d1>maxStep||d2<minStep||d2>maxStep)continue;
+      if(Math.abs(d1-d2)>H*0.095)continue;
+      if(Math.abs(C.cx-midX)>centerTol)continue;
+      consider([L,C,R],[L.cx,C.cx,R.cx],(L.cy+C.cy+R.cy)/3,[],3.0);
+     }
+    }
+   }
+  }
+  if(!best&&cols.length>=2){
+   for(let i=0;i<cols.length-1;i++){
+    for(let j=i+1;j<cols.length;j++){
+     const A=cols[i],B=cols[j];
+     if(A.score<0.70||B.score<0.70||A.score+B.score<1.5)continue;
+     const dx=B.cx-A.cx,titleY=(A.cy+B.cy)/2;
+     // Left + Right (Center missing)
+     if(dx>=minStep*2&&dx<=maxStep*2){
+      const mid=(A.cx+B.cx)/2;
+      if(Math.abs(mid-midX)<=centerTol){
+       consider([A,null,B],[A.cx,mid,B.cx],titleY,[1],1.5);
+      }
+     }
+     // Left + Center (Right missing)
+     if(dx>=minStep&&dx<=maxStep&&Math.abs(B.cx-midX)<=centerTol){
+      const rCx=B.cx+dx;
+      if(rCx<=W*0.95)consider([A,B,null],[A.cx,B.cx,rCx],titleY,[2],1.4);
+     }
+     // Center + Right (Left missing)
+     if(dx>=minStep&&dx<=maxStep&&Math.abs(A.cx-midX)<=centerTol){
+      const lCx=A.cx-dx;
+      if(lCx>=W*0.05)consider([null,A,B],[lCx,A.cx,B.cx],titleY,[0],1.4);
+     }
+    }
+   }
+  }
+ }
+
+ if(!best)return empty;
+ const [c0,c1,c2]=best.centersX;
+ const spacing=(c2-c0)/2;
+ return {
+  visible:true,
+  slots:[buildOcrSlot(0,best.arr[0]),buildOcrSlot(1,best.arr[1]),buildOcrSlot(2,best.arr[2])],
+  missingSlots:best.missingSlots,
+  geometry:{
+   centersX:[Math.round(c0),Math.round(c1),Math.round(c2)],
+   titleY:Math.round(best.titleY),
+   spacing:Math.round(spacing),
+   normCentersX:[c0/W,c1/W,c2/W],
+   normTitleY:best.titleY/H,
+   normSpacing:spacing/H,
+   imageWidth:W,
+   imageHeight:H,
+  },
+ };
+}

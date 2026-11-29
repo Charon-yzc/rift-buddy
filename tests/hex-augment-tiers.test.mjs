@@ -5,6 +5,9 @@ import hexBuilds from '../data/hex-builds.json' with {type:'json'};
 import {parseHexAugmentStats} from '../services/hex-pool-sources.mjs';
 import {validHexAugmentStats,mergeHexPoolEvidence} from '../src/core/hex-pool-evidence.mjs';
 import {hexHeroAugmentTiers,hexAdaptiveCombos,evaluateHexOffers,buildHexOwnedEquipmentPlan} from '../src/core/hex-augment-tiers.mjs';
+import {hexChampionStatistics} from '../src/core/hex-champion-statistics.mjs';
+import {hexAugmentStatistics} from '../src/core/hex-augment-statistics.mjs';
+import {hexDraftView} from '../src/hex-draft-view.mjs';
 
 const data={...game,hexBuilds:hexBuilds.entries};
 const flight=node=>'<script>self.__next_f.push([1,'+JSON.stringify('1:'+JSON.stringify(node)+'\n')+'])</script>';
@@ -124,4 +127,19 @@ test('parseHexAugmentStats extracts real combos, evaluateHexOffers computes hero
  assert.ok(hudPlan.items.some(i=>i.id===3089&&i.signature));
  assert.ok(hudPlan.items.some(i=>i.id===3157&&i.signature));
  assert.ok(hudPlan.items.length>=4&&hudPlan.items.length<=6);
+
+ // Live 16.23+ Mayhem:Meta augmentStats also power shared-bench champion win rates and global augment ranking
+ const champStats=hexChampionStatistics(next);
+ assert.ok(champStats);
+ assert.equal(champStats.source,'Mayhem:Meta');
+ assert.equal(champStats.patch,'16.23');
+ assert.ok(champStats.rows.some(r=>r.hero==='Ahri'&&Math.abs(r.winRate-0.5345)<0.02));
+ const augStats=hexAugmentStatistics(next);
+ assert.ok(augStats);
+ assert.equal(augStats.source,'Mayhem:Meta');
+ assert.ok(augStats.rows.some(r=>r.id===1156&&Math.abs(r.winRate-0.619)<0.01));
+ const key=id=>next.champions.find(c=>c.id===id).key;
+ const draftHtml=hexDraftView({data:next,client:{connected:true,phase:'ChampSelect',mode:{id:'hex'},party:{members:[{cellId:0}]},session:{gameId:1,localPlayerCellId:0,myTeam:[{cellId:0,championId:key('Ahri')}],bench:{championIds:[key('Lux')]}}}});
+ assert.doesNotMatch(draftHtml,/暂无当版胜率/);
+ assert.match(draftHtml,/53\.\d%/);
 });

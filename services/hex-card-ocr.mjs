@@ -1,11 +1,12 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import {execFile} from 'node:child_process';
+import {execFile,spawn} from 'node:child_process';
 
 const OCR_PS_SCRIPT=`
 param([string[]]$Files)
 $ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
 $null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics.Imaging, ContentType=WindowsRuntime]
 $null = [Windows.Media.Ocr.OcrEngine, Windows.Media.Ocr, ContentType=WindowsRuntime]
@@ -40,6 +41,172 @@ foreach ($f in $Files) {
 }
 ConvertTo-Json -InputObject $out -Compress
 `;
+
+// Long-lived single-process Windows PowerShell 5.1 WinRT OCR worker:
+// reads one PNG path per stdin line and emits one JSON line with [{text,x,y,width,height}].
+const OCR_WORKER_PS=`
+$ErrorActionPreference = 'Stop'
+[Console]::InputEncoding = [System.Text.Encoding]::UTF8
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics.Imaging, ContentType=WindowsRuntime]
+$null = [Windows.Media.Ocr.OcrEngine, Windows.Media.Ocr, ContentType=WindowsRuntime]
+$null = [Windows.Storage.Streams.InMemoryRandomAccessStream, Windows.Storage.Streams, ContentType=WindowsRuntime]
+$null = [Windows.Storage.Streams.DataWriter, Windows.Storage.Streams, ContentType=WindowsRuntime]
+$null = [Windows.Globalization.Language, Windows.Globalization, ContentType=WindowsRuntime]
+$asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation\`1' })[0]
+function Await-WinRT($op, $resultType) {
+  $task = $asTaskGeneric.MakeGenericMethod($resultType).Invoke($null, @($op))
+  $task.Wait()
+  return $task.Result
+}
+$engine = $null
+try {
+  $zh = [Windows.Globalization.Language]::new('zh-Hans-CN')
+  if ([Windows.Media.Ocr.OcrEngine]::IsLanguageSupported($zh)) { $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($zh) }
+} catch {}
+if (-not $engine) { $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages() }
+[Console]::Out.WriteLine('READY')
+[Console]::Out.Flush()
+while ($true) {
+  $line = [Console]::In.ReadLine()
+  if ($null -eq $line -or $line -eq 'EXIT') { break }
+  $path = $line.Trim()
+  $rows = New-Object System.Collections.ArrayList
+  if ($engine -and $path -and (Test-Path -LiteralPath $path)) {
+    $stream = $null; $writer = $null; $bmp = $null
+    try {
+      $bytes = [System.IO.File]::ReadAllBytes($path)
+      $stream = New-Object Windows.Storage.Streams.InMemoryRandomAccessStream
+      $writer = New-Object Windows.Storage.Streams.DataWriter($stream)
+      $writer.WriteBytes($bytes)
+      $null = Await-WinRT ($writer.StoreAsync()) ([uint32])
+      $null = $writer.DetachStream()
+      $stream.Seek(0)
+      $decoder = Await-WinRT ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+      $bmp = Await-WinRT ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+      $res = Await-WinRT ($engine.RecognizeAsync($bmp)) ([Windows.Media.Ocr.OcrResult])
+      foreach ($ocrLine in $res.Lines) {
+        $minX = 999999; $minY = 999999; $maxX = 0; $maxY = 0
+        foreach ($w in $ocrLine.Words) {
+          $r = $w.BoundingRect
+          if ($r.X -lt $minX) { $minX = $r.X }
+          if ($r.Y -lt $minY) { $minY = $r.Y }
+          if (($r.X + $r.Width) -gt $maxX) { $maxX = $r.X + $r.Width }
+          if (($r.Y + $r.Height) -gt $maxY) { $maxY = $r.Y + $r.Height }
+        }
+        if ($maxX -gt $minX -and $maxY -gt $minY) {
+          $null = $rows.Add([pscustomobject]@{
+            text = ($ocrLine.Text -replace '\\s+','').Trim()
+            x = [math]::Round($minX, 1)
+            y = [math]::Round($minY, 1)
+            width = [math]::Round($maxX - $minX, 1)
+            height = [math]::Round($maxY - $minY, 1)
+          })
+        }
+      }
+    } catch {} finally {
+      if ($bmp) { try { $bmp.Dispose() } catch {} }
+      if ($writer) { try { $writer.Dispose() } catch {} }
+      if ($stream) { try { $stream.Dispose() } catch {} }
+    }
+  }
+  $json = ConvertTo-Json -InputObject @($rows) -Compress
+  if (-not $json) { $json = '[]' }
+  [Console]::Out.WriteLine($json)
+  [Console]::Out.Flush()
+}
+`;
+
+export function createPersistentOcrWorker(){
+ let proc=null,dir=null,frameSeq=0,readyPromise=null,buffer='',pending=null,disposed=false;
+
+ function failPending(err){
+  if(!pending)return;
+  const {reject,timer}=pending;pending=null;clearTimeout(timer);reject(err);
+ }
+
+ async function ensureStarted(){
+  if(disposed||process.platform!=='win32')return false;
+  if(proc&&!proc.killed&&readyPromise)return readyPromise;
+  if(!dir){
+   dir=await fs.mkdtemp(path.join(os.tmpdir(),'rift-hex-ocr-worker-'));
+   await fs.writeFile(path.join(dir,'worker.ps1'),OCR_WORKER_PS,'utf8');
+  }
+  buffer='';
+  const scriptPath=path.join(dir,'worker.ps1');
+  readyPromise=new Promise((resolve)=>{
+   let settled=false;
+   const done=ok=>{if(!settled){settled=true;resolve(ok);}};
+   const startTimer=setTimeout(()=>done(false),5000);
+   proc=spawn('powershell.exe',['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',scriptPath],{windowsHide:true,stdio:['pipe','pipe','ignore']});
+   proc.stdout.setEncoding('utf8');
+   proc.stdout.on('data',chunk=>{
+    buffer+=chunk;
+    let idx;
+    while((idx=buffer.indexOf('\n'))>=0){
+     const line=buffer.slice(0,idx).trim();
+     buffer=buffer.slice(idx+1);
+     if(!line)continue;
+     if(line==='READY'){clearTimeout(startTimer);done(true);continue;}
+     if(pending){
+      const {resolve:res,timer}=pending;pending=null;clearTimeout(timer);
+      try{
+       const parsed=JSON.parse(line);
+       res(Array.isArray(parsed)?parsed:parsed?[parsed]:[]);
+      }catch{res([]);}
+     }
+    }
+   });
+   proc.once('exit',()=>{
+    clearTimeout(startTimer);done(false);
+    failPending(Error('OCR worker exited'));
+    proc=null;readyPromise=null;
+   });
+   proc.once('error',()=>{
+    clearTimeout(startTimer);done(false);
+    failPending(Error('OCR worker spawn error'));
+    proc=null;readyPromise=null;
+   });
+  });
+  return readyPromise;
+ }
+
+ async function recognizeLines(pngBuffer,{timeoutMs=1800}={}){
+  if(disposed||process.platform!=='win32'||!Buffer.isBuffer(pngBuffer)||!pngBuffer.length)return [];
+  const ok=await ensureStarted();
+  if(!ok||!proc||proc.killed||!dir)return [];
+  const imgFile=path.join(dir,`frame-${(frameSeq++)&1}.png`);
+  await fs.writeFile(imgFile,pngBuffer);
+  return new Promise(resolve=>{
+   const timer=setTimeout(()=>{
+    pending=null;
+    try{proc?.kill();}catch{}
+    proc=null;readyPromise=null;
+    resolve([]);
+   },timeoutMs);
+   pending={resolve,reject:()=>resolve([]),timer};
+   try{proc.stdin.write(imgFile+'\n');}catch{clearTimeout(timer);pending=null;resolve([]);}
+  });
+ }
+
+ async function stop(){
+  failPending(Error('OCR worker stopped'));
+  if(proc&&!proc.killed){
+   try{proc.stdin.write('EXIT\n');}catch{}
+   setTimeout(()=>{try{proc?.kill();}catch{}},250).unref?.();
+  }
+  proc=null;readyPromise=null;
+ }
+
+ async function destroy(){
+  disposed=true;
+  await stop();
+  if(dir){const d=dir;dir=null;await fs.rm(d,{recursive:true,force:true}).catch(()=>{});}
+ }
+
+ return {recognizeLines,stop,destroy};
+}
 
 // Run Windows 10/11 built-in WinRT OCR on a batch of PNG buffers (zero extra models).
 export async function recognizeCardTitlesWindows(pngBuffers,{timeoutMs=2400}={}){

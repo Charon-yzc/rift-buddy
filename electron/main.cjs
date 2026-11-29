@@ -543,10 +543,14 @@ async function boot(){
  const syncHexScannerContext=()=>{
   if(!hexScanner)return;
   const own=currentGame.current(latestClient,latestLive,data.champions,state.draft?.slots||[]);
-  const mode=latestLive?.available?latestLive.mode:latestClient.mode?.id||own?.mode||actualGuideSelection()?.mode;
-  const inHexGame=mode==='hex'&&(['InProgress','Reconnect'].includes(latestClient.phase)||latestLive?.available===true);
+  const activeLive=latestLive?.available?latestLive:observedGuideLive?.available?observedGuideLive:null;
+  const snap=hexRounds.snapshot();
+  const mode=activeLive?.mode||latestClient.mode?.id||own?.mode||actualGuideSelection()?.mode||(snap.live?.hero?'hex':null);
+  const maybeMayhemMap=!mode&&(activeLive?.mapId===12||latestClient.game?.mapId===12||['ARAM','KIWI'].includes(latestClient.game?.gameMode));
+  const inPlay=['GameStart','InProgress','Reconnect'].includes(latestClient.phase)||!!activeLive||observedGuideActive===true;
+  const inHexGame=(mode==='hex'||maybeMayhemMap)&&inPlay;
   const foreground=!!(observedWindows?.game&&!observedWindows.game.minimized&&observedWindows.game.foreground);
-  hexScanner.setContext({active:inHexGame,foreground,gameId:publicClientGameId(latestClient),hero:own?.id||resolveActiveHexHero()});
+  hexScanner.setContext({active:inHexGame,foreground,gameId:publicClientGameId(latestClient),hero:activeLive?.champion||own?.id||resolveActiveHexHero()});
  };
  const syncScannedHexOffers=async(result)=>{
   if(!result?.hero||!Array.isArray(result.slots))return;
@@ -1172,7 +1176,7 @@ async function boot(){
    if(keepMainHidden&&!mainHeldForGame&&!mainExplicitInGame&&win){win.hide();mainRelease.request(win);}
    else if(!keepMainHidden){mainExplicitInGame=false;mainRelease.cancel();if(!win&&!mainDismissed)createWindow({automatic:true});}
    mainHeldForGame=keepMainHidden;
-   queueRoomAuto();publishWindows('client-update',forRenderer(latestClient));scanGameDisplay();setImmediate(()=>applyStagedSelection());
+   queueRoomAuto();publishWindows('client-update',forRenderer(latestClient));if(typeof syncHexScannerContext==='function')syncHexScannerContext();scanGameDisplay();setImmediate(()=>applyStagedSelection());
    // A confirmed draft can display the plan while the game API is loading.
    // The same read can supply the hero later when the draft wasn't observed.
    if(readFirstLive&&!liveTask)pollLive(true).catch(()=>diagnostic('initial live read failed'));
@@ -1195,6 +1199,7 @@ async function boot(){
     observedGuideLive=result;
     if(syncLiveOnlyGuide(result,true)){observedGuideActive=true;await observeGuidePhase();}
     else guide.publish();
+    if(typeof syncHexScannerContext==='function')syncHexScannerContext();
     return;
    }
    latestLive=result;syncLiveOnlyGuide(result);await observeHexRound();

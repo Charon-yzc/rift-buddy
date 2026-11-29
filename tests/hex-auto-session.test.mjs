@@ -16,6 +16,12 @@ test('cardSlotAtPoint maps left, center and right card columns cleanly across 16
  assert.equal(cardSlotAtPoint({x:900,y:500},ultra),0);
  assert.equal(cardSlotAtPoint({x:1280,y:500},ultra),1);
  assert.equal(cardSlotAtPoint({x:1660,y:500},ultra),2);
+ // Custom OCR-detected geometry (tighter card columns & shifted vertical band)
+ const customGeo={normCentersX:[0.35,0.5,0.65],normTitleY:0.46};
+ assert.equal(cardSlotAtPoint({x:672,y:520},bounds,customGeo),0);
+ assert.equal(cardSlotAtPoint({x:960,y:520},bounds,customGeo),1);
+ assert.equal(cardSlotAtPoint({x:1248,y:520},bounds,customGeo),2);
+ assert.equal(cardSlotAtPoint({x:300,y:520},bounds,customGeo),null);
 });
 
 test('auto session opens on 3-card appearance, refreshes on reroll without false pick, pauses on alt-tab, and auto-syncs picked card on close',()=>{

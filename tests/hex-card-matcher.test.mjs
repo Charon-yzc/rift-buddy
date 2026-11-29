@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import fs from 'node:fs/promises';
 import game from '../data/game.json' with {type:'json'};
-import {decodePng,loadAugmentTemplates,defaultHexCardSlots,matchHexCardsFromImage,matchAugmentByText,fuseCardRecognition} from '../services/hex-card-matcher.mjs';
+import {decodePng,loadAugmentTemplates,defaultHexCardSlots,matchHexCardsFromImage,matchAugmentByText,fuseCardRecognition,detectAugmentOffersFromOcrLines} from '../services/hex-card-matcher.mjs';
 
 function compositeIconsIntoCanvas(width,height,placements){
  const data=new Uint8Array(width*height*4);
@@ -82,4 +82,45 @@ test('fuseCardRecognition combines OCR text with icon match and rescues occluded
  assert.equal(rescued.id,1048);
  assert.equal(rescued.confidence,'high');
  assert.equal(rescued.method,'ocr');
+});
+
+test('detectAugmentOffersFromOcrLines identifies 3-card rows across arbitrary HUD scales, wrapped 2-line titles, 2-of-3 geometric inference, and rejects non-aligned noise',()=>{
+ const a0=game.augments.find(a=>a.id===1156); // 沃格勒特的巫师帽
+ const a1=game.augments.find(a=>a.id===1030); // 尤里卡
+ const a2=game.augments.find(a=>a.id===1048); // 珠光护手
+ assert.ok(a0&&a1&&a2);
+
+ // 1. Non-standard HUD scale (tighter horizontal spacing 0.25*H and lower Y=0.48*H) + wrapped 2-line title on left card
+ const wrapped=detectAugmentOffersFromOcrLines([
+  {text:a0.name.slice(0,4),x:600,y:500,width:140,height:24},
+  {text:a0.name.slice(4),x:605,y:528,width:130,height:24},
+  {text:a1.name,x:900,y:514,width:120,height:26},
+  {text:a2.name,x:1170,y:514,width:120,height:26},
+  // Extra HUD/description text that must be ignored
+  {text:'选择强化符文',x:880,y:210,width:160,height:32},
+  {text:'随机刷新',x:910,y:860,width:100,height:22},
+ ],game.augments,{imageWidth:1920,imageHeight:1080});
+ assert.equal(wrapped.visible,true);
+ assert.deepEqual(wrapped.missingSlots,[]);
+ assert.deepEqual(wrapped.slots.map(s=>s.id),[1156,1030,1048]);
+ assert.ok(Math.abs(wrapped.geometry.normCentersX[1]-0.5)<0.02);
+
+ // 2. Left + Right recognized -> infers missing center slot geometry cleanly
+ const twoOfThree=detectAugmentOffersFromOcrLines([
+  {text:a0.name,x:520,y:450,width:160,height:26},
+  {text:a2.name,x:1240,y:452,width:160,height:26},
+ ],game.augments,{imageWidth:1920,imageHeight:1080});
+ assert.equal(twoOfThree.visible,true);
+ assert.deepEqual(twoOfThree.missingSlots,[1]);
+ assert.equal(twoOfThree.slots[0].id,1156);
+ assert.equal(twoOfThree.slots[1],null);
+ assert.equal(twoOfThree.slots[2].id,1048);
+ assert.ok(Math.abs(twoOfThree.geometry.centersX[1]-960)<=4);
+
+ // 3. Unrelated/non-aligned lines must not false-trigger
+ const noise=detectAugmentOffersFromOcrLines([
+  {text:a1.name,x:100,y:300,width:90,height:22},
+  {text:a2.name,x:900,y:620,width:110,height:22},
+ ],game.augments,{imageWidth:1920,imageHeight:1080});
+ assert.equal(noise.visible,false);
 });
