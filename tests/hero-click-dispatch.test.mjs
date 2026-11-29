@@ -47,3 +47,14 @@ test('a position changed in another window retains completed receipts without re
  assert.equal(await pending,completed);assert.equal(f.context.clientPreparing,false);assert.equal(f.context.clientPreparationStatuses.size,1);
  assert.deepEqual(f.events,['dispatch','sync','clear-rune-marker','position-notice']);assert.equal(f.context.lastTaskSelection,undefined);
 });
+test('locking the same hovered hero during preflight sync still dispatches configuration with the latest context',async()=>{
+ const f=fixture(),prepared=clientPreparationPlan(data,plan);
+ f.context.client.session.myTeam[0].championPickIntent=22;
+ const dispatched=[];
+ f.context.api.prepareSelection=async value=>{dispatched.push(value);throw Error('isolated stop after dispatch');};
+ f.context.sync=async()=>{f.context.client.session.myTeam[0].championId=22;f.context.client.session.myTeam[0].championPickIntent=0;};
+ f.context.persist=async()=>{};
+ const el={dataset:{preparationView:'clicked',plan:'Ashe:bottom:rift'},closest:()=>({dataset:{clientPreparationFingerprint:prepared.fingerprint}})};
+ await assert.rejects(f.context.useClientPreparation(el),/isolated stop after dispatch/);
+ assert.equal(dispatched.length,1);assert.equal(dispatched[0].context.championId,22);assert.equal(dispatched[0].context.championPickIntent,0);
+});

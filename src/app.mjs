@@ -1090,7 +1090,7 @@ function setPartyRangeMode(mode){
 function renderTaskMembers(){overlay.innerHTML=`<div class="modal-backdrop" data-backdrop="true"><section class="modal task-members-dialog" role="dialog" aria-modal="true" aria-label="成员与本人位置"><header class="modal-header"><h3>成员与位置</h3>${button('close','','close','quiet icon-only','aria-label="关闭"')}</header><div class="modal-body"><label>你负责的位置<select id="task-own-role" class="select"><option value="">待确认</option>${ROLES.map(r=>`<option value="${r.id}" ${taskOwnRole()===r.id?'selected':''}>${r.name}</option>`).join('')}</select></label><p>${['known','lobby'].includes(client.party?.status)?`游戏组队 ${client.party.lobbyCount||client.party.members?.length||1} 人 · 助手房间 ${room?.mode!=='idle'?room?.members?.length||0:0} 人`:'暂未完整识别组队；下方可手动标记。'}</p><ul class="task-party-list">${(client.party?.members||[]).map((m,i)=>'<li><span>'+e(m.displayName||(m.local?'我':'队友 '+(i+1)))+(m.local?' · 你':'')+'</span><small>'+e(slots.find(s=>Number.isInteger(m.cellId)&&s.clientCellId===m.cellId)?roleName(slots.find(s=>s.clientCellId===m.cellId).role):CLIENT_POSITION_ROLES[m.firstPosition]?roleName(CLIENT_POSITION_ROLES[m.firstPosition]):'位置待定')+'</small></li>').join('')}</ul><div class="task-member-roles">${slots.map(s=>`<div>${roleName(s.role)} · ${e(champ(s.champion)?.name||'等待选择')} ${button('toggle-party',s.party?'我们':'队友','','small',`data-role="${s.role}" aria-pressed="${s.party}"`)}${s.champion?button('move-slot','换位','','quiet small',`data-role="${s.role}"`):''}</div>`).join('')}</div></div></section></div>`;}
 function taskControls(plan=ownTaskPreparation()){if(!plan)return '';return preparationProgressView({data,plan,client,view:'task',available:!!api.prepareSelection,busy:clientPreparing||runeApplying||!!itemSetPending,pendingKey:preparationPendingKey,statuses:clientPreparationStatuses,runeApplied:!!plan&&runeAppliedKeys.has(runeApplicationKey(plan.selection.id,plan.selection.role,plan.build.runePage)),compact:windowLayout.docked});}
 function memberHeroAction(id,role){return companionHeroAction(client,champ(id),saved.preferences.clickPrepare!==false);}
-let riftHeroClickRevision=0,riftHeroConfigurationFlight=Promise.resolve();
+let riftHeroClickRevision=0,riftHeroConfigurationFlight=Promise.resolve(),riftHeroPending=0;
 function reflectSwitchedConfiguration(selection){
  const same=value=>value&&['id','role','mode'].every(field=>value[field]===selection[field]);
  if(same(buildView)){
@@ -1109,45 +1109,51 @@ async function selectRiftHero(context,{preserveConfiguration=false}={}){
  const changed=()=>{if(lastTaskSelection?.id===selection.id&&lastTaskSelection?.role===selection.role)lastTaskSelection=null;throw Error('选人或配置已变化，请按当前英雄重新选择配置');};
  // This request contains no build, catalog adoption, rune or equipment work.
  // It remains available while an older configuration is finishing.
- let selected;
- try{selected=await api.prepareSelection({champion:selection.id,role:selection.role,mode:'rift',preselectOnly:true,sessionGameId:gameId,context:writeContext});}
- catch(error){if(!current())return {complete:false,superseded:true};throw error;}
- if(revision!==riftHeroClickRevision||selected.superseded)return selected;
- if(selected.steps?.hover?.status!=='done'){
-  if(current())toast(selected.steps?.hover?.message||'客户端未确认预选，请重试',true);
-  return selected;
- }
- if(!current())changed();
- lastTaskSelection=selection;
- if(!preserveConfiguration){
-  companionPreview=null;closeOverlay();
-  if(!selected.steps.hover.locked)toast(`${champ(selection.id)?.name||selection.id}已预选，正在准备配置`);
- }
- render();
- const previous=riftHeroConfigurationFlight;
- const preparing=(async()=>{
-  await previous.catch(()=>{});if(revision!==riftHeroClickRevision)return selected;
-  const deadline=Date.now()+45000;
-  // Selection already succeeded. A separate rune/equipment action must finish
-  // before this latest click applies its own lane default, never drop it.
-  for(;;){
-   if(revision!==riftHeroClickRevision)return selected;
-   if(!current())changed();
-   if(clientPreparing||runeApplying||itemSetPending){
-    if(Date.now()>=deadline)throw Error('英雄已选好，上一项配置仍未结束，请稍后应用配置');
-    await new Promise(resolve=>setTimeout(resolve,40));continue;
-   }
-   await sync(false,{fresh:true});if(revision!==riftHeroClickRevision)return selected;
-   if(!clientPreparing&&!runeApplying&&!itemSetPending)break;
+ let selected,handedOff=false;
+ riftHeroPending++;
+ try{
+  try{selected=await api.prepareSelection({champion:selection.id,role:selection.role,mode:'rift',preselectOnly:true,sessionGameId:gameId,context:writeContext});}
+  catch(error){if(!current())return {complete:false,superseded:true};throw error;}
+  if(revision!==riftHeroClickRevision||selected.superseded)return selected;
+  if(selected.steps?.hover?.status!=='done'){
+   if(current())toast(selected.steps?.hover?.message||'客户端未确认预选，请重试',true);
+   return selected;
   }
-  const own=client.session?.myTeam?.find(player=>player.cellId===writeContext.cellId);
-  if(!current()||Number(own?.championId||own?.championPickIntent)!==Number(champ(selection.id)?.key)){
-   changed();
+  if(!current())changed();
+  lastTaskSelection=selection;
+  if(!preserveConfiguration){
+   companionPreview=null;closeOverlay();
+   if(!selected.steps.hover.locked)toast(`${champ(selection.id)?.name||selection.id}已预选，正在准备配置`);
   }
-  return prepareHeroClick(selection,null,true,selected,{preserveConfiguration});
- })();
- riftHeroConfigurationFlight=preparing;
- return preparing;
+  render();
+  const previous=riftHeroConfigurationFlight;
+  handedOff=true;
+  const preparing=(async()=>{
+   try{
+    await previous.catch(()=>{});if(revision!==riftHeroClickRevision)return selected;
+    const deadline=Date.now()+45000;
+    // Selection already succeeded. A separate rune/equipment action must finish
+    // before this latest click applies its own lane default, never drop it.
+    for(;;){
+     if(revision!==riftHeroClickRevision)return selected;
+     if(!current())changed();
+     if(clientPreparing||runeApplying||itemSetPending){
+      if(Date.now()>=deadline)throw Error('英雄已选好，上一项配置仍未结束，请稍后应用配置');
+      await new Promise(resolve=>setTimeout(resolve,40));continue;
+     }
+     await sync(false,{fresh:true});if(revision!==riftHeroClickRevision)return selected;
+     if(!clientPreparing&&!runeApplying&&!itemSetPending)break;
+    }
+    const own=client.session?.myTeam?.find(player=>player.cellId===writeContext.cellId);
+    if(!current()||Number(own?.championId||own?.championPickIntent)!==Number(champ(selection.id)?.key)){
+     changed();
+    }
+    return prepareHeroClick(selection,null,true,selected,{preserveConfiguration});
+   }finally{riftHeroPending=Math.max(0,riftHeroPending-1);}
+  })();
+  riftHeroConfigurationFlight=preparing;
+  return preparing;
+ }finally{if(!handedOff)riftHeroPending=Math.max(0,riftHeroPending-1);}
 }
 async function prepareHeroClick(context,expected=null,selectedFirst=false,preselected=null,{preserveConfiguration=false}={}){
  if(!selectedFirst&&context.readOnly!==true&&context.mode==='rift'&&client.connected&&client.phase==='ChampSelect'&&memberHeroAction(context.id,context.role).prepare)return selectRiftHero(context,{preserveConfiguration});
@@ -1185,7 +1191,7 @@ async function prepareHeroClick(context,expected=null,selectedFirst=false,presel
   if(!bound){slots=selectManualChampion(slots,context.role,context.id);soloRole=context.role;lastTaskSelection=context;persist();}
  }
  const selection={...context,...localConfigurationPreview(context,client,taskOwnRole())};
- let reviewStamp=selectionReviewStamp(selection);
+ let reviewStamp=selectionReviewStamp(selection,saved,{includeSource:false});
  const sourceGuardStamp=selectionReviewStamp(selection,saved,{includeSource:false});
  if(action.readOnly)selection.readOnly=true;
  if(action.prepare){if(saved.draft)delete saved.draft.preselection;selection.readOnly=false;lastTaskSelection=selection;draftComparing=!localPickLocked(client.session);positionClaim=null;}
@@ -1196,11 +1202,11 @@ async function prepareHeroClick(context,expected=null,selectedFirst=false,presel
   let sourceReloaded=false;
   try{
    return await prepareHeroWithSource({preselected,build:clickedHeroPreparation.build,canRefresh:typeof api.refreshBuild==='function',
-    apply:hoverOnly=>{if(reviewStamp!==selectionReviewStamp(selection)||pendingReviewChanged(selection))throw Error('组合或资料复核状态已变化，请重新选择配置');clickedHeroPreparation={selection,build:getBuild(champ(selection.id),selection.role,data,selection)};const checked=expected?{...expected,planId:activeCreativePlan?.id||'',...(sourceReloaded?{fingerprint:clientPreparationPlan(data,clickedHeroPreparation)?.fingerprint}:{})}:null;return useClientPreparation({dataset:{preparationView:'clicked'}},true,checked,hoverOnly);},
-    refresh:async()=>{clientPreparing=true;render();try{const reference=await refreshConfiguration(selection.id,selection.role,mode,true);if(sourceGuardStamp!==selectionReviewStamp(selection,saved,{includeSource:false})||pendingReviewChanged(selection))throw Error('组合或资料复核状态已变化，请重新选择配置');sourceReloaded=!!reference;if(reference)reviewStamp=selectionReviewStamp(selection);return reference;}finally{clientPreparing=false;render();}},
-    operationSnapshot:()=>{const context=runeWriteContext(client);return JSON.stringify([preparationGameId(client),context.phase,context.cellId,context.assignedPosition,client.game?.queueId,data.patch,data.buildSource,activeCreativePlan?.id||'',selectionReviewStamp(selection),buildChoiceKey(validatePreparation(preparations.recall(selection)||selection))]);},
+    apply:hoverOnly=>{if(reviewStamp!==selectionReviewStamp(selection,saved,{includeSource:false})||pendingReviewChanged(selection))throw Error('组合或资料复核状态已变化，请重新选择配置');clickedHeroPreparation={selection,build:getBuild(champ(selection.id),selection.role,data,selection)};const checked=expected?{...expected,planId:activeCreativePlan?.id||'',...(sourceReloaded?{fingerprint:clientPreparationPlan(data,clickedHeroPreparation)?.fingerprint}:{})}:null;return useClientPreparation({dataset:{preparationView:'clicked'}},true,checked,hoverOnly);},
+    refresh:async()=>{clientPreparing=true;render();try{const reference=await refreshConfiguration(selection.id,selection.role,mode,true);if(sourceGuardStamp!==selectionReviewStamp(selection,saved,{includeSource:false})||pendingReviewChanged(selection))throw Error('组合或资料复核状态已变化，请重新选择配置');sourceReloaded=!!reference;if(reference)reviewStamp=selectionReviewStamp(selection,saved,{includeSource:false});return reference;}finally{clientPreparing=false;render();}},
+    operationSnapshot:()=>{const context=runeWriteContext(client);return JSON.stringify([preparationGameId(client),context.phase,context.cellId,context.assignedPosition,client.game?.queueId,data.patch,data.buildSource,activeCreativePlan?.id||'',selectionReviewStamp(selection,saved,{includeSource:false}),buildChoiceKey(validatePreparation(preparations.recall(selection)||selection))]);},
     isSelectedHero:()=>{const own=client.session?.myTeam?.find(player=>player.cellId===client.session.localPlayerCellId);return Number(own?.championId||own?.championPickIntent)===Number(champ(selection.id)?.key);},
-    snapshot:()=>JSON.stringify([preparationGameId(client),runeWriteContext(client),data.patch,data.buildSource,activeCreativePlan?.id||'',selectionReviewStamp(selection,saved,{includeSource:false}),buildChoiceKey(preparations.recall(selection)||selection)]),
+    snapshot:()=>{const context=runeWriteContext(client);return JSON.stringify([preparationGameId(client),context.phase,context.cellId,context.assignedPosition,client.game?.queueId,data.patch,data.buildSource,activeCreativePlan?.id||'',selectionReviewStamp(selection,saved,{includeSource:false}),buildChoiceKey(preparations.recall(selection)||selection)]);},
     rebuild:()=>getBuild(champ(selection.id),selection.role,data,selection)});
   }finally{clickedHeroPreparation=null;}
  }
@@ -1299,7 +1305,14 @@ async function useClientPreparation(el,directClick=false,expected=null,preselect
  if(expected&&(!plan||['id','role','mode'].some(k=>plan.selection[k]!==expected[k])||expected.planId!==(activeCreativePlan?.id||'')||prepared?.fingerprint!==expected.fingerprint))throw Error('本人位置或点击的方案已变化，尚未操作；请重新选择');
  if(!prepared||!directClick&&(el.dataset.plan!==[plan.selection.id,plan.selection.role,plan.selection.mode].join(':')||el.closest('[data-client-preparation-fingerprint]')?.dataset.clientPreparationFingerprint!==prepared.fingerprint))throw Error('页面方案已变化，请核对后重新点击');
  const clickedContext=runeWriteContext(client),gameId=preparationGameId(client),key=clientPreparationKey(client,prepared),selection=structuredClone(plan.selection),clickedPlanId=activeCreativePlan?.id||'',clickedManualRole=ownManualRole();
- const reviewStamp=selectionReviewStamp(selection);
+ const targetKey=Number(data.champions.find(c=>c.id===selection.id)?.key);
+ const sameClickContext=(actual,before)=>{
+  if(JSON.stringify(actual)===JSON.stringify(before))return true;
+  if(!targetKey||actual.phase!==before.phase||actual.gameId!==before.gameId||actual.cellId!==before.cellId||actual.assignedPosition!==before.assignedPosition)return false;
+  const matches=ctx=>ctx.championId===targetKey||ctx.championId===0&&ctx.championPickIntent===targetKey;
+  return matches(before)&&matches(actual);
+ };
+ const reviewStamp=selectionReviewStamp(selection,saved,{includeSource:false});
  const snapshotView=view==='build'&&buildView?.snapshotPreview?buildView:null,snapshotRevision=snapshotView?preparations.revision(selection):0,snapshotBefore=snapshotView?preparations.recall(selection):null;
  const snapshotChanged=()=>!!snapshotView&&(buildView!==snapshotView||!snapshotView.snapshotPreview||snapshotView.savedSnapshotConflict||buildChoiceKey(buildSelection())!==buildChoiceKey(selection)||preparations.revision(selection)!==snapshotRevision);
  const snapshotConflict=()=>{toast('客户端可能已执行部分或全部操作；配置或页面已变化，新准备已保留，请核对客户端并重新应用',true);};
@@ -1314,14 +1327,14 @@ async function useClientPreparation(el,directClick=false,expected=null,preselect
   if(!directClick){
    await sync(false,{fresh:true});
    const current=clientPreparationPlan(data,selectedClientPreparation(view));
-   if(!current||current.fingerprint!==prepared.fingerprint||preparationGameId(client)!==gameId||JSON.stringify(runeWriteContext(client))!==JSON.stringify(clickedContext))throw Error('选人或方案已变化，尚未操作；请重新核对');
+   if(!current||current.fingerprint!==prepared.fingerprint||preparationGameId(client)!==gameId||!sameClickContext(runeWriteContext(client),clickedContext))throw Error('选人或方案已变化，尚未操作；请重新核对');
    await persist({throwOnError:true});
   }
   if(snapshotChanged())throw Error('收藏预览或准备已变化，尚未操作；请重新核对');
-  const dispatchPlan=selectedClientPreparation(view),dispatch=clientPreparationPlan(data,dispatchPlan);
-  if(!dispatch||dispatch.fingerprint!==prepared.fingerprint||readOnlyPreparation(view,dispatchPlan)||preparationGameId(client)!==gameId||JSON.stringify(runeWriteContext(client))!==JSON.stringify(clickedContext)||reviewStamp!==selectionReviewStamp(selection)||pendingReviewChanged(selection)||expected&&expected.planId!==(activeCreativePlan?.id||''))throw Error('本人位置、选人或方案已变化，尚未操作；请重新核对');
+  const dispatchPlan=selectedClientPreparation(view),dispatch=clientPreparationPlan(data,dispatchPlan),dispatchContext=runeWriteContext(client);
+  if(!dispatch||dispatch.fingerprint!==prepared.fingerprint||readOnlyPreparation(view,dispatchPlan)||preparationGameId(client)!==gameId||!sameClickContext(dispatchContext,clickedContext)||reviewStamp!==selectionReviewStamp(selection,saved,{includeSource:false})||pendingReviewChanged(selection)||expected&&expected.planId!==(activeCreativePlan?.id||''))throw Error('本人位置、选人或方案已变化，尚未操作；请重新核对');
   if(directClick&&!memberHeroAction(selection.id,selection.role).prepare)throw Error('当前英雄或位置已由队友选择，请查看队友配置或选择另一位');
-  const choiceRevision=preparations.revision(selection),notice=saved.preferences.chatNotice===true?champSelectNoticePayload(selection.id,dispatchPlan.build):null;clientDispatched=true;const result=clientResult=await api.prepareSelection({...prepared.value,selection,reviewStamp,buildSource:data.buildSource,sourceEpoch:++buildSourceEpoch,sessionGameId:gameId,context:clickedContext,notice,...(snapshotView?{expectedPreparation:snapshotBefore}:{}),...(preselectOnly?{preselectOnly:true}:{})});
+  const choiceRevision=preparations.revision(selection),notice=saved.preferences.chatNotice===true?champSelectNoticePayload(selection.id,dispatchPlan.build):null;clientDispatched=true;const result=clientResult=await api.prepareSelection({...prepared.value,selection,reviewStamp,buildSource:data.buildSource,sourceEpoch:++buildSourceEpoch,sessionGameId:gameId,context:dispatchContext,notice,...(directClick?{waitForLock:true}:{}),...(snapshotView?{expectedPreparation:snapshotBefore}:{}),...(preselectOnly?{preselectOnly:true}:{})});
   await guideSyncChain;
   await sync(false,{fresh:true});
   if(!client.connected||client.phase!=='ChampSelect'||preparationGameId(client)!==gameId||client.session?.localPlayerCellId!==clickedContext.cellId){
@@ -1609,7 +1622,7 @@ function renderFavorites(){return `<div data-vue-route="favorites"></div>${obsol
 function renderSettings(){
  const toggle=(action,label,on)=>`<div class="setting-row"><b>${label}</b><button class="switch ${on?'on':''}" data-action="${action}" role="switch" aria-checked="${on}" aria-label="${label}"><i></i></button></div>`;
  return `<div class="settings-grid">
- <section class="panel"><div class="panel-head"><h3>窗口与显示</h3></div><div class="panel-body"><div class="settings-actions">${button('player-flow-settings','选人与侧栏','settings','small')}${button('theme-open','配色','','small')}${button('presentation-open','字号与局内指引','settings','small')}${button('recover-guide','找回指引','book','quiet small')}</div>${toggle('client-companion','选人时显示侧栏',saved.preferences.clientCompanion!==false)}${toggle('chat-notice','配置完成后向队伍播报',saved.preferences.chatNotice===true)}<details class="ui-help" open><summary>自动显示与局内窗口</summary>${toggle('guide-auto-show','开局自动显示小窗',saved.preferences.guideAutoShow!==false)}${[['guideEconomy','双方装备价值'],['guideEquipment','装备 / 海克斯配置'],['guideSkills','单行加点'],['guideJungle','打野规划']].map(([field,label])=>`<div class="setting-row"><b>${label}</b><button class="switch ${saved.preferences[field]!==false?'on':''}" data-action="guide-feature" data-field="${field}" role="switch" aria-label="${label}" aria-checked="${saved.preferences[field]!==false}"><i></i></button></div>`).join('')}${toggle('post-game-popup','赛后评分窗口',saved.preferences.postGamePopup!==false)}</details><div class="setting-row"><b>对局结束后</b><select class="select" id="guide-after-game" aria-label="游戏结束后的指引">${[['hide','隐藏指引'],['collapse','收起小窗'],['keep','保持显示']].map(([id,n])=>`<option value="${id}" ${(saved.preferences.guideAfterGame||'hide')===id?'selected':''}>${n}</option>`).join('')}</select></div><details class="ui-help"><summary>窗口与快捷键说明</summary><p>助手 Ctrl + Shift + Space；指引 Ctrl + Shift + G。窗口可移动、缩放，并在窗口设置恢复默认。</p><p>游戏建议使用无边框或窗口模式。独占全屏可能遮住指引。</p>${button('window-info','窗口检查','','small')}</details></div></section>
+ <section class="panel"><div class="panel-head"><h3>窗口与显示</h3></div><div class="panel-body"><div class="settings-actions">${button('player-flow-settings','选人与侧栏','settings','small')}${button('theme-open','配色','','small')}${button('presentation-open','字号与局内指引','settings','small')}${button('recover-guide','找回指引','book','quiet small')}</div>${toggle('client-companion','选人时显示侧栏',saved.preferences.clientCompanion!==false)}${toggle('chat-notice','配置完成后向队伍播报',saved.preferences.chatNotice===true)}<details class="ui-help" open><summary>自动显示与局内窗口</summary>${toggle('guide-auto-show','开局自动显示小窗',saved.preferences.guideAutoShow!==false)}${[['guideEconomy','双方装备价值'],['guideEquipment','装备 / 海克斯配置'],['guideSkills','单行加点'],['guideJungle','打野规划']].map(([field,label])=>`<div class="setting-row"><b>${label}</b><button class="switch ${saved.preferences[field]!==false?'on':''}" data-action="guide-feature" data-field="${field}" role="switch" aria-label="${label}" aria-checked="${saved.preferences[field]!==false}"><i></i></button></div>`).join('')}${toggle('post-game-popup','赛后评分窗口',saved.preferences.postGamePopup!==false)}</details><div class="setting-row"><b>对局结束后</b><select class="select" id="guide-after-game" aria-label="游戏结束后的指引">${[['hide','隐藏指引'],['collapse','收起小窗'],['keep','保持显示']].map(([id,n])=>`<option value="${id}" ${(saved.preferences.guideAfterGame||'hide')===id?'selected':''}>${n}</option>`).join('')}</select></div><details class="ui-help"><summary>窗口与快捷键说明</summary><p>助手 Ctrl + Shift + Space；指引 Ctrl + Shift + G；海克斯三选一识卡 Alt + Q。窗口可移动、缩放，并在窗口设置恢复默认。</p><p>游戏建议使用无边框或窗口模式。独占全屏可能遮住指引并影响截屏识卡。</p>${button('window-info','窗口检查','','small')}</details></div></section>
  <section class="panel settings-connection"><div class="panel-head"><h3>游戏启动与连接</h3><span class="badge ${client.connected?'green':''}">${client.connected?'已连接':'未连接'}</span></div><div class="panel-body">${!client.connected?`<p class="callout warning">${e(client.message)}</p>`:''}<div class="settings-actions">${button('launch-game','打开英雄联盟','arrow','primary')}${button('sync',manualSyncing?'连接中…':'重新连接','refresh','small',manualSyncing?'disabled':'')}</div>${toggle('auto-sync','自动同步选人',saved.preferences.autoSync!==false)}${toggle('auto-live','读取局内装备',saved.preferences.autoLive!==false)}<details class="ui-help settings-launch-paths" data-disclosure-key="settings-launch-paths"><summary>启动与目录</summary><div class="setting-row"><div class="settings-path"><b>启动程序</b><p>${e(saved.preferences.launchPath||'自动：优先 WeGame 英雄联盟')}</p></div><div class="settings-actions">${button('choose-launch-path','选择程序','','small')}${button('reset-launch-path','恢复默认','','small')}</div></div><div class="setting-row"><div class="settings-path"><b>游戏目录</b><p>${e(saved.preferences.installPath||'自动检测')}</p></div>${button('choose-dir','更改','','small')}</div></details><details class="ui-help"><summary>连接与权限说明</summary><p>读取公开选人和本机局内数据是自动的，不需要先授权。</p><p>仅当英雄联盟客户端以管理员身份运行时，Windows 可能要求一次权限确认；确认后助手会自动继续读取。连接失败时仍可手动搭配和查资料。</p></details></div></section>
  ${appUpdatePanel({version:boot?.version,preferences:saved.preferences,update:appUpdate,downloadDirectory:boot?.appUpdateDownloadDirectory})}
  <section class="panel"><div class="panel-head"><h3>游戏资料</h3><span class="badge">${e(data.version)}</span></div><div class="panel-body">${toggle('auto-check','自动更新游戏资料',!!saved.preferences.autoCheck)}<div class="setting-row"><span role="status">${e(data.dataFeed?.message||'使用本地资料')}</span>${data.dataFeed?.reason==='manual-base'&&data.dataFeed.release?button('adopt-server-data','采用服务器资料','','small',`data-release="${e(data.dataFeed.release)}"`):button('refresh-statistics',data.dataFeed?.phase==='checking'?'检查中…':'检查更新','refresh','small',data.dataFeed?.phase==='checking'?'disabled':'')}</div><div class="setting-row"><span role="status">社区快照 · ${e(data.communityFeed?.message||'使用内置资料')}${data.communityFeed?.version?' · '+e(data.communityFeed.version):''}</span></div><div class="setting-row"><span>峡谷组合库 · ${e(({installed:'手动应用',community:'社区',bundled:'软件内置'})[data.catalogInfo?.baseKind]||'来源待确认')}${data.catalogInfo?.version?' · '+e(data.catalogInfo.version):''}${data.catalogInfo?.personalCount?' · 含个人组合':''}</span></div><div class="setting-row"><span>基础资料 · 内容更新 ${dateLabel(data.fetchedAt)}${data.dataFeed?.mode==='generation'&&data.dataFeed?.serverCheckedAt?' · 核对 '+dateLabel(data.dataFeed.serverCheckedAt):''}</span>${button('update',updating?'更新中…':'单独检查','refresh','small',updating?'disabled':'')}</div>${updateMessage?`<p id="update-message" role="status">${e(updateMessage)}</p>`:'<span id="update-message" role="status"></span>'}<details class="ui-help"><summary>版本与离线说明</summary><p>后台检查英雄资料、排行榜、配置和已复核社区玩法，选人和对局期间暂存，回到大厅后整体启用；失败继续使用本地资料。地域、段位和统计时间保留。</p><p>同补丁下与服务器不同的手动资料会保留，需你选择采用。国服版本以客户端为准；社区玩法由人工复核后更新，自定义组合保留。</p></details></div></section>
@@ -1749,11 +1762,11 @@ function runeTargetNotice(c){const own=currentPlayerSelection(client.session,dat
 const buildKey=(id,role,mode,source=data.buildSource)=>buildSourcePendingKey(data.patch,id,mode==='hex'?'hex':role,source);
 let rankedRefreshRunning=false;
 async function prefetchRankedDraft(){
- if(rankedRefreshRunning||!boot.desktop||!saved.preferences.autoCheck||client.mode?.id!=='rift')return;
+ if(rankedRefreshRunning||!boot.desktop||!saved.preferences.autoCheck||client.mode?.id!=='rift'||clientPreparing||riftHeroPending>0)return;
  rankedRefreshRunning=true;
  const source=JSON.stringify(data.buildSource),patch=data.patch,game=publicClientGameId(client);
  try{
-  while(source===JSON.stringify(data.buildSource)&&patch===data.patch&&game===publicClientGameId(client)){
+  while(source===JSON.stringify(data.buildSource)&&patch===data.patch&&game===publicClientGameId(client)&&!clientPreparing&&riftHeroPending===0){
    const target=rankedRefreshTargets(client,data,slots,saved.draft?.enemyRoles).find(value=>!isFreshBuildReference(data.builds?.[value.champion+':'+value.role],data.patch,'rift')&&Date.now()-(refreshAttempts.get(buildKey(value.champion,value.role,'rift'))||0)>=3600000);
    if(!target)break;
    await refreshConfiguration(target.champion,target.role,'rift',true);
@@ -1761,7 +1774,7 @@ async function prefetchRankedDraft(){
  }finally{rankedRefreshRunning=false;}
 }
 function maybeRefreshBuild(id,role,mode){
- if(!boot.desktop||!saved.preferences.autoCheck)return;
+ if(!boot.desktop||!saved.preferences.autoCheck||clientPreparing||riftHeroPending>0)return;
  const ref=mode==='hex'?data.hexBuilds?.[id]:data.builds?.[id+':'+role],key=buildKey(id,role,mode);
  if(isFreshBuildReference(ref,data.patch,mode))return;
  if(Date.now()-(refreshAttempts.get(key)||0)<3600000)return;
@@ -2569,6 +2582,8 @@ document.addEventListener('click',async event=>{
  else if(action==='clear-compare'){await changeHexRound('clear',undefined,el);render();}
  else if(action==='own-augment'){await changeHexRound('own',Number(el.dataset.id),el);finishHexWorkbenchChange();toast('已标记为本局已选');}
  else if(action==='remove-owned'){await changeHexRound('remove',Number(el.dataset.id),el);render();}
+ else if(action==='scan-hex-cards'){if(!api?.scanHexCards)throw Error('识卡仅在桌面客户端中可用');const activeHero=windowLayout.docked?currentHexRound()?.hero||hexHero:hexHero;el.disabled=true;try{const res=await api.scanHexCards({hero:activeHero});if(res?.error)toast(res.error,true);else if(res?.verdict?.summary)toast(res.verdict.summary);}finally{el.disabled=false;}}
+ else if(action==='scan-hex-file'){if(!api?.scanHexFile)throw Error('截图测试仅在桌面客户端中可用');const activeHero=windowLayout.docked?currentHexRound()?.hero||hexHero:hexHero;el.disabled=true;try{const res=await api.scanHexFile({hero:activeHero});if(res?.error)toast(res.error,true);else if(res?.verdict?.summary)toast(res.verdict.summary);}finally{el.disabled=false;}}
  else if(action==='guide-auto-show'){saved.preferences.guideAutoShow=saved.preferences.guideAutoShow===false;persist();render();}
  else if(action==='guide-feature'){if(!['guideEconomy','guideEquipment','guideSkills','guideJungle'].includes(el.dataset.field))return;saved.preferences[el.dataset.field]=saved.preferences[el.dataset.field]===false;persist();render();}
  else if(action==='post-game-popup'){saved.preferences.postGamePopup=saved.preferences.postGamePopup===false;persist();render();}
@@ -2690,7 +2705,7 @@ document.addEventListener('error',event=>{const img=event.target;if(img.tagName!
 window.addEventListener('unhandledrejection',event=>{toast(event.reason?.message||'操作失败，请重试',true);event.preventDefault();});
 let stopDataUpdates;
 window.addEventListener('pagehide',()=>{if(appUpdateStart?.waitingSource)appUpdateStart=null;stopDataUpdates?.();dataState.dispose();});
-try{api.onHexRound?.(acceptHexRound);stopDataUpdates=api.onData?.(acceptSharedData);boot=await api.bootstrap();appUpdate=boot.appUpdate||appUpdate;saved=boot.state;dataState.bootstrap({data:boot.data,revision:boot.dataRevision||0});savedBase=structuredClone(saved);stateRevision=boot.stateRevision||0;stateRecovery=saved.recovery||null;
+try{api.onHexRound?.(acceptHexRound);api.onHexScanResult?.(res=>{if(res?.slots?.length)render();});stopDataUpdates=api.onData?.(acceptSharedData);boot=await api.bootstrap();appUpdate=boot.appUpdate||appUpdate;saved=boot.state;dataState.bootstrap({data:boot.data,revision:boot.dataRevision||0});savedBase=structuredClone(saved);stateRevision=boot.stateRevision||0;stateRecovery=saved.recovery||null;
  ongoing.configure(saved.preferences.ongoing||{}).then(()=>history.state.streamer=ongoing.state.settings.streamer).catch(()=>{});
   acceptHexRound(boot.hexRound);client=boot.client||client;championUsage=boot.championUsage||null;history.observeClient({...client,historySession:championUsage?.session||''});runeAppliedKeys.observe(client);windowLayout=boot.windowLayout||{docked:false};api.onWindowLayout?.(acceptWindowLayout);
  room=await api.roomStatus?.()||null;if(room?.mode==='host')roomAddresses=await api.roomAddresses?.()||[];

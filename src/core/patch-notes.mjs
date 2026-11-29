@@ -1,8 +1,9 @@
+export const MAX_PATCH_NOTES=10;
 const directions=new Set(['buff','nerf','adjustment']);
 const text=value=>typeof value==='string'&&value.trim().length>0&&value.length<12000;
 export const patchDirectionLabel=direction=>({buff:'加强',nerf:'削弱',adjustment:'调整'})[direction]||'调整';
 export function validPatchNotes(notes,data){
- if(notes?.schema!==1||notes.scope!=='summoners-rift'||!Array.isArray(notes.patches)||notes.patches.length>12)return false;
+ if(notes?.schema!==1||notes.scope!=='summoners-rift'||!Array.isArray(notes.patches)||notes.patches.length>MAX_PATCH_NOTES)return false;
  const heroes=new Set(data.champions.map(c=>c.id)),seen=new Set();
  for(const patch of notes.patches){
   if(!/^\d+\.\d+$/.test(patch.patch)||!/^\d+\.\d+$/.test(patch.officialPatch)||seen.has(patch.patch)||patch.mode!=='rift'||!Number.isFinite(Date.parse(patch.publishedAt))||patch.sourceURL!==`https://www.leagueoflegends.com/en-us/news/game-updates/league-of-legends-patch-${patch.officialPatch.replace('.','-')}-notes/`||!['champions','items','systems'].every(key=>Array.isArray(patch[key])))return false;seen.add(patch.patch);
@@ -36,7 +37,7 @@ export function preferredPatchNotes(data,...candidates){
   if(!current)patches.set(patch.patch,patch);
   else if(!current.regionalNotes&&patch.regionalNotes)patches.set(patch.patch,{...current,regionalNotes:patch.regionalNotes});
  }
- return {schema:1,scope:'summoners-rift',source:'Riot Games official patch notes',patches:[...patches.values()].sort((a,b)=>compare(b.patch,a.patch)).slice(0,12),...(valid[0].unavailable?{unavailable:true}:{})};
+ return {schema:1,scope:'summoners-rift',source:'Riot Games official patch notes',patches:[...patches.values()].sort((a,b)=>compare(b.patch,a.patch)).slice(0,MAX_PATCH_NOTES),...(valid[0].unavailable?{unavailable:true}:{})};
 }
 export function championPatchNotes(data,id){return (data.patchNotes?.patches||[]).flatMap(patch=>patch.champions.filter(row=>row.champion===id).map(row=>({...row,patch:patch.patch,officialPatch:patch.officialPatch,publishedAt:patch.publishedAt,sourceURL:patch.sourceURL,...(patch.regionalNotes?{regionalNotes:patch.regionalNotes.filter(note=>!note.champion||note.champion===id)}:{})})));}
 export function itemPatchNotes(data,id){

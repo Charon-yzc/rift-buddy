@@ -7,13 +7,13 @@ import {fetchHexBuild} from './hex-sources.mjs';
 import {loadBuildSources,loadHexBuilds} from './build-cache.mjs';
 import {createServerDataFetch} from './server-data-fetch.mjs';
 import {contentEqual,validateServerGame,validateServerData,loadServerData,stageServerData} from './server-data-store.mjs';
-import {BUILD_REGIONS,BUILD_TIERS,DEFAULT_BUILD_SOURCE,buildSourceKey,sameBuildSource} from '../src/core/build-source.mjs';
+import {BUILD_REGIONS,BUILD_TIERS,DEFAULT_BUILD_SOURCE,buildSourceKey,sameBuildSource,preferBuildReference} from '../src/core/build-source.mjs';
 import {validReference,validHexReference,compareBuildPatches} from '../src/core/builds.mjs';
 import {rankingKey,validRankingReference} from '../src/core/rankings.mjs';
 import {defaultBuildJobs} from '../src/core/default-build-jobs.mjs';
 import {createGenerationRecipe} from './data-generation.mjs';
-import {fetchHexPoolIndex,fetchHexPoolEvidence} from './hex-pool-sources.mjs';
-import {validHexPoolRecord,mergeHexPoolEvidence} from '../src/core/hex-pool-evidence.mjs';
+import {fetchHexPoolIndex,fetchHexPoolEvidence,fetchHexPoolBundle} from './hex-pool-sources.mjs';
+import {validHexPoolRecord,validHexAugmentStats,mergeHexPoolEvidence} from '../src/core/hex-pool-evidence.mjs';
 import {fetchPatchNotes,loadPatchNotes} from './patch-notes.mjs';
 import {preferredPatchNotes,validPatchNotes} from '../src/core/patch-notes.mjs';
 
@@ -28,11 +28,29 @@ export async function loadServerSeed(root){
  const bundle={game,rankings:{schema:1,entries:rankings},builds:{schema:2,entries:builds},'hex-builds':{schema:1,entries:hex}};
  validateServerData(bundle);return bundle;
 }
+export function pruneServerBuilds(entries,game,{currentOnly=false}={}){
+ const heroes=new Map(game.champions.map(c=>[c.id,c]));
+ const valid=[];let latestOlder=null;
+ for(const [key,ref] of Object.entries(entries||{})){
+  const hero=heroes.get(ref?.champion);
+  if(!hero||!validReference(ref,hero,ref.role,game,{allowOlder:true})||key!==buildSourceKey(hero.id,ref.role,ref,ref.patch)||ref.scope!==undefined||ref.opponent!==undefined)continue;
+  valid.push([key,ref]);
+  if(compareBuildPatches(ref.patch,game.patch)<0&&(!latestOlder||compareBuildPatches(ref.patch,latestOlder)>0))latestOlder=ref.patch;
+ }
+ const keep=new Map();
+ for(const [key,ref] of valid){
+  if(ref.patch!==game.patch&&(currentOnly||ref.patch!==latestOlder))continue;
+  const slot=`${ref.champion}:${ref.role}:${ref.region}:${ref.tier}`;
+  const current=keep.get(slot);
+  if(!current||preferBuildReference(ref,current[1]))keep.set(slot,[key,ref]);
+ }
+ return Object.fromEntries(keep.values());
+}
 function compatibleBundle(previous,game){
  const heroes=new Map(game.champions.map(c=>[c.id,c]));
  return {game,
   rankings:{schema:1,entries:Object.fromEntries(Object.entries(previous.rankings.entries).filter(([,ref])=>validRankingReference(ref,game)))},
-  builds:{schema:2,entries:Object.fromEntries(Object.entries(previous.builds.entries).filter(([,ref])=>heroes.has(ref.champion)&&validReference(ref,heroes.get(ref.champion),ref.role,game,{allowOlder:true})))},
+  builds:{schema:2,entries:pruneServerBuilds(previous.builds.entries,game)},
   'hex-builds':{schema:1,entries:Object.fromEntries(Object.entries(previous['hex-builds'].entries).filter(([id,ref])=>heroes.has(id)&&validHexReference(ref,heroes.get(id),game,{allowOlder:true})))}};
 }
 export function serverBuildJobs(bundle,champions=bundle.game.champions){
@@ -105,6 +123,7 @@ export async function collectServerData({root,seedRoot,clock=()=>new Date().toIS
   if(builds.checked%25===0)await checkpoint();
  }
  if(maxChampions!==null)builds.skipped+=Math.max(0,totalJobs-jobs.length);
+ bundle.builds.entries=pruneServerBuilds(bundle.builds.entries,game,{currentOnly:builds.failed===0&&builds.skipped===0&&maxChampions===null});
  finish(builds);await checkpoint();
  const hex=begin('hex-builds',game.champions.length);await checkpoint();
  for(const champion of champions){
@@ -130,9 +149,17 @@ export async function collectServerData({root,seedRoot,clock=()=>new Date().toIS
     pools.checked++;try{
      const ref=bundle['hex-builds'].entries[champion.id],slug=index.get(champion.key);
      if(ref?.patch!==game.patch||!slug)throw Error('缺少同版本英雄来源，保留已有记录');
-     const evidence=await (providers.hexPool||fetchHexPoolEvidence)(champion,{patch:game.patch,slug,fetcher:network.fetcher});
-     if(!validHexPoolRecord(evidence,champion.id,game.patch))throw Error('英雄选取记录不匹配');
-     const next=mergeHexPoolEvidence(ref,{poolEvidence:evidence});if(!contentEqual(next,ref)){bundle['hex-builds'].entries[champion.id]=next;pools.changed++;}
+     let other;
+     if(providers.hexPool){
+      const evidence=await providers.hexPool(champion,{patch:game.patch,slug,fetcher:network.fetcher});
+      if(!validHexPoolRecord(evidence,champion.id,game.patch))throw Error('英雄选取记录不匹配');
+      other={poolEvidence:evidence};
+     }else{
+      const fetched=await fetchHexPoolBundle(champion,{patch:game.patch,slug,fetcher:network.fetcher});
+      if(!validHexPoolRecord(fetched.poolEvidence,champion.id,game.patch))throw Error('英雄选取记录不匹配');
+      other={poolEvidence:fetched.poolEvidence,...(validHexAugmentStats(fetched.augmentStats,champion.id,game.patch)?{augmentStats:fetched.augmentStats}:{})};
+     }
+     const next=mergeHexPoolEvidence(ref,other);if(!contentEqual(next,ref)){bundle['hex-builds'].entries[champion.id]=next;pools.changed++;}
     }catch(error){fail(pools,champion.id,error);if(['SOURCE_PAUSED','ROUND_LIMIT'].includes(error.code)){pools.skipped=champions.length-pools.checked;break;}}
     if(pools.checked%25===0)await checkpoint();
    }

@@ -35,7 +35,8 @@ export async function prepareClientSelection({value,data,installPath='',ownedPag
  const readOnly=read=>selectionRead(read,writing?undefined:signal),auth=await readOnly(()=>discover(installPath));
  if(!auth?.port)throw Error('请先连接客户端并确认 Windows 权限');
  const readRequest=(auth,route)=>readOnly(()=>request(auth,route,'GET',undefined,writing?undefined:{signal}));
- const currentRequest=async(...args)=>{if(!isCurrent())throw Error('组合或配置已变化，请重新选择');if(selected.preselectOnly){signal?.throwIfAborted();beforeWrite();writing=true;}return request(...args);};
+ const contextAbort=message=>Object.assign(Error(message),{preparationAbort:true});
+ const currentRequest=async(...args)=>{if(!isCurrent())throw contextAbort('组合或配置已变化，请重新选择');if(selected.preselectOnly){signal?.throwIfAborted();beforeWrite();writing=true;}return request(...args);};
  const read=async()=>{
   // The phase and both sessions are independent reads. Overlap them so a read costs one client round trip, and fail in the order the sequential reads did.
   const [phase,gameRead,sessionRead]=await Promise.allSettled([readRequest(auth,'/lol-gameflow/v1/gameflow-phase'),readRequest(auth,'/lol-gameflow/v1/session'),readRequest(auth,'/lol-champ-select/v1/session')]);
@@ -57,14 +58,13 @@ export async function prepareClientSelection({value,data,installPath='',ownedPag
  };
  const initial=await read();
  const samePickOwner=(actual,expected)=>actual.phase===expected.phase&&actual.gameId===expected.gameId&&actual.cellId===expected.cellId&&actual.assignedPosition===expected.assignedPosition;
- const targetMatches=now=>selected.mode==='hex'?now.own.championId===selected.championId:(now.action.completed===true||now.action.championId===selected.championId)&&typeof now.action.completed==='boolean'&&
+ const targetMatches=now=>selected.mode==='hex'?now.own.championId===selected.championId:(now.action.completed===true||now.action.championId===selected.championId||now.action.championId===0&&now.action.isInProgress!==true)&&typeof now.action.completed==='boolean'&&
   (now.own.championId===selected.championId||now.own.championId===0&&now.action.completed===false&&now.own.championPickIntent===selected.championId);
- const lockedTargetContext=(actual,expected)=>samePickOwner(actual,expected)&&
-  expected.championId===0&&expected.championPickIntent===selected.championId&&actual.championId===selected.championId;
+ const targetSelected=context=>context.championId===selected.championId||context.championId===0&&context.championPickIntent===selected.championId;
+ const sameTargetContext=(actual,expected)=>samePickOwner(actual,expected)&&targetSelected(expected)&&targetSelected(actual);
  // A hero-only click can replace an earlier hover. A full configuration can
- // also follow the same hero from a confirmed hover to the player's lock.
- const sameContext=(now,expected)=>selected.preselectOnly?samePickOwner(now.context,expected):sameRuneWriteContext(now.context,expected)||
-  now.action.completed===true&&lockedTargetContext(now.context,expected);
+ // follow the same hero across hover, active pick turn, and lock transitions.
+ const sameContext=(now,expected)=>selected.preselectOnly?samePickOwner(now.context,expected):sameRuneWriteContext(now.context,expected)||sameTargetContext(now.context,expected);
  if(!sameContext(initial,selected.context))throw Error('选人对象已变化，尚未操作；请核对后重新点击');
  const locked=selected.mode==='hex'||initial.action.completed===true;
  if(selected.mode!=='hex'&&locked&&initial.own.championId!==selected.championId)throw Error('客户端已锁定其他英雄不能预选这位英雄');
@@ -93,21 +93,21 @@ export async function prepareClientSelection({value,data,installPath='',ownedPag
  const result={champion:selected.champion,gameId:selected.sessionGameId,steps:Object.fromEntries(['hover','runes','spells','items'].map(k=>[k,{status:'pending'}]))};
  let expected=initial.context,confirmedTarget=false;
  const ensure=async()=>{
-  const now=await read();
-  if(!isCurrent()||!isCurrentSession(now.session))throw Error('组合或选人已变化，请重新选择');
-  if(!sameContext(now,expected)||selected.mode!=='hex'&&now.action.id!==initial.action.id||confirmedTarget&&!targetMatches(now))throw Error('选人对象或阶段已变化，已停止后续配置；请在客户端核对');
-  if(selected.mode==='rift'&&!now.action.completed&&(!mustPick||confirmedTarget)&&blockedRiftPick(now.session))throw Error('这个英雄本局不可选，请更换推荐');
-  if(confirmedTarget&&now.action?.completed===true)expected=now.context;
+  let now;
+  try{now=await read();}
+  catch(error){if(error&&typeof error==='object')error.preparationAbort=true;throw error;}
+  if(!isCurrent()||!isCurrentSession(now.session))throw contextAbort('组合或选人已变化，请重新选择');
+  if(!sameContext(now,expected)||selected.mode!=='hex'&&now.action.id!==initial.action.id||confirmedTarget&&!targetMatches(now))throw contextAbort('选人对象或阶段已变化，已停止后续配置；请在客户端核对');
+  if(selected.mode==='rift'&&!now.action.completed&&(!mustPick||confirmedTarget)&&blockedRiftPick(now.session))throw contextAbort('这个英雄本局不可选，请更换推荐');
+  if(confirmedTarget)expected=now.context;
   return now;
  };
- let runeTargetLocked=false;
  const runeRequest=async(auth,route,...args)=>{
   const result=await currentRequest(auth,route,...args);
-  if(route==='/lol-gameflow/v1/session'&&identifyMode(sanitizeGame(result)).id!=='rift')throw Error('当前模式已变化，已停止符文配置；请在客户端核对');
+  if(route==='/lol-gameflow/v1/session'&&identifyMode(sanitizeGame(result)).id!=='rift')throw contextAbort('当前模式已变化，已停止符文配置；请在客户端核对');
   if(route==='/lol-champ-select/v1/session'){
    const session=sanitizeSession(result),own=result?.myTeam?.find(p=>p.cellId===initial.context.cellId),actions=(Array.isArray(result?.actions)?result.actions:[]).flat().filter(a=>a?.type==='pick'&&a.actorCellId===initial.context.cellId);
-   if(!isCurrentSession(session)||result.localPlayerCellId!==initial.context.cellId||!own||actions.length!==1||actions[0].id!==initial.action.id||!targetMatches({own,action:actions[0]})||!actions[0].completed&&blockedRiftPick(session))throw Error('组合、目标英雄或选人操作已变化，已停止符文配置；请在客户端核对');
-   runeTargetLocked=actions[0].completed===true;
+   if(!isCurrentSession(session)||result.localPlayerCellId!==initial.context.cellId||!own||actions.length!==1||actions[0].id!==initial.action.id||!targetMatches({own,action:actions[0]})||!actions[0].completed&&blockedRiftPick(session))throw contextAbort('组合、目标英雄或选人操作已变化，已停止符文配置；请在客户端核对');
   }
   return result;
  };
@@ -132,23 +132,43 @@ export async function prepareClientSelection({value,data,installPath='',ownedPag
   if(!isCurrent()||!isCurrentSession(after.session))return {...result,complete:false,superseded:true};
   expected=after.context;confirmedTarget=true;result.steps.hover={status:'done',locked:selected.mode==='hex'||after.action.completed===true};
   if(selected.preselectOnly){for(const key of ['runes','spells','items'])result.steps[key]={status:'skipped'};return {...result,preselectOnly:true,complete:true};}
-  step='runes';await ensure();
-  const rune=await writeRunes({page:selected.page,context:expected,ownedPageId,installPath,trees:data.runes},{discover:async()=>auth,request:runeRequest,contextMatches:(actual,before)=>sameRuneWriteContext(actual,before)||runeTargetLocked&&lockedTargetContext(actual,before)});
-  result.steps.runes={status:'done',pageId:rune.pageId,name:rune.name};
-  step='spells';
-  const beforeSpells=await ensure(),summoners=[...selected.summoners];
-  if(selected.preserveFlashSlot){
-   const flashId=Number(data.spells.SummonerFlash.key),current=[beforeSpells.own.spell1Id,beforeSpells.own.spell2Id],currentSlot=current.indexOf(flashId),targetSlot=summoners.indexOf('SummonerFlash');
-   if(currentSlot>=0&&targetSlot>=0&&currentSlot!==targetSlot)summoners.reverse();
-  }
-  const [spell1Id,spell2Id]=summoners.map(id=>Number(data.spells[id].key));
-  await currentRequest(auth,'/lol-champ-select/v1/session/my-selection','PATCH',{spell1Id,spell2Id});
-  await ensure();const spells=await request(auth,'/lol-champ-select/v1/session/my-selection');
-  if(spells?.spell1Id!==spell1Id||spells?.spell2Id!==spell2Id)throw Error('客户端未确认召唤师技能，请手动核对');
-  result.steps.spells={status:'done',summoners};
-  step='items';await ensure();
-  const items=await writeItems({itemSet:selected.itemSet,data,installPath},{discover:async()=>auth,request:currentRequest,beforeCommit:ensure});
-  result.steps.items={status:'done',title:items.title,...(items.cleanupIncomplete?{message:'部分旧的开黑搭子装备集仍在。'}:{})};
+  let aborted=false;
+  const runStep=async(name,fn)=>{
+   if(aborted)return;
+   step=name;
+   try{await fn();}
+   catch(error){
+    result.steps[name]={status:'failed',message:String(error.message||'操作未完成')};
+    if(error?.preparationAbort)aborted=true;
+   }
+  };
+  await runStep('runes',async()=>{
+   await ensure();
+   const rune=await writeRunes({page:selected.page,context:expected,ownedPageId,installPath,trees:data.runes},{discover:async()=>auth,request:runeRequest,contextMatches:(actual,before)=>sameRuneWriteContext(actual,before)||sameTargetContext(actual,before)});
+   result.steps.runes={status:'done',pageId:rune.pageId,name:rune.name};
+  });
+  await runStep('spells',async()=>{
+   const beforeSpells=await ensure(),summoners=[...selected.summoners];
+   if(selected.preserveFlashSlot){
+    const flashId=Number(data.spells.SummonerFlash.key),current=[beforeSpells.own.spell1Id,beforeSpells.own.spell2Id],currentSlot=current.indexOf(flashId),targetSlot=summoners.indexOf('SummonerFlash');
+    if(currentSlot>=0&&targetSlot>=0&&currentSlot!==targetSlot)summoners.reverse();
+   }
+   const [spell1Id,spell2Id]=summoners.map(id=>Number(data.spells[id].key));
+   await currentRequest(auth,'/lol-champ-select/v1/session/my-selection','PATCH',{spell1Id,spell2Id});
+   await ensure();let spells=await request(auth,'/lol-champ-select/v1/session/my-selection');
+   if(spells?.spell1Id!==spell1Id||spells?.spell2Id!==spell2Id){
+    await new Promise(resolve=>setTimeout(resolve,120));
+    await ensure();spells=await request(auth,'/lol-champ-select/v1/session/my-selection');
+   }
+   if(spells?.spell1Id!==spell1Id||spells?.spell2Id!==spell2Id)throw Error('客户端未确认召唤师技能，请手动核对');
+   result.steps.spells={status:'done',summoners};
+  });
+  await runStep('items',async()=>{
+   await ensure();
+   const items=await writeItems({itemSet:selected.itemSet,data,installPath},{discover:async()=>auth,request:currentRequest,beforeCommit:ensure});
+   result.steps.items={status:'done',title:items.title,...(items.cleanupIncomplete?{message:'部分旧的开黑搭子装备集仍在。'}:{})};
+  });
+  for(const value of Object.values(result.steps))if(value.status==='pending')value.status='skipped';
  }catch(error){
   result.steps[step]={status:'failed',message:String(error.message||'操作未完成')};
   for(const value of Object.values(result.steps))if(value.status==='pending')value.status='skipped';

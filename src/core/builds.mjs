@@ -18,7 +18,7 @@ import {creativeMemberCombo,validateCreativePlan} from './creative-plan.mjs';
 import {catalogEntryRevision,catalogPlanGroups,catalogPlanCurrent} from './catalog-choice.mjs';
 import {fallbackMemberPlay} from './plan-stages.mjs';
 import {validateRunePage,validateCustomRunePage} from './rune-page.mjs';
-import {validHexPoolRecord} from './hex-pool-evidence.mjs';
+import {validHexPoolRecord,validHexAugmentStats} from './hex-pool-evidence.mjs';
 import {isCurrentHexData,isReadableHexData,HEX_DATA_PENDING} from './hex-data-current.mjs';
 export {validateRunePage} from './rune-page.mjs';
 
@@ -115,7 +115,8 @@ export function validHexReference(ref,champion,data){
  return !!(ref&&ref.schema===1&&ref.mode==='hex'&&ref.champion===champion.id&&ref.patch===data.patch&&ref.region==='global'&&ref.tier==='all'&&
   Array.isArray(ref.core)&&ref.core.length&&ref.core.every(c=>Array.isArray(c.items)&&c.items.length===3&&c.items.every(id=>Number.isSafeInteger(id)&&id>0&&data.items[id]?.maps?.['12']))&&
   validSourceMetadata(ref,data,false)&&validSourceRows(ref.core,data,'12',false)&&validSourceRows(ref.boots,data,'12',false)&&validSourceRows(ref.start,data,'12',false)&&Array.isArray(ref.later)&&ref.later.every(rows=>validSourceRows(rows,data,'12',false))&&Array.isArray(ref.augmentIds)&&ref.augmentIds.every(Number.isInteger)&&
-  (ref.poolEvidence===undefined||validHexPoolRecord(ref.poolEvidence,champion.id,ref.patch)));
+  (ref.poolEvidence===undefined||validHexPoolRecord(ref.poolEvidence,champion.id,ref.patch))&&
+  (ref.augmentStats===undefined||validHexAugmentStats(ref.augmentStats,champion.id,ref.patch)));
 }
 // A current statistical reference is distinct from the legacy global rule review.
 export function validCurrentHexReference(ref,champion,data){

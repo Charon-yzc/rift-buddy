@@ -8,7 +8,7 @@ const {pathToFileURL}=require('node:url');
 const root=path.join(__dirname,'..');
 function diagnostic(message){if(process.env.RIFT_BUDDY_DIAGNOSTICS)fs.appendFile(process.env.RIFT_BUDDY_DIAGNOSTICS,`${new Date().toISOString()} ${message}\n`).catch(()=>{});}
 let postgame,postgameLifecycle;
-let win,tray,state,data,storeRoot,dataService,storage,lcu,helper,guide,guideCore,companion,roomService,roomUsagePublisher,windowObserver,usageCollector,usageCache,latestHistoryTransport,updating=false,quitting=false,applyingRunes=false,cleanupDone=false,cleaningUp=false,hotkeyAvailable=false,guideHotkeyAvailable=false;
+let win,tray,state,data,storeRoot,dataService,storage,lcu,helper,guide,guideCore,hexScanner,companion,roomService,roomUsagePublisher,windowObserver,usageCollector,usageCache,latestHistoryTransport,updating=false,quitting=false,applyingRunes=false,cleanupDone=false,cleaningUp=false,hotkeyAvailable=false,guideHotkeyAvailable=false,hexScanHotkeyAvailable=false;
 let latestClient={connected:false,phase:'Offline',message:'正在检查客户端…'},latestLive=null,statusTask=null,liveTask=null,lastStatus=0,statusTimer,liveTimer,dataFeedTimer,dataFeedStartup,rendererReady=false,pendingBuild=null,pendingMainPage=null,elevatedReadAttempted=false;
 let observedWindows=null,observedAt=0,clientWakePending=false;
 let saveTask=Promise.resolve();
@@ -31,7 +31,9 @@ function publishData(keys,replace=false){
 const {installClientDictionary}=require('../src/core/client-dictionary.mjs');
 let dictionaryRevision=0;
 function mergeLiveGameData(live){if(live&&installClientDictionary(data,live))publishData(['clientDictionary']);}
-let importingItemSet=false;
+let importingItemSet=false,clientWriteWaiters=[];
+function notifyClientWriteDone(){for(const wake of clientWriteWaiters.splice(0))wake();}
+const waitClientWriteDone=()=>new Promise(resolve=>clientWriteWaiters.push(resolve));
 let mainExplicitInGame=false,mainDismissed=false,mainBootReady=false,mainHeldForGame=false;
 const mainRequests=new Map(),inGame=()=>latestClient.connected&&['GameStart','InProgress','Reconnect'].includes(latestClient.phase);
 const shouldHideMainForGame=()=>{const age=Date.now()-observedAt;return inGame()||!latestClient.connected&&!!observedWindows?.game&&age>=0&&age<OBSERVATION_MAX_AGE_MS;};
@@ -286,7 +288,7 @@ async function boot(){
  };
  const preparationData=(source,selection)=>{const own=latestClient.session?.myTeam?.find(player=>player.cellId===latestClient.session.localPlayerCellId),flash=Number(data.spells?.SummonerFlash?.key);return {...projectPreparationData(source,selection),flashSlot:state.preferences.flashSlot,clientFlashSlot:own?.spell1Id===flash?'d':own?.spell2Id===flash?'f':undefined};};
  const {confirmedClientDraft}=await import('../src/core/draft-intents.mjs');
- const selectionReviewStamp=(selection,current=state,source)=>{const projected=projectPreparationData(source,selection,current),choice=current.draft?.catalogChoice,plan=current.draft?.creativePlan,curated=selection?.creativePlan?.curated?.id||plan?.curated?.id;return JSON.stringify([projected.patch,projected.catalog?.version,choice||null,choice?projected.catalogInfo?.status?.[choice.id]||null:null,curated||null,curated?projected.catalogInfo?.status?.[curated]||null:null,plan?.id||'',catalogContextRevision(projected,selection,choice,plan)]);};
+ const selectionReviewStamp=(selection,current=state,source,{includeSource=true}={})=>{const projected=projectPreparationData(source,selection,current),choice=current.draft?.catalogChoice,plan=current.draft?.creativePlan,curated=selection?.creativePlan?.curated?.id||plan?.curated?.id;return JSON.stringify([projected.patch,projected.catalog?.version,choice||null,choice?projected.catalogInfo?.status?.[choice.id]||null:null,curated||null,curated?projected.catalogInfo?.status?.[curated]||null:null,plan?.id||'',catalogContextRevision(projected,selection,choice,plan,{includeSource})]);};
  const {publicClientGameId,reconcileClientDraft}=await import('../src/core/draft.mjs');
  const {createHexRoundStore,hexRoundSelection}=await import('../src/core/hex-round.mjs');
  const {isCurrentHexData,isReadableHexData}=await import('../src/core/hex-data-current.mjs');
@@ -463,12 +465,13 @@ async function boot(){
  guard('hex-round',async value=>{
   if(!value||value.operation==='snapshot')return hexRounds.snapshot();
   if(value.operation==='select')hexRounds.select(value.hero,data);else hexRounds.change(value,data);
-  publishHexRound();await syncHexGuide();return hexRounds.snapshot();
+  publishHexRound();await syncHexGuide();hexScanner?.syncHud?.().catch(()=>{});return hexRounds.snapshot();
  });
  const observeHexRound=async()=>{
   const own=currentGame.current(latestClient,latestLive,data.champions,state.draft?.slots||[]),before=hexRounds.snapshot().revision;
   hexRounds.observe({connected:latestClient.connected,phase:latestClient.phase,mode:latestClient.mode?.id||own?.mode,gameId:publicClientGameId(latestClient),hero:own?.id},data);
   if(hexRounds.snapshot().revision!==before){publishHexRound();await syncHexGuide();}
+  if(typeof syncHexScannerContext==='function')syncHexScannerContext();
  };
  const reconcileKnownGuide=(value,options)=>{
   if(!value)return guideCore.reconcileGuide(value,options);
@@ -520,6 +523,55 @@ async function boot(){
   if(expected?.context!==record.context||expected?.revision!==record.revision)throw Error('本局强化记录已变化，请按当前页面重试');
   const next=hexRounds.reset(expected);publishHexRound();syncHexGuide({from:record.context,to:next.context,hero:record.hero}).catch(error=>diagnostic('hex guide projection unavailable: '+error.message));return next.context;
  };
+ const resolveActiveHexHero=(heroOverride=null)=>{
+  if(heroOverride&&data.champions.some(c=>c.id===heroOverride))return heroOverride;
+  const liveHero=latestLive?.available&&latestLive.champion?latestLive.champion:null;
+  const selHero=liveOnlyGuide?.selection?.id||actualGuideSelection()?.id||state.guide?.selection?.id||null;
+  const snap=hexRounds.snapshot();
+  return liveHero||selHero||snap.live?.hero||snap.manual?.hero||null;
+ };
+ const addHexOwnedAugment=async(id,heroOverride=null)=>{
+  const hero=resolveActiveHexHero(heroOverride);if(!hero)return false;
+  const snap=hexRounds.snapshot();
+  let rec=snap.live?.hero===hero?snap.live:snap.manual?.hero===hero?snap.manual:null;
+  if(!rec){hexRounds.select(hero,data);rec=hexRounds.snapshot().manual;}
+  if(!rec.owned.includes(id))hexRounds.change({...rec,operation:'own',id},data);
+  const cur=hexRounds.snapshot(),activeRec=cur.live?.context===rec.context?cur.live:cur.manual;
+  if(activeRec?.options?.length)hexRounds.change({...activeRec,operation:'clear'},data);
+  publishHexRound();await syncHexGuide();return true;
+ };
+ const syncHexScannerContext=()=>{
+  if(!hexScanner)return;
+  const own=currentGame.current(latestClient,latestLive,data.champions,state.draft?.slots||[]);
+  const mode=latestLive?.available?latestLive.mode:latestClient.mode?.id||own?.mode||actualGuideSelection()?.mode;
+  const inHexGame=mode==='hex'&&(['InProgress','Reconnect'].includes(latestClient.phase)||latestLive?.available===true);
+  const foreground=!!(observedWindows?.game&&!observedWindows.game.minimized&&observedWindows.game.foreground);
+  hexScanner.setContext({active:inHexGame,foreground,gameId:publicClientGameId(latestClient),hero:own?.id||resolveActiveHexHero()});
+ };
+ const syncScannedHexOffers=async(result)=>{
+  if(!result?.hero||!Array.isArray(result.slots))return;
+  const ids=result.slots.map(s=>s.id).filter(id=>Number.isSafeInteger(id)&&id>0).slice(0,3);
+  if(!ids.length)return;
+  const snap=hexRounds.snapshot();
+  let rec=snap.live?.hero===result.hero?snap.live:snap.manual?.hero===result.hero?snap.manual:null;
+  if(!rec){hexRounds.select(result.hero,data);rec=hexRounds.snapshot().manual;}
+  try{
+   hexRounds.change({...rec,operation:'clear'},data);
+   for(const id of ids){
+    const cur=hexRounds.snapshot();
+    const activeRec=cur.live?.context===rec.context?cur.live:cur.manual;
+    if(activeRec&&!activeRec.options.includes(id))hexRounds.change({...activeRec,operation:'compare',id},data);
+   }
+   publishHexRound();await syncHexGuide();
+  }catch{}
+ };
+ const triggerHexScan=async(opts={})=>{
+  if(!hexScanner)return null;
+  const hero=resolveActiveHexHero(opts.hero);
+  const snap=hexRounds.snapshot();
+  const rec=snap.live?.hero===hero?snap.live:snap.manual?.hero===hero?snap.manual:null;
+  return hexScanner.scan({hero,owned:rec?.owned||[],imagePath:opts.imagePath||null,show:opts.show!==false});
+ };
  guide=require('./guide-window.cjs')({root,getState:()=>liveOnlyGuide||state.guide,getModel:getGuideModel,getGameId:()=>observedGuideActive&&!clientPlaying()?null:publicClientGameId(latestClient),isQuitting:()=>quitting,diagnostic,
   currentSelection:()=>liveOnlyGuide?.selection||actualGuideSelection(),prepareCurrent:()=>!!liveOnlyGuide||prepareCurrentGuide(),
   setState:(next,base,...args)=>{
@@ -528,6 +580,20 @@ async function boot(){
   },resetHexRound:resetHexGuideRound,getReference:(kind,id,mode)=>gameReference(data,kind,id,mode),referenceRevision:getGuideReferenceRevision,getPreferences:()=>state.preferences,setPresentation,adjustPlan:(selection,field,value)=>changeCompanionPlan(data,selection,field,value),
   showHexSource:(id,routeId)=>{pendingBuild=null;pendingMainPage={route:'hex-source',id,routeId};showMainWindow();if(rendererReady){win.webContents.send('main-page',pendingMainPage);pendingMainPage=null;}},
   showMain:selection=>{if(selection)pendingBuild=selection;showMainWindow();if(rendererReady&&pendingBuild){win.webContents.send('open-build',pendingBuild);pendingBuild=null;}}});
+ hexScanner=require('./hex-card-scanner.cjs')({
+  root,getData:()=>data,getHero:()=>resolveActiveHexHero(),
+  getOwned:()=>{const hero=resolveActiveHexHero(),snap=hexRounds.snapshot(),rec=snap.live?.hero===hero?snap.live:snap.manual?.hero===hero?snap.manual:null;return rec?.owned||[];},
+  getGameBounds:()=>guide?.getGameBounds?.()||null,isQuitting:()=>quitting,
+  onPick:async(id,hero)=>{await addHexOwnedAugment(id,hero);},
+  onResult:result=>{syncScannedHexOffers(result).catch(()=>{});publishWindows('hex-scan-result',result);},
+  diagnostic,
+ });
+ guard('hex-scan',async value=>triggerHexScan(value||{}));
+ guard('hex-scan-file',async value=>{
+  const selected=await dialog.showOpenDialog(win,{title:'选择海克斯三选一截图',properties:['openFile'],filters:[{name:'图片',extensions:['png','jpg','jpeg','webp']}]});
+  if(selected.canceled||!selected.filePaths?.[0])return null;
+  return triggerHexScan({...(value||{}),imagePath:selected.filePaths[0],show:true});
+ });
  diagnostic(`loaded data ${data.version}`);
  session.defaultSession.setPermissionRequestHandler((_wc,_permission,callback)=>callback(false));
  const placement=await import('../src/core/window-placement.mjs');
@@ -1034,7 +1100,7 @@ async function boot(){
     if(result.steps?.hover?.status!=='done'){publishWindows('preselection-status',{message:result.steps?.hover?.message||'预选未完成，请直接选择英雄'});return;}
     hovered=result;
    }catch(error){finishPreparation(operation,{result:{complete:false,message:String(error.message)}});throw error;}
-   finally{applyingRunes=false;importingItemSet=false;}
+   finally{applyingRunes=false;importingItemSet=false;if(typeof notifyClientWriteDone==='function')notifyClientWriteDone();}
    await status(true);
    await rememberSelectionHover(value,hovered,requestSource);
    if(hoverOnly)publishWindows('preselection-status',{message:helperReady&&(matched||derived.current)?'已预选英雄；连接助手暂不支持安全同步组合变更，请确认后手动配置。':'已预选英雄；组合成员尚未确认或资料不可用，未应用组合配置，请确认后手动应用。'});
@@ -1413,7 +1479,7 @@ async function boot(){
     const written=helper.active()?await helper.request('applyRunes',{page,context,operationId:operation.operationId,baseIdentity:generationBaseIdentity(data)}):await lcu.writeRunePage({page,context,ownedPageId:state.ownedPageId,installPath:state.preferences?.installPath,trees:data.runes});
     let event=finishPreparation(operation,{result:written});const result=await preservePreparationResult(written,[['保存符文页记录',()=>saveCurrentState(current=>({...current,ownedPageId:written.pageId}))],['刷新客户端',()=>status(true)]]);if(result.followUpError!==written.followUpError)event=finishPreparation(operation,{result});if(written.pageId&&notice)broadcastChampSelectNotice(notice,{context,pageId:written.pageId,page},operation).catch(()=>{});return {...result,preparationRevision:event.revision};}
    catch(error){if(operation)finishPreparation(operation,{result:{complete:false,message:String(error.message||'符文未完成')}});throw error;}
-  finally{applyingRunes=false;}
+  finally{applyingRunes=false;if(typeof notifyClientWriteDone==='function')notifyClientWriteDone();}
  });
  const {createHexSelectionQueue}=await import('../services/hex-selection-queue.mjs');
  let heroSelectionRevision=0;
@@ -1448,39 +1514,42 @@ async function boot(){
    const service=await import('../services/client-preparation.mjs');
    const selected=service.validateClientPreparation(value,data);return selectHeroOnly(selected);
   }
+  const selectionRevision=heroSelectionRevision;
+  if(value?.waitForLock===true){
+   const deadline=Date.now()+45000;
+   while(applyingRunes||importingItemSet){
+    if(selectionRevision!==heroSelectionRevision)return {complete:false,superseded:true};
+    if(Date.now()>=deadline)throw Error('客户端配置正在处理，请稍后');
+    await Promise.race([typeof waitClientWriteDone==='function'?waitClientWriteDone():Promise.resolve(),new Promise(resolve=>setTimeout(resolve,50))]);
+   }
+   if(selectionRevision!==heroSelectionRevision)return {complete:false,superseded:true};
+  }
   if(applyingRunes||importingItemSet)throw Error('客户端配置正在处理，请稍后');
   const requestSource=value?.buildSource===undefined?normalizeBuildSource(data.buildSource):requireBuildSource(value.buildSource),sourceBinding=noteWindowSource(sender,requestSource,value?.sourceEpoch);
   applyingRunes=true;importingItemSet=true;
-  const selectionRevision=heroSelectionRevision;
   let operation;
   try{
    // A second renderer may have accepted a newer group while this click was
    // waiting for its source. Check the authoritative state before dispatch.
    const service=await import('../services/client-preparation.mjs');
    await saveTask;
-   if(!sourceBindingCurrent(sourceBinding)||typeof value?.reviewStamp==='string'&&value.reviewStamp!==selectionReviewStamp(value.selection,state,requestSource))throw Error('组合或资料复核状态已变化，请重新选择配置');
-   const reviewStamp=value?.reviewStamp,stampedSelection=value?.selection,initialStamp=selectionReviewStamp(value?.selection,state,requestSource),buildData=preparationData(requestSource,value?.selection);
+   if(!sourceBindingCurrent(sourceBinding)||typeof value?.reviewStamp==='string'&&value.reviewStamp!==selectionReviewStamp(value.selection,state,requestSource,{includeSource:false}))throw Error('组合或资料复核状态已变化，请重新选择配置');
+   const reviewStamp=value?.reviewStamp,stampedSelection=value?.selection,initialStamp=selectionReviewStamp(value?.selection,state,requestSource,{includeSource:false}),buildData=preparationData(requestSource,value?.selection);
    const expectedPreparation=Object.hasOwn(value,'expectedPreparation')?{value:value.expectedPreparation}:null;
    const selection=value?.selection===undefined?null:guideCore.validateGuideSelection(value.selection);value=service.validateClientPreparation(value,data);
    if(selection&&value.mode!=='hex'&&(selection.id!==value.champion||selection.role!==value.role||selection.mode!==value.mode))throw Error('准备配置与英雄或位置不一致，请重新点击');
    await saveTask;
-   if(!sourceBindingCurrent(sourceBinding)||buildData.flashSlot!==state.preferences.flashSlot||initialStamp!==selectionReviewStamp(stampedSelection,state,requestSource)||typeof reviewStamp==='string'&&reviewStamp!==selectionReviewStamp(stampedSelection,state,requestSource))throw Error('组合或资料复核状态已变化，请重新选择配置');
-   const catalogChoice=state.draft?.catalogChoice,guardedIntent=selection?.loadoutId!=='default'&&selection?.comboId&&selection.comboId===catalogChoice?.id?{catalogChoiceToken:catalogChoice.token,role:selection.role}:null;
-   const sourceData=()=>projectPreparationData(requestSource,stampedSelection);
-   if(!value.preselectOnly&&guardedIntent&&!stagedCatalogChoice(guardedIntent,selection.id,latestClient.session,sourceData()))throw Error('组合成员尚未确认或资料已变化，请确认后再应用');
-   const derived=value.preselectOnly?{required:!!(selection?.comboId||catalogPlanGroups(selection?.creativePlan).length),current:true}:derivedCatalogState(selection,latestClient.session,sourceData());
-   if(derived.required&&!derived.current&&!value.preselectOnly)throw Error('组合成员或审核资料尚未确认，请重新选择配置');
+   if(!sourceBindingCurrent(sourceBinding)||buildData.flashSlot!==state.preferences.flashSlot||initialStamp!==selectionReviewStamp(stampedSelection,state,requestSource,{includeSource:false})||typeof reviewStamp==='string'&&reviewStamp!==selectionReviewStamp(stampedSelection,state,requestSource,{includeSource:false}))throw Error('组合或资料复核状态已变化，请重新选择配置');
    const helperReady=helper.active();
    if(helperReady&&expectedPreparation)throw Error('连接助手暂不能安全校验收藏预览的并发变化，尚未操作，请在客户端手动配置');
-   if(helperReady&&!value.preselectOnly&&derived.required)throw Error('连接助手暂不能安全同步组合变更，请在客户端手动配置');
    const remembered=selection?storedPreparation(state.preparations,selection):null;
    const preparationFingerprint=choice=>clientPreparationPlan(buildData,{selection:choice,build:getBuild(buildData.champions.find(hero=>hero.id===choice.id),choice.role,buildData,choice)})?.fingerprint;
    if(expectedPreparation&&!isDeepStrictEqual(expectedPreparation.value,remembered))throw Error('准备已在其他窗口变化，尚未操作；请重新核对');
-   const selectionWriteAtDispatch=selectionWriteRevision,dispatchStamp=selectionReviewStamp(stampedSelection,state,requestSource);
-   const stillCurrent=()=>selectionRevision===heroSelectionRevision&&sourceBindingCurrent(sourceBinding)&&buildData.flashSlot===state.preferences.flashSlot&&(!derived.required||selectionWriteAtDispatch===selectionWriteRevision)&&dispatchStamp===selectionReviewStamp(stampedSelection,state,requestSource)&&(!selection||preparationSnapshotCurrent(remembered,storedPreparation(state.preparations,selection),selection,preparationFingerprint))&&(value.preselectOnly||!guardedIntent||stagedCatalogChoice(guardedIntent,selection.id,latestClient.session,sourceData())?.id===selection.comboId)&&(!derived.required||value.preselectOnly||derivedCatalogState(selection,latestClient.session,sourceData()).current);
+   const selectionWriteAtDispatch=selectionWriteRevision,dispatchStamp=selectionReviewStamp(stampedSelection,state,requestSource,{includeSource:false});
+   const stillCurrent=()=>selectionRevision===heroSelectionRevision&&sourceBindingCurrent(sourceBinding)&&buildData.flashSlot===state.preferences.flashSlot&&dispatchStamp===selectionReviewStamp(stampedSelection,state,requestSource,{includeSource:false})&&(!selection||preparationSnapshotCurrent(remembered,storedPreparation(state.preparations,selection),selection,preparationFingerprint));
    const guideCurrent=()=>selectionWriteAtDispatch===selectionWriteRevision&&stillCurrent();
    operation=beginPreparation('selection',{value,selection,context:value.context,...(expectedPreparation?{snapshotPreview:true}:{})});
-   let written;if(helperReady)setHelperSourceLock(sourceBinding,true,requestSource);try{written=helperReady?await helper.request('prepareSelection',{value,operationId:operation.operationId,baseIdentity:generationBaseIdentity(data)}):await service.prepareClientSelection({value,data,installPath:state.preferences?.installPath,ownedPageId:state.ownedPageId},{isCurrent:stillCurrent,isCurrentSession:session=>sourceBindingCurrent(sourceBinding)&&(value.preselectOnly||!guardedIntent||stagedCatalogChoice(guardedIntent,selection.id,session,sourceData())?.id===selection.comboId)&&(!derived.required||value.preselectOnly||derivedCatalogState(selection,session,sourceData()).current)});}finally{if(helperReady)setHelperSourceLock(sourceBinding,false);}
+   let written;if(helperReady)setHelperSourceLock(sourceBinding,true,requestSource);try{written=helperReady?await helper.request('prepareSelection',{value,operationId:operation.operationId,baseIdentity:generationBaseIdentity(data)}):await service.prepareClientSelection({value,data,installPath:state.preferences?.installPath,ownedPageId:state.ownedPageId},{isCurrent:stillCurrent,isCurrentSession:()=>sourceBindingCurrent(sourceBinding)});}finally{if(helperReady)setHelperSourceLock(sourceBinding,false);}
    let event=finishPreparation(operation,{result:written});
    if(written.complete&&selection&&!value.preselectOnly&&guideCurrent())rememberAppliedGuide(String(value.sessionGameId),selection,requestSource);
    // Loading can destroy the sidebar before its IPC reply. Commit the clicked
@@ -1491,7 +1560,7 @@ async function boot(){
    }}]]);
    if(result.followUpError!==written.followUpError)event=finishPreparation(operation,{result});if(written.complete&&value?.notice)broadcastChampSelectNotice(value.notice,{context:value.context,pageId:written.steps?.runes?.pageId,page:value.page},operation).catch(()=>{});return {...result,preparationRevision:event.revision};
   }catch(error){if(operation)finishPreparation(operation,{result:{complete:false,message:String(error.message||'配置未完成')}});throw error;
-  }finally{applyingRunes=false;importingItemSet=false;}
+  }finally{applyingRunes=false;importingItemSet=false;if(typeof notifyClientWriteDone==='function')notifyClientWriteDone();}
  },true);
  guard('copy',text=>{clipboard.writeText(String(text).slice(0,20000));return true;});
  guard('import-item-set',async value=>{
@@ -1500,7 +1569,7 @@ async function boot(){
   try{const itemSet=itemSetCore.validateItemSet(value,data);operation=beginPreparation('items',{itemSet});
    const written=helper.active()?await helper.request('importItemSet',{itemSet,baseIdentity:generationBaseIdentity(data)}):await itemSetService.importItemSet({itemSet,data,installPath:state.preferences?.installPath});let event=finishPreparation(operation,{result:written});const result=await preservePreparationResult(written,[['刷新客户端',()=>status(true)]]);if(result.followUpError!==written.followUpError)event=finishPreparation(operation,{result});return {...result,preparationRevision:event.revision};
   }catch(error){if(operation)finishPreparation(operation,{result:{complete:false,message:String(error.message||'装备集未完成')}});throw error;
-  }finally{importingItemSet=false;}
+  }finally{importingItemSet=false;if(typeof notifyClientWriteDone==='function')notifyClientWriteDone();}
  });
  guard('export-item-set',async value=>{
   const itemSet=itemSetCore.validateItemSet(value,data),selected=await dialog.showSaveDialog(win,{title:'导出当前装备集',defaultPath:itemSet.uid+'.json',filters:[{name:'装备集 JSON',extensions:['json']}]});
@@ -1543,23 +1612,25 @@ async function boot(){
   await saveCurrentState(current=>{const entry=windowSources.get(sender);if(entry?.helperLocked)throw Error('连接助手正在应用该窗口的配置，请完成后再导入');if(epoch!==undefined&&entry&&epoch<entry.epoch)throw Error('配置来源已变化，请重新导入');const merged=storage.mergeState(current,incoming,data.champions),previous=entry?.source||source;if(!isDeepStrictEqual(previous,merged.preferences.buildSource))noteWindowSource(sender,merged.preferences.buildSource,epoch,{saveFallback:epoch===undefined});return merged;});closeAutoRoomIfRevoked();publishWindows('presentation-update',state.preferences.presentation);guide.publish();companion.sync();return state;
  },true);
  Menu.setApplicationMenu(null);mainBootReady=true;createWindow();
- try{tray=new Tray(nativeImage.createFromPath(path.join(root,'assets/icon.png')));tray.setToolTip('开黑搭子');tray.setContextMenu(Menu.buildFromTemplate([{label:'打开开黑搭子',click:showMainWindow},{label:'本局指引',click:()=>prepareCurrentGuide().then(()=>guide.show()).catch(()=>guide.show())},{label:'找回指引到当前屏幕',click:()=>prepareCurrentGuide().then(()=>guide.recover()).catch(()=>guide.recover().catch(()=>{}))},{label:'切换指引交互 / 鼠标穿透',click:()=>guide.interact().catch(()=>{})},{label:'退出',click:()=>{quitting=true;app.quit();}}]));tray.on('double-click',showMainWindow);}catch{}
+ try{tray=new Tray(nativeImage.createFromPath(path.join(root,'assets/icon.png')));tray.setToolTip('开黑搭子');tray.setContextMenu(Menu.buildFromTemplate([{label:'打开开黑搭子',click:showMainWindow},{label:'本局指引',click:()=>prepareCurrentGuide().then(()=>guide.show()).catch(()=>guide.show())},{label:'识别海克斯三选一 (Alt+Q)',click:()=>triggerHexScan().catch(()=>{})},{label:'找回指引到当前屏幕',click:()=>prepareCurrentGuide().then(()=>guide.recover()).catch(()=>guide.recover().catch(()=>{}))},{label:'切换指引交互 / 鼠标穿透',click:()=>guide.interact().catch(()=>{})},{label:'退出',click:()=>{quitting=true;app.quit();}}]));tray.on('double-click',showMainWindow);}catch{}
  hotkeyAvailable=globalShortcut.register('Control+Shift+Space',()=>{if(win?.isVisible()&&win.isFocused()){companion?.dismiss();win.hide();}else showMainWindow();});
  guideHotkeyAvailable=globalShortcut.register('Control+Shift+G',()=>guide.toggle());guide.setHotkey(guideHotkeyAvailable);
  guide.setInteractionHotkey(globalShortcut.register('Control+Shift+H',()=>guide.interact().catch(()=>{})));
+ hexScanHotkeyAvailable=globalShortcut.register('Alt+Q',()=>triggerHexScan().catch(()=>{}));
+ diagnostic(`hex-scan-hotkey-registered ${hexScanHotkeyAvailable}`);
  statusTimer=setInterval(()=>{if(state.preferences.autoSync!==false)status().catch(()=>{});},1000);
  liveTimer=setInterval(()=>{if(state.preferences.autoLive===false&&latestLive){latestLive=null;guide.publish();}else pollLive().catch(()=>{});},3000);
  if(state.preferences.autoSync!==false)status().catch(()=>{});
  const checkStatistics=()=>{if(state.preferences.autoCheck!==false&&!quitting)dataFeed.check().catch(()=>{});};
  dataFeedStartup=setTimeout(checkStatistics,10000);dataFeedTimer=setInterval(checkStatistics,60000);
  diagnostic(`guide-hotkey-registered ${guideHotkeyAvailable}`);
- try{const {observeWindows}=await import('../services/window-observer.mjs');windowObserver=await observeWindows({root,onSnapshot:value=>{const previousObservationAge=Date.now()-observedAt,previousSafeClient=!!observedWindows?.client&&!observedWindows?.game&&previousObservationAge>=0&&previousObservationAge<OBSERVATION_MAX_AGE_MS;const dip=rect=>rect?{...rect,...screen.screenToDipRect(null,rect)}:null;const clientBounds=dip(value.client),gameBounds=dip(value.game);observedWindows={client:value.client?{pixels:value.client,dip:clientBounds,minimized:value.client.minimized,foreground:value.client.foreground}:null,game:value.game?{pixels:value.game,dip:gameBounds,minimized:value.game.minimized,foreground:value.game.foreground}:null,gameProcessPresent:value.gameProcessPresent,gameExclusiveFullscreen:value.gameExclusiveFullscreen};observedAt=Date.now();const safeClient=!!observedWindows.client&&!observedWindows.game;if(!safeClient)clientWakePending=false;else if(!previousSafeClient)clientWakePending=true;mainPeek.sync(true,!!clientBounds?.foreground||!!gameBounds?.foreground);companion.observe(clientBounds);guide.setGameBounds(gameBounds);observeGameWindow(!!gameBounds);if(wakeClientRead())status().catch(()=>{});},onError:message=>{observedWindows=null;observedAt=0;clientWakePending=false;mainPeek.sync(true,false);companion.observe(null);observeGameWindow(false,true);diagnostic(message);}});}catch{diagnostic('window observer unavailable');}
+ try{const {observeWindows}=await import('../services/window-observer.mjs');windowObserver=await observeWindows({root,onSnapshot:value=>{const previousObservationAge=Date.now()-observedAt,previousSafeClient=!!observedWindows?.client&&!observedWindows?.game&&previousObservationAge>=0&&previousObservationAge<OBSERVATION_MAX_AGE_MS;const dip=rect=>rect?{...rect,...screen.screenToDipRect(null,rect)}:null;const clientBounds=dip(value.client),gameBounds=dip(value.game);observedWindows={client:value.client?{pixels:value.client,dip:clientBounds,minimized:value.client.minimized,foreground:value.client.foreground}:null,game:value.game?{pixels:value.game,dip:gameBounds,minimized:value.game.minimized,foreground:value.game.foreground}:null,gameProcessPresent:value.gameProcessPresent,gameExclusiveFullscreen:value.gameExclusiveFullscreen};observedAt=Date.now();const safeClient=!!observedWindows.client&&!observedWindows.game;if(!safeClient)clientWakePending=false;else if(!previousSafeClient)clientWakePending=true;mainPeek.sync(true,!!clientBounds?.foreground||!!gameBounds?.foreground);companion.observe(clientBounds);guide.setGameBounds(gameBounds);observeGameWindow(!!gameBounds);if(typeof syncHexScannerContext==='function')syncHexScannerContext();if(wakeClientRead())status().catch(()=>{});},onError:message=>{observedWindows=null;observedAt=0;clientWakePending=false;mainPeek.sync(true,false);companion.observe(null);observeGameWindow(false,true);if(typeof syncHexScannerContext==='function')syncHexScannerContext();diagnostic(message);}});}catch{diagnostic('window observer unavailable');}
  if(process.argv.includes('--show-guide'))guide.show();
  diagnostic(`hotkey-registered ${hotkeyAvailable}`);
 }
 if(lock)app.whenReady().then(boot).catch(error=>{diagnostic(`startup error ${error.message}`);dialog.showErrorBox('开黑搭子启动失败',error.message);app.quit();});
 app.on('window-all-closed',()=>{if(!tray||quitting)app.quit();});
-app.on('will-quit',()=>{postgameLifecycle?.dispose();postgame?.destroy();mainRelease.cancel();mainPeek.destroy();clearInterval(statusTimer);clearInterval(liveTimer);clearTimeout(dataFeedStartup);clearInterval(dataFeedTimer);roomUsagePublisher?.dispose();windowObserver?.stop();companion?.destroy();guide?.destroy();try{roomService?.leave();}catch{}globalShortcut.unregisterAll();});
+app.on('will-quit',()=>{postgameLifecycle?.dispose();postgame?.destroy();hexScanner?.destroy();mainRelease.cancel();mainPeek.destroy();clearInterval(statusTimer);clearInterval(liveTimer);clearTimeout(dataFeedStartup);clearInterval(dataFeedTimer);roomUsagePublisher?.dispose();windowObserver?.stop();companion?.destroy();guide?.destroy();try{roomService?.leave();}catch{}globalShortcut.unregisterAll();});
 app.on('before-quit',event=>{
  if(cleanupDone||!helper)return;
  event.preventDefault();if(cleaningUp)return;cleaningUp=true;quitting=true;postgameLifecycle?.dispose();

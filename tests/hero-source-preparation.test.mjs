@@ -25,3 +25,16 @@ test('an already confirmed avatar hover fetches its missing source without issui
  const result=await prepareHeroWithSource({preselected,build:{mode:'rift',loadoutId:'default'},canRefresh:true,apply:async only=>{calls.push(only?'hover':'apply');return {complete:true};},refresh:async()=>{calls.push('fetch');return {};},snapshot:()=> 'same-game-and-hero',isSelectedHero:()=>true,rebuild:()=>({reference:{}})});
  assert.equal(result.complete,true);assert.deepEqual(calls,['fetch','apply']);
 });
+
+test('unavailable online source falls back to applying valid local role configuration instead of leaving the hero unconfigured',async()=>{
+ const calls=[],preselected={steps:{hover:{status:'done'}}};
+ const build={mode:'rift',loadoutId:'default',reference:null,runePage:{primaryStyleId:8000,subStyleId:8200,selectedPerkIds:[8008,9101,9104,8014,8233,8236,5005,5008,5001]}};
+ const result=await prepareHeroWithSource({preselected,build,canRefresh:true,apply:async only=>{calls.push(only?'hover':'apply');return {complete:true};},refresh:async()=>{calls.push('fetch');return null;},snapshot:()=>'same-game-and-lane',isSelectedHero:()=>true,rebuild:()=>build});
+ assert.equal(result.complete,true);assert.deepEqual(calls,['fetch','apply']);
+});
+
+test('switching to a different hero during missing-source fetch stops fallback application',async()=>{
+ let selected=true;const calls=[],build={mode:'rift',loadoutId:'default',reference:null,runePage:{primaryStyleId:8000,subStyleId:8200,selectedPerkIds:[8008,9101,9104,8014,8233,8236,5005,5008,5001]}};
+ await assert.rejects(()=>prepareHeroWithSource({preselected:{steps:{hover:{status:'done'}}},build,canRefresh:true,apply:async only=>{calls.push(only);return {complete:true};},refresh:async()=>{selected=false;return null;},snapshot:()=>'same-game-and-lane',isSelectedHero:()=>selected,rebuild:()=>build}),/英雄已选好/);
+ assert.deepEqual(calls,[]);
+});

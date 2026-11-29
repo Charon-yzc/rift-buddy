@@ -1,14 +1,20 @@
 import {decodeHydration,resolveReferences} from './source-parser.mjs';
-import {validHexPoolRecord} from '../src/core/hex-pool-evidence.mjs';
+import {validHexPoolRecord,validHexAugmentStats} from '../src/core/hex-pool-evidence.mjs';
 
 const origin='https://mayhemmeta.com';
-export function parseHexPoolPage(html,{champion,patch,slug,clock=Date.now}={}){
+const rarities=new Set(['Silver','Gold','Prismatic']);
+const parsePct=value=>{const n=Number(value);return Number.isFinite(n)&&n>=0&&n<=100?Math.round(n*100)/100:null;};
+function extractMayhemTable(html,{patch,slug}){
  if(!/^[a-z0-9-]{1,50}$/.test(slug)||!/^\d{2}\.\d{1,2}$/.test(patch))throw Error('英雄或补丁格式不正确');
  const canonical=String(html).match(/<link rel="canonical" href="([^"]+)"/)?.[1],title=String(html).match(/<title>(.*?)<\/title>/)?.[1];
  if(canonical!==origin+'/champions/'+slug||!title?.includes('Build '+patch+' '))throw Error('英雄池来源的英雄或补丁不匹配');
  const {nodes}=decodeHydration(html),tables=nodes.filter(n=>!Array.isArray(n)&&n.title==='All Augments'&&Array.isArray(n.rows));
  if(tables.length!==1||!Array.isArray(tables[0].extraFilter?.rows))throw Error('英雄强化记录格式已变化');
- const raw=[...tables[0].rows,...tables[0].extraFilter.rows],seen=new Set();if(!raw.length||raw.length>400)throw Error('英雄强化记录数量异常');
+ const raw=[...tables[0].rows,...tables[0].extraFilter.rows];if(!raw.length||raw.length>400)throw Error('英雄强化记录数量异常');
+ return {canonical,raw};
+}
+export function parseHexPoolPage(html,{champion,patch,slug,clock=Date.now}={}){
+ const {canonical,raw}=extractMayhemTable(html,{patch,slug}),seen=new Set();
  const rows=raw.map(r=>{
   if(!Number.isSafeInteger(r.id)||r.id<=0||r.id>100000||seen.has(r.id)||!Number.isSafeInteger(r.games)||r.games<0||r.games>1e9||r.withheld!==undefined&&typeof r.withheld!=='boolean')throw Error('英雄强化记录缺失或重复');
   seen.add(r.id);return {id:r.id,games:r.games,withheld:r.withheld===true};
@@ -17,6 +23,49 @@ export function parseHexPoolPage(html,{champion,patch,slug,clock=Date.now}={}){
  // No individual games, identities, win rates or pick probabilities are saved.
  const record={champion,patch,source:'Mayhem:Meta',sourceUrl:canonical+'?patch='+patch,fetchedAt:new Date(clock()).toISOString(),kind:'selected-game-counts',rows};
  if(!validHexPoolRecord(record,champion,patch))throw Error('英雄强化记录身份不匹配');return record;
+}
+function parseMayhemCombos(html){
+ const text=String(html||''),seen=new Map();
+ for(const heading of ['Popular Combos','Best Combos']){
+  const start=text.indexOf(heading);
+  if(start<0)continue;
+  const end=text.indexOf('</section>',start);
+  const section=end>start?text.slice(start,end):text.slice(start,start+30000);
+  for(const tr of section.matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/g)){
+   const ids=[...new Set([...tr[1].matchAll(/\/augments\/(\d+)/g)].map(m=>Number(m[1])).filter(id=>Number.isSafeInteger(id)&&id>0&&id<=100000))];
+   if(ids.length!==2)continue;
+   const plain=tr[1].replace(/<[^>]+>/g,' ').replace(/\s+/g,' ').trim();
+   const match=plain.match(/(\d+(?:\.\d+)?)\s*%\s+(\d+(?:\.\d+)?)\s*%\s*\(\s*([+-])\s*(\d+(?:\.\d+)?)\s*\)/);
+   if(!match)continue;
+   const [a,b]=ids[0]<ids[1]?ids:[ids[1],ids[0]];
+   const pickRate=parsePct(match[1]),winRate=parsePct(match[2]);
+   const deltaVal=Number(match[4]);
+   if(pickRate===null||winRate===null||!Number.isFinite(deltaVal)||deltaVal>100)continue;
+   const delta=Math.round((match[3]==='-'?-1:1)*deltaVal*100)/100;
+   const key=`${a}:${b}`;
+   if(!seen.has(key))seen.set(key,{a,b,winRate,delta,pickRate});
+   if(seen.size>=40)break;
+  }
+ }
+ return [...seen.values()];
+}
+export function parseHexAugmentStats(html,{champion,patch,slug,clock=Date.now}={}){
+ const {canonical,raw}=extractMayhemTable(html,{patch,slug}),seen=new Set(),rows=[];
+ for(const r of raw){
+  if(!Number.isSafeInteger(r.id)||r.id<=0||r.id>100000||seen.has(r.id)||!Number.isSafeInteger(r.games)||r.games<0||r.games>1e9)continue;
+  const rarity=rarities.has(r.rarity)?r.rarity:Array.isArray(r.tags)?r.tags.find(t=>rarities.has(t)):null;
+  const pickRate=parsePct(r.pick_rate);
+  if(!rarity||pickRate===null)continue;
+  const winRate=r.games>0?parsePct(r.win_rate):null;
+  const baselineWinRate=r.games>0?parsePct(r.baseline_win_rate):null;
+  if(r.games>0&&(winRate===null||baselineWinRate===null))continue;
+  seen.add(r.id);
+  rows.push({id:r.id,games:r.games,winRate,baselineWinRate,pickRate,rarity,withheld:r.withheld===true});
+ }
+ if(!rows.length)return null;
+ const combos=parseMayhemCombos(html);
+ const record={schema:1,champion,patch,source:'Mayhem:Meta',sourceUrl:canonical+'?patch='+patch,fetchedAt:new Date(clock()).toISOString(),rows,...(combos.length?{combos}:{})};
+ return validHexAugmentStats(record,champion,patch);
 }
 export async function fetchHexPoolIndex({patch,fetcher=fetch}={}){
  if(patch!==undefined&&!/^\d{2}\.\d{1,2}$/.test(patch))throw Error('英雄来源补丁格式不正确');
@@ -41,4 +90,12 @@ export async function fetchHexPoolEvidence(champion,{patch,slug,fetcher=fetch,cl
  if(!response.ok)throw Error('英雄强化记录来源暂不可用');
  const html=await response.text();if(html.length>4_000_000)throw Error('英雄强化记录响应过大');
  return parseHexPoolPage(html,{champion:champion.id,patch,slug,clock});
+}
+export async function fetchHexPoolBundle(champion,{patch,slug,fetcher=fetch,clock=Date.now}){
+ const url=origin+'/champions/'+encodeURIComponent(slug)+'?patch='+encodeURIComponent(patch),response=await fetcher(url,{redirect:'error',signal:AbortSignal.timeout(25000)});
+ if(!response.ok)throw Error('英雄强化记录来源暂不可用');
+ const html=await response.text();if(html.length>4_000_000)throw Error('英雄强化记录响应过大');
+ const poolEvidence=parseHexPoolPage(html,{champion:champion.id,patch,slug,clock});
+ const augmentStats=parseHexAugmentStats(html,{champion:champion.id,patch,slug,clock});
+ return {poolEvidence,augmentStats};
 }

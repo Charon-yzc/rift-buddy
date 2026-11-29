@@ -75,3 +75,20 @@ test('a newly created page is selected without replacing a read-only preset',asy
 test('the selection route only accepts a positive numeric page id',()=>{
  for(const body of ['12',0,-1,Infinity,null,{}])assert.throws(()=>lcuRequest({port:12345,password:'test-only'},'/lol-perks/v1/currentpage','PUT',body),/不支持/);
 });
+test('temporary recommended pages are skipped in favor of persistent editable pages and swapped secondary perks still confirm',async()=>{
+ const temp={id:9001,isEditable:true,isTemporary:true,isDeletable:false,current:true,selectedPerkIds:[1]},custom={id:12,isEditable:true,isTemporary:false,isDeletable:true,current:false,selectedPerkIds:[2]};
+ let pages=[temp,custom];const calls=[];
+ const result=await writeRunePage({page,trees:data.runes},{discover:async()=>({port:12345,password:'test-only'}),request:async(_auth,route,method='GET',body)=>{
+  calls.push({route,method,body});
+  if(route==='/lol-gameflow/v1/gameflow-phase')return 'ChampSelect';
+  if(route==='/lol-champ-select/v1/session')return {localPlayerCellId:1,myTeam:[{cellId:1,championId:22,assignedPosition:'bottom'}]};
+  if(method==='GET'&&route==='/lol-perks/v1/pages')return structuredClone(pages);
+  if(method==='PUT'&&route==='/lol-perks/v1/pages/12'){
+   const reordered=[...body.selectedPerkIds];[reordered[4],reordered[5]]=[reordered[5],reordered[4]];
+   pages=pages.map(p=>p.id===12?{...p,...body,selectedPerkIds:reordered,current:true}:{...p,current:false});return {id:12};
+  }
+  throw Error('Unexpected route '+method+' '+route);
+ }});
+ assert.equal(result.pageId,12);
+ assert.ok(!calls.some(c=>c.route.endsWith('/9001')));
+});

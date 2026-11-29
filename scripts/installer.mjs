@@ -3,7 +3,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import {spawn} from 'node:child_process';
 import {installerScript,checksumRecord} from './installer-script.mjs';
-import {payloadManifest,installManifestText,INSTALL_MANIFEST} from './installer-payload.mjs';
+import {payloadManifest,installManifestText,INSTALL_MANIFEST,archiveReleaseBase} from './installer-payload.mjs';
 const root=path.resolve('.'),manifest=JSON.parse(await fs.readFile('package.json','utf8')),release=JSON.parse(await fs.readFile('release/latest.json','utf8'));
 const directory=path.resolve(release.directory),output=path.resolve('release',`installer-${new Date().toISOString().replace(/[:.]/g,'-')}`,`RiftBuddy-${manifest.version}-Setup.exe`);
 if(!directory.startsWith(path.join(root,'release')+path.sep))throw Error('只为当前工作区已验证的打包目录生成安装程序');
@@ -18,5 +18,5 @@ await fs.mkdir(path.dirname(script),{recursive:true});await fs.writeFile(script,
 const compiler=process.env.RIFT_BUDDY_MAKENSIS||'makensis.exe';
 await fs.mkdir(path.dirname(output),{recursive:true});
 await new Promise((resolve,reject)=>{const child=spawn(compiler,['/NOCONFIG','/INPUTCHARSET','UTF8',script],{stdio:'inherit',windowsHide:true});child.once('error',reject);child.once('exit',code=>code===0?resolve():reject(Error(`安装程序生成失败：${code}`)));});
-const bytes=await fs.readFile(output),record={version:manifest.version,output,bytes:bytes.length,sha256:crypto.createHash('sha256').update(bytes).digest('hex'),archiveSha256:release.archiveSha256,fileCount:files.length,script};
+const bytes=await fs.readFile(output),archivedBase=await archiveReleaseBase(directory,manifest.version,{basesRoot:path.resolve('release/bases')}),record={version:manifest.version,output,bytes:bytes.length,sha256:crypto.createHash('sha256').update(bytes).digest('hex'),archiveSha256:release.archiveSha256,fileCount:files.length,script,archivedBase};
 await fs.writeFile('release/installer-latest.json',JSON.stringify(record,null,2));await fs.writeFile(path.join('release',`SHA256SUMS-${manifest.version}.txt`),checksumRecord({version:manifest.version,sha256:record.sha256}));console.log(JSON.stringify(record,null,2));
