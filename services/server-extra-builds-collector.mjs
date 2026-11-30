@@ -1,6 +1,6 @@
 import {BUILD_POSITIONS} from './build-json.mjs';
 import {fetchChampionBuild} from './build-sources.mjs';
-import {EXTRA_BUILDS_SCOPES} from './extra-builds-feed.mjs';
+import {EXTRA_BUILDS_V2_SCOPES} from './extra-builds-feed.mjs';
 import {createServerDataFetch} from './server-data-fetch.mjs';
 import {buildSourceKey,sameBuildSource} from '../src/core/build-source.mjs';
 import {validReference} from '../src/core/builds.mjs';
@@ -10,7 +10,7 @@ import {PRIMARY_ROLES,profile} from '../src/core/rules.mjs';
 export async function collectServerExtraBuilds({game,rankings,existingEntries={},scope,clock=()=>new Date().toISOString(),
  network=createServerDataFetch({maxRequests:380,maxBytes:96*1024*1024,durationMs:20*60*1000}),
  fetchBuild=fetchChampionBuild,minCoverage=0.95}){
- const startedAt=clock(),selected=EXTRA_BUILDS_SCOPES.find(candidate=>sameBuildSource(candidate,scope));
+ const startedAt=clock(),selected=EXTRA_BUILDS_V2_SCOPES.find(candidate=>sameBuildSource(candidate,scope));
  if(!selected)throw Error('Unsupported extra builds scope');
  const champions=new Map(game.champions.map(champion=>[champion.id,champion])),targets=new Map();
  const board=rankings[rankingKey(game.patch,selected)];
@@ -25,7 +25,7 @@ export async function collectServerExtraBuilds({game,rankings,existingEntries={}
  for(const [key,ref] of Object.entries(existingEntries)){
   const champion=champions.get(ref?.champion);
   if(champion&&ref.patch===game.patch&&Object.hasOwn(BUILD_POSITIONS,ref.role)&&
-   EXTRA_BUILDS_SCOPES.some(candidate=>candidate!==selected&&sameBuildSource(candidate,ref))&&
+   EXTRA_BUILDS_V2_SCOPES.some(candidate=>candidate!==selected&&sameBuildSource(candidate,ref))&&
    validReference(ref,champion,ref.role,game)&&key===buildSourceKey(ref.champion,ref.role,ref,ref.patch))entries[key]=ref;
  }
  let collected=0,interruption=null,failed=0,skipped=0;
