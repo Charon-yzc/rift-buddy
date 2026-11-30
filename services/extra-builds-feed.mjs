@@ -89,12 +89,13 @@ export function createExtraBuildsFeedSync({root,getData,fetcher=fetch,clock=()=>
   async check({force=false}={}){
    const request=context(),{data,patch}=request,now=Date.parse(clock()),previous=checks.get(patch);
    if(previous?.key===request.key&&previous.pending)return previous.pending;
-   if(!force&&previous&&now-previous.at<12*3600000)return null;
-   const check={key:request.key,at:now,pending:null};
+   if(!force&&previous&&now-previous.at<(previous.interval??12*3600000))return null;
+   const check={key:request.key,at:now,interval:15*60000,pending:null};
    checks.set(patch,check);
    check.pending=(async()=>{
     const result=await fetchExtraBuildsFeed(data,{fetcher,clock,keys});
     if(!result||!request.current())return null;
+    check.interval=12*3600000;
     const previousSources=data.buildSources,previousBuilds=data.builds,source=data.buildSource;
     const next=collectBuildSources(data);
     for(const [key,ref] of Object.entries(result.entries))if(preferBuildReference(ref,next[key]))next[key]=ref;

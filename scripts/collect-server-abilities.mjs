@@ -33,7 +33,7 @@ async function main(){
  }
 
  try{
-  const {fetcher}=createServerDataFetch({maxRequests:500,maxBytes:512*1024*1024,durationMs:30*60*1000});
+  const {fetcher}=createServerDataFetch({maxRequests:600,maxBytes:512*1024*1024,durationMs:30*60*1000});
   const {reference,warnings,autoFixedIcons}=await collectAbilityReference({game,fetcher});
   const {release}=await publishAbilitiesFeed({reference,data:game,publicRoot,keyFile:values.key});
   console.log(JSON.stringify({version:reference.version,champions:reference.champions.length,warnings,autoFixedIcons,release}));

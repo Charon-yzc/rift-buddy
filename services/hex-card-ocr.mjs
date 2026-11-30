@@ -87,21 +87,36 @@ while ($true) {
       $bmp = Await-WinRT ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
       $res = Await-WinRT ($engine.RecognizeAsync($bmp)) ([Windows.Media.Ocr.OcrResult])
       foreach ($ocrLine in $res.Lines) {
-        $minX = 999999; $minY = 999999; $maxX = 0; $maxY = 0
-        foreach ($w in $ocrLine.Words) {
+        $words = @($ocrLine.Words)
+        if ($words.Count -eq 0) { continue }
+        $segText = ''; $minX = 999999.0; $minY = 999999.0; $maxX = 0.0; $maxY = 0.0; $prevRight = $null; $segH = 0.0
+        foreach ($w in $words) {
           $r = $w.BoundingRect
+          $gap = if ($null -ne $prevRight) { $r.X - $prevRight } else { 0.0 }
+          $splitAt = [math]::Max($segH * 2.2, 48.0)
+          if ($segText.Length -gt 0 -and $gap -gt $splitAt) {
+            if ($maxX -gt $minX -and $maxY -gt $minY) {
+              $null = $rows.Add([pscustomobject]@{
+                text = ($segText -replace '\\s+','').Trim()
+                x = [math]::Round($minX, 1); y = [math]::Round($minY, 1)
+                width = [math]::Round($maxX - $minX, 1); height = [math]::Round($maxY - $minY, 1)
+              })
+            }
+            $segText = ''; $minX = 999999.0; $minY = 999999.0; $maxX = 0.0; $maxY = 0.0; $segH = 0.0
+          }
+          $segText += $w.Text
           if ($r.X -lt $minX) { $minX = $r.X }
           if ($r.Y -lt $minY) { $minY = $r.Y }
           if (($r.X + $r.Width) -gt $maxX) { $maxX = $r.X + $r.Width }
           if (($r.Y + $r.Height) -gt $maxY) { $maxY = $r.Y + $r.Height }
+          if ($r.Height -gt $segH) { $segH = $r.Height }
+          $prevRight = $r.X + $r.Width
         }
-        if ($maxX -gt $minX -and $maxY -gt $minY) {
+        if ($segText.Length -gt 0 -and $maxX -gt $minX -and $maxY -gt $minY) {
           $null = $rows.Add([pscustomobject]@{
-            text = ($ocrLine.Text -replace '\\s+','').Trim()
-            x = [math]::Round($minX, 1)
-            y = [math]::Round($minY, 1)
-            width = [math]::Round($maxX - $minX, 1)
-            height = [math]::Round($maxY - $minY, 1)
+            text = ($segText -replace '\\s+','').Trim()
+            x = [math]::Round($minX, 1); y = [math]::Round($minY, 1)
+            width = [math]::Round($maxX - $minX, 1); height = [math]::Round($maxY - $minY, 1)
           })
         }
       }
@@ -248,7 +263,7 @@ export function createPersistentOcrWorker(){
   if(dir){const d=dir;dir=null;await fs.rm(d,{recursive:true,force:true}).catch(()=>{});}
  }
 
- return {recognizeLines,warmup,stop,destroy};
+ return {recognizeLines,warmup,isReady:()=>!!(proc&&!proc.killed),stop,destroy};
 }
 
 // Run Windows 10/11 built-in WinRT OCR on a batch of PNG buffers (zero extra models).

@@ -557,8 +557,9 @@ async function boot(){
  const removeHexOwnedAugments=async(hero,onlyId)=>{
   let record=hexRoundForHero(hexRounds.snapshot(),hero);
   if(!record)return;
-  for(const id of record.owned){
+  for(const id of [...record.owned]){
    if(onlyId!==undefined&&id!==onlyId)continue;
+   if(!record)break;
    const next=hexRounds.change({...record,operation:'remove',id},data);
    record=hexRoundForHero(next,hero);
   }
@@ -581,7 +582,7 @@ async function boot(){
  };
  const syncScannedHexOffers=async(result)=>{
   if(!result?.hero||!Array.isArray(result.slots))return;
-  const ids=result.slots.map(s=>s.id).filter(id=>Number.isSafeInteger(id)&&id>0).slice(0,3);
+  const ids=result.slots.map(s=>s?.id).filter(id=>Number.isSafeInteger(id)&&id>0).slice(0,3);
   if(!ids.length)return;
   const snap=hexRounds.snapshot();
   let rec=snap.live?.hero===result.hero?snap.live:snap.manual?.hero===result.hero?snap.manual:null;

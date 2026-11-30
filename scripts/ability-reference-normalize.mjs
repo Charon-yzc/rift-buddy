@@ -12,18 +12,26 @@ const metric=(label,values,unit,basis)=>({label,values:values.map(round),unit,..
 const noteMetric=(label,text)=>({label,text});
 const basis=n=>`技能等级1—${n}，基础值`;
 const rangeMetric=values=>values.every(n=>n>0&&n<10000)?metric('资料范围',values,'单位'):noteMetric('范围','见技能的目标、形态与生效范围说明');
-export function normalizeAbilityReference(game,records,{overview,bins,sources,fetchedAt,dictionary}){
+export function normalizeAbilityReference(game,records,{overview,bins,sources,fetchedAt,dictionary,automated=false,warnings=[]}){
  assert.equal(overview.version,game.version);
+ const strictCurated=!automated||['16.20','16.21','16.22'].includes(game.patch);
  const corrections=[];
  const champions=game.champions.map(hero=>{
   const {raw,source}=records.get(hero.id);assert.equal(raw.version,game.patch);assert.equal(Number(raw.hero.heroId),hero.key);assert.equal(raw.hero.alias.toLowerCase(),hero.id.toLowerCase());
   const resource=overview.data[hero.id].partype||'无';
   const abilities=['passive','q','w','e','r'].map((key,i)=>{
    const dd=i?hero.mechanics.spells[i-1]:hero.mechanics.passive;
-   const candidates=raw.spells.filter(s=>s.spellKey===key&&s.name===dd.name&&resolvedText(s.description));assert.equal(candidates.length,1,hero.id+':'+key);
+   let candidates=raw.spells.filter(s=>s.spellKey===key&&s.name===dd.name&&resolvedText(s.description));
+   if(!strictCurated&&candidates.length!==1){
+    const byKey=raw.spells.filter(s=>s.spellKey===key&&resolvedText(s.description));
+    if(byKey.length>=1)candidates=[byKey[0]];
+   }
+   assert.equal(candidates.length,1,hero.id+':'+key);
    for(const alternate of raw.spells.filter(s=>s.spellKey===key&&!candidates.includes(s)&&resolvedText(s.description))){
-    assert(retiredAbilityAlternate(game.patch,hero.id,key,alternate,candidates[0]),'unhandled nonempty alternate '+hero.id+key);
-    corrections.push({champion:hero.id,key:key.toUpperCase(),field:'retiredAlternate',old:alternate.name,value:candidates[0].name,evidence:source.url});
+    const recognized=retiredAbilityAlternate(game.patch,hero.id,key,alternate,candidates[0]);
+    if(strictCurated)assert(recognized,'unhandled nonempty alternate '+hero.id+key);
+    else if(!recognized)warnings.push({code:'IGNORED_ALTERNATE_SPELL',champion:hero.id,key:key.toUpperCase(),alternate:alternate.name,primary:candidates[0].name});
+    corrections.push({champion:hero.id,key:key.toUpperCase(),field:recognized?'retiredAlternate':'ignoredAlternate',old:alternate.name,value:candidates[0].name,evidence:source.url});
    }
    const s=candidates[0],maxRank=i?hero.id==='Aphelios'&&i<4?null:dd.maxrank:null;
    const metrics=i?[
@@ -54,20 +62,31 @@ export function normalizeAbilityReference(game,records,{overview,bins,sources,fe
   if(/per_second/i.test(loc.keyCost||''))for(const m of a.metrics.filter(m=>m.label.endsWith('消耗')&&m.values)){m.unit='点/秒';m.basis='开启期间持续消耗，按技能等级排列';}
   if(loc.keyCost==='Spell_Passive')a.metrics=a.metrics.filter(m=>!['冷却','资源','法力消耗','能量消耗'].includes(m.label));
  }
- const spell=(id,name)=>{const s=Object.values(bins.get(id)).find(v=>v.mScriptName===name)?.mSpell;assert(s,id+':'+name);return s;};
+ const spell=(id,name)=>{const s=Object.values(bins.get(id)||{}).find(v=>v.mScriptName===name)?.mSpell;assert(s,id+':'+name);return s;};
  const values=(id,name,field,n=5)=>{const a=spell(id,name).DataValues?.find(v=>v.name.toLowerCase()===field.toLowerCase())?.values;assert(a?.length>=n+1,id+name+field);return a.slice(1,n+1).map(round);};
  const replaceCD=(id,key,values,notes=[])=>{const a=ability(id,key);a.metrics=a.metrics.filter(m=>m.label!=='冷却');a.metrics.unshift(metric('冷却',values,'秒',basis(a.maxRank)));a.notes.push(...notes);};
- replaceCD('Rakan','E',spell('Rakan','RakanE').mAmmoRechargeTime.slice(1,6),['可在技能说明的窗口内再次冲向另一名友方英雄；上方为整段技能的基础冷却，不是0秒无限施放。']);
- replaceCD('Kalista','E',values('Kalista','KalistaExpungeWrapper','FakedCooldown'),['撕裂击杀目标会刷新冷却；上方为未刷新时的基础冷却。']);
- replaceCD('TahmKench','R',values('TahmKench','TahmKenchRWrapper','DataCooldown',3));
- for(const m of ability('TahmKench','R').metrics.filter(m=>m.label==='法力消耗'))m.values=values('TahmKench','TahmKenchRWrapper','DataManaCost',3);
- replaceCD('Veigar','W',values('Veigar','VeigarDarkMatter','BaseCooldown'),['超凡邪力层数会进一步缩短此技能冷却；8秒为未应用层数修正的基础值。']);
- const singed=ability('Singed','Q');singed.metrics=singed.metrics.filter(m=>m.label!=='冷却');singed.metrics.unshift(metric('开关间隔',values('Singed','PoisonTrail','ToggleCooldown',1),'秒'));
+ const guarded=(id,fn)=>{
+  if(strictCurated)return fn();
+  const idx=champions.findIndex(c=>c.id===id);
+  if(idx<0)return;
+  const snap=structuredClone(champions[idx]);
+  try{fn();}catch(error){
+   champions[idx]=snap;
+   warnings.push({code:'SKIPPED_CURATED_ENRICHMENT',champion:id,reason:error.message});
+  }
+ };
+ guarded('Rakan',()=>replaceCD('Rakan','E',spell('Rakan','RakanE').mAmmoRechargeTime.slice(1,6),['可在技能说明的窗口内再次冲向另一名友方英雄；上方为整段技能的基础冷却，不是0秒无限施放。']));
+ guarded('Kalista',()=>replaceCD('Kalista','E',values('Kalista','KalistaExpungeWrapper','FakedCooldown'),['撕裂击杀目标会刷新冷却；上方为未刷新时的基础冷却。']));
+ guarded('TahmKench',()=>{replaceCD('TahmKench','R',values('TahmKench','TahmKenchRWrapper','DataCooldown',3));for(const m of ability('TahmKench','R').metrics.filter(m=>m.label==='法力消耗'))m.values=values('TahmKench','TahmKenchRWrapper','DataManaCost',3);});
+ guarded('Veigar',()=>replaceCD('Veigar','W',values('Veigar','VeigarDarkMatter','BaseCooldown'),['超凡邪力层数会进一步缩短此技能冷却；8秒为未应用层数修正的基础值。']));
+ guarded('Singed',()=>{const singed=ability('Singed','Q');singed.metrics=singed.metrics.filter(m=>m.label!=='冷却');singed.metrics.unshift(metric('开关间隔',values('Singed','PoisonTrail','ToggleCooldown',1),'秒'));});
  for(const [id,key,description] of [['Ashe','Q','由专注层数触发，不是0秒无限施放'],['Talon','E','跨越地形，另有每段地形的独立冷却，见技能说明'],['Yunara','Q','由被动层数触发与维持，见技能说明'],['Yuumi','W','附身机制与控制后的限制，见技能说明'],['Zeri','Q','射击间隔随攻击速度变化，不是0秒无限射击']]){
-  const a=ability(id,key);a.metrics=a.metrics.filter(m=>m.label!=='冷却');a.metrics.unshift(noteMetric('冷却机制',description));
+  guarded(id,()=>{const a=ability(id,key);a.metrics=a.metrics.filter(m=>m.label!=='冷却');a.metrics.unshift(noteMetric('冷却机制',description));});
  }
- const syndra=ability('Syndra','Q'),upgradedQ=spell('Syndra','SyndraQUpgrade');assert.deepEqual(upgradedQ.mMaxAmmo.slice(1,6),[2,2,2,2,2]);
- syndra.metrics.push(metric('超然升级后充能',upgradedQ.mAmmoRechargeTime.slice(1,6),'秒',basis(5)),noteMetric('升级后储存','达到被动的升级条件后，Q最多储存2次；未升级时用普通冷却'));
+ guarded('Syndra',()=>{const syndra=ability('Syndra','Q'),upgradedQ=spell('Syndra','SyndraQUpgrade');assert.deepEqual(upgradedQ.mMaxAmmo.slice(1,6),[2,2,2,2,2]);syndra.metrics.push(metric('超然升级后充能',upgradedQ.mAmmoRechargeTime.slice(1,6),'秒',basis(5)),noteMetric('升级后储存','达到被动的升级条件后，Q最多储存2次；未升级时用普通冷却'));});
+ if(!strictCurated){
+  return {schema:1,patch:game.patch,version:game.version,fetchedAt,generatedAt:new Date().toISOString(),sources,champions,corrections};
+ }
  const replace=(id,key,old,next,evidence)=>{const a=ability(id,key);if(game.patch==='16.22')old=old.replaceAll('星辰层数','星尘层数');assert.equal(a.description.split(old).length,2,id+key+old);a.description=a.description.replace(old,next);corrections.push({champion:id,key,field:'description',old,value:next,evidence});};
  // Curated source corrections are patch-gated and guarded by both exact source
  // prose and same-version game-data fields. They must be reviewed next patch.

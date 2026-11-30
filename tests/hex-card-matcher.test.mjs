@@ -160,3 +160,15 @@ test('detectAugmentOffersFromOcrLines identifies 3-card rows across arbitrary HU
  ],game.augments,{imageWidth:1920,imageHeight:1080});
  assert.equal(noise.visible,false);
 });
+
+test('fuseCardRecognition preserves a valid medium-confidence Chinese OCR match over a weak shifted icon match',()=>{
+ const target=game.augments.find(a=>a.id===1048); // 珠光护手
+ const wrong=game.augments.find(a=>a.id===1004); // 回归基本功
+ const fused=fuseCardRecognition(
+  {slot:0,best:{id:wrong.id,name:wrong.name,score:0.64},margin:0.04,candidates:[{id:wrong.id,name:wrong.name,score:0.64},{id:1030,name:'尤里卡',score:0.60}]},
+  '珠光护于', // single-char OCR typo (~0.70 score)
+  game.augments
+ );
+ assert.equal(fused.id,target.id);
+ assert.equal(fused.method,'ocr');
+});

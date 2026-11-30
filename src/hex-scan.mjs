@@ -47,7 +47,7 @@ function render(value){
  const refreshed=new Set(value.changedSlots||[]);
 
  const cardsHtml=slots.map((slot,index)=>{
-  const card=verdict?.cards?.find(c=>c.id===slot.id)||null;
+  const card=slot?.id?verdict?.cards?.find(c=>c.id===slot.id)||null:null;
   const isRef=refreshed.has(index);
   if(!card){
    return `<article class="scan-card ${isRef?'is-refreshed':''}"><p class="scan-note">识别中…</p></article>`;

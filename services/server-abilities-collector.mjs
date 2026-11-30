@@ -81,7 +81,7 @@ export async function collectAbilityReference({game,fetcher=fetch,cacheDir=null,
   const index=await fs.readFile(path.join(cacheDir,'tencent-abilities-index.json'),'utf8').then(JSON.parse).catch(()=>null);
   if(index?.patch===game.patch&&Number.isFinite(Date.parse(index.at)))fetchedAt=index.at;
  }
- const reference=normalizeAbilityReference(game,records,{overview,bins,sources,fetchedAt,dictionary});
+ const reference=normalizeAbilityReference(game,records,{overview,bins,sources,fetchedAt,dictionary,automated:true,warnings});
  reference.generatedAt=generatedAt;
  let autoFixedIcons=0;
  for(const hero of reference.champions){

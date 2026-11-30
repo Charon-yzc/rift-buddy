@@ -38,7 +38,7 @@ function heroButton(hero,withPortrait=false){
 }
 
 export function renderHexChampionsRanking({data,query='',sort='winRate'}){
- const rankings=data.hexRankings||deriveLocalHexRankings(data);
+ const rankings=(data.hexRankings?.patch===data.patch?data.hexRankings:null)||deriveLocalHexRankings(data);
  if(!rankings||rankings.patch!==data.patch)return pending();
  const heroes=new Map(data.champions.map(hero=>[hero.id,hero]));
  const augments=new Map(data.augments.map(augment=>[augment.id,augment]));
@@ -63,7 +63,7 @@ export function renderHexChampionsRanking({data,query='',sort='winRate'}){
 }
 
 export function renderHexAugmentsRanking({data,rarity='all',sort='winRate',query='',showCombos=false}){
- const rankings=data.hexRankings||deriveLocalHexRankings(data);
+ const rankings=(data.hexRankings?.patch===data.patch?data.hexRankings:null)||deriveLocalHexRankings(data);
  if(!rankings||rankings.patch!==data.patch)return pending();
  const heroes=new Map(data.champions.map(hero=>[hero.id,hero]));
  const augments=new Map(data.augments.map(augment=>[augment.id,augment]));

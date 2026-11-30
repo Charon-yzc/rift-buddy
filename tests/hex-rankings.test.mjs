@@ -99,6 +99,8 @@ test('signed Hex rankings round-trip and preserve the previous feed on skip or d
   return Response.json(envelope);
  };
  assert.deepEqual(await fetchHexRankingsFeed(input.game,{fetcher,clock,keys}),{payload,envelope});
+ const slightlySlowClock=()=>new Date(Date.parse(publishedAt)-2*60000).toISOString();
+ assert.deepEqual(await fetchHexRankingsFeed(input.game,{fetcher,clock:slightlySlowClock,keys}),{payload,envelope});
  assert.equal(await fetchHexRankingsFeed(fixture('16.19').game,{fetcher,clock,keys}),null);
  for(const hours of [-1,27]){
   const shiftedClock=()=>new Date(Date.parse(publishedAt)+hours*3600000).toISOString();
@@ -118,4 +120,14 @@ test('server health shows a published Hex rankings channel when its signature ve
  await publish(input);
  assert.deepEqual((await readHealth()).channels.hexRankings,{present:true,version:null,patch:input.game.patch,
   publishedAt,checkedAt:null,coverage:null});
+});
+
+test('deriveLocalHexRankings ignores stale-patch hexRankings and falls back to current hexBuilds',()=>{
+ const {game,hexBuilds}=fixture('16.20');
+ const stale=buildHexRankings({...fixture('16.19'),publishedAt});
+ const current={...game,hexBuilds,hexRankings:stale,fetchedAt:publishedAt};
+ const derived=deriveLocalHexRankings(current);
+ assert.equal(derived.patch,'16.20');
+ assert.equal(derived.localDerived,true);
+ assert.equal(derived.champions.length,2);
 });

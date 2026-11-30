@@ -186,7 +186,7 @@ export function validateHexRankings(payload, game) {
 
 export function deriveLocalHexRankings(data) {
   if (!data) return null;
-  if (data.hexRankings) return validateHexRankings(data.hexRankings, data);
+  if (data.hexRankings?.patch === data.patch) return validateHexRankings(data.hexRankings, data);
   const publishedAt = data.checkedAt || data.fetchedAt;
   if (!data.hexBuilds || !validTimestamp(publishedAt)) return null;
   const payload = buildHexRankings({game: data, hexBuilds: data.hexBuilds, publishedAt});

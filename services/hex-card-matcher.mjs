@@ -328,13 +328,15 @@ export function fuseCardRecognition(iconResult,ocrText,augments,{preferIds=null}
   id=tiedOcrHit.id;confidence='high';method='icon+ocr';
  }else if(ocrScore>=0.82&&(!iconBest||iconScore<0.8||tiedIcon.length>1)){
   id=ocrBest.id;confidence='high';method='ocr';
- }else if(iconScore>=0.85&&distinctMargin>=0.01||iconScore>=0.72&&distinctMargin>=0.02){
+ }else if((iconScore>=0.85&&distinctMargin>=0.01||iconScore>=0.72&&distinctMargin>=0.02)&&(ocrScore<0.64||iconScore>=0.84&&distinctMargin>=0.03)){
   if(tiedIcon.length===1){
    id=iconBest.id;confidence='high';method='icon';
   }else{
    const preferred=preferIds?tiedIcon.find(t=>preferIds.has(t.id)):null;
    id=(preferred||tiedIcon[0]).id;confidence=preferred?'high':'medium';method='icon';
   }
+ }else if(ocrScore>=0.64){
+  id=ocrBest.id;confidence='medium';method='ocr';
  }else if(iconScore>=0.58){
   const preferred=preferIds?tiedIcon.find(t=>preferIds.has(t.id)):null;
   id=(preferred||iconBest).id;confidence='medium';method='icon';

@@ -94,13 +94,14 @@ export function createAbilitiesFeedSync({root,getData,fetcher=fetch,clock=defaul
    if(data.abilityReference?.version===version)return null;
    const previous=checks.get(version),now=Date.parse(clock());
    if(previous?.key===request.key&&previous.pending)return previous.pending;
-   if(!force&&previous&&now-previous.at<12*3600000)return null;
-   const check={key:request.key,at:now,pending:null};
+   if(!force&&previous&&now-previous.at<(previous.interval??12*3600000))return null;
+   const check={key:request.key,at:now,interval:15*60000,pending:null};
    checks.set(version,check);
    check.pending=(async()=>{
     const result=await fetchAbilitiesFeed(data,{fetcher,clock,keys});
     const current=()=>request.current()&&checks.get(version)===check&&data.abilityReference?.version!==version;
     if(!result||!current())return null;
+    check.interval=12*3600000;
     const {reference,envelope,asset}=result;
     await commitReferenceCache(filename,{envelope,asset:asset.toString('base64')},{
      write,current,commit:()=>{data.abilityReference=reference;},

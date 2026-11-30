@@ -9,6 +9,7 @@ import {validateHexRankings} from '../src/core/hex-rankings.mjs';
 export const HEX_RANKINGS_FEED_PATH='/hex-rankings/v1/latest.json';
 const CACHE_FILE='hex-rankings-feed.json';
 const CHECK_INTERVAL=12*60*60*1000;
+const RETRY_INTERVAL=15*60*1000;
 
 export function verifyHexRankingsEnvelope(envelope,data,{keys=DATA_FEED_KEYS}={}){
  if(!envelope||typeof envelope.payload!=='string'||envelope.payload.length>900000||typeof envelope.signature!=='string'||!Object.hasOwn(keys,envelope.keyId)||!/^[A-Za-z0-9+/]{86}==$/.test(envelope.signature))throw Error('海克斯榜单资料签名格式无效');
@@ -27,7 +28,7 @@ export async function fetchHexRankingsFeed(data,{fetcher=fetch,clock=()=>new Dat
  const authenticated=verifyHexRankingsEnvelope(envelope,undefined,{keys});
  if(authenticated.patch!==data.patch)return null;
  const payload=validateHexRankings(authenticated,data),age=Date.parse(clock())-Date.parse(payload.publishedAt);
- if(!Number.isFinite(age)||age<0||age>26*3600000)throw Error('海克斯榜单资料时间无效或已超过更新周期，请保留缓存并稍后刷新');
+ if(!Number.isFinite(age)||age<-5*60000||age>26*3600000)throw Error('海克斯榜单资料时间无效或已超过更新周期，请保留缓存并稍后刷新');
  return {payload,envelope};
 }
 
@@ -45,13 +46,14 @@ export function createHexRankingsCache({root,getData,fetcher=fetch,clock=()=>new
   async check({force=false}={}){
    const data=getData(),patch=data.patch,now=Date.parse(clock()),previous=checks.get(patch);
    if(previous?.pending)return previous.pending;
-   if(!force&&previous&&now-previous.at<CHECK_INTERVAL)return null;
-   const check={at:now,pending:null};
+   if(!force&&previous&&now-previous.at<(previous.interval??CHECK_INTERVAL))return null;
+   const check={at:now,interval:RETRY_INTERVAL,pending:null};
    checks.set(patch,check);
    try{
     check.pending=(async()=>{
      const result=await fetchHexRankingsFeed(data,{fetcher,clock,keys});
      if(!result)return null;
+     check.interval=CHECK_INTERVAL;
      const commit=pendingWrite.then(async()=>{
       const current=getData();
       if(current.patch!==patch)return null;

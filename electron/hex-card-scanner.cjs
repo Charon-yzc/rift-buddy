@@ -65,6 +65,7 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getG
  function setRegions(event,window,rows){
   if(!isSender(event,window)||!Array.isArray(rows))return false;
   const entry=hitRegions.get(window);
+  if(!entry)return false;
   entry.rows=rows.slice(0,256).filter(r=>r&&[r.x,r.y,r.width,r.height].every(Number.isFinite)&&r.width>0&&r.height>0);
   if(window.isVisible())hitTest();
   return true;
@@ -169,6 +170,7 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getG
    if(hudVersion!==ctxVersion||!ctx.active||!ctx.foreground||isQuitting())return;
    const hero=ctx.hero||getHero();
    const owned=getOwned(hero)||[];
+   if(hero)refreshScanOwned(hero);
    if(!hero||!owned.length){hideHud();return;}
    const data=getData();
    const plan=tiers.buildHexOwnedEquipmentPlan({data,hero,owned});
@@ -278,7 +280,7 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getG
   let rawLines=[];
   if(ocrWorker&&W>=320&&H>=200){
    const {image:band,cropX,cropY,cropW,cropH}=titleBand||cropTitleBand(img);
-   const ocrWidth=cropW>1180?1120:cropW<920?Math.min(1280,Math.round(cropW*1.35)):cropW;
+   const ocrWidth=cropW>1680?1600:cropW<920?Math.min(1280,Math.round(cropW*1.35)):cropW;
    const resized=ocrWidth===cropW?band:band.resize({width:ocrWidth,quality:'best'});
    const rSize=resized.getSize();
    const sx=cropW/Math.max(1,rSize.width),sy=cropH/Math.max(1,rSize.height);
@@ -322,8 +324,8 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getG
    }
   }
 
-  // 3. Fallback icon template detection (useful for English clients or forced manual scan).
-  if(forceFallback||(rawLines.length===0&&!visible)){
+  // 3. Fallback icon template detection only on explicit manual scan or when WinRT OCR is unavailable.
+  if(forceFallback||(!visible&&!ocrWorker?.isReady?.())){
    const tmpl=await ensureTemplates(matcher,data);
    const rawImage={width:W,height:H,data:img.toBitmap(),format:'bgra'};
    const probe=matcher.quickDetectHexCards(rawImage,tmpl);
@@ -429,7 +431,7 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getG
    if(!watchTimer)scheduleWatch();
   }else{
    clearTimeout(watchTimer);watchTimer=null;
-   ocrWorker?.stop?.();
+   if(!ctx.active||isQuitting())ocrWorker?.stop?.();
   }
  }
 
@@ -465,6 +467,7 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getG
  function destroy(){
   destroyed=true;
   clearTimeout(watchTimer);watchTimer=null;
+  clearInterval(pointerTimer);pointerTimer=null;
   ocrWorker?.destroy?.();ocrWorker=null;
   if(win&&!win.isDestroyed())win.destroy();
   if(hudWin&&!hudWin.isDestroyed())hudWin.destroy();
@@ -479,14 +482,21 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getG
  ipcMain.handle('hex-hud-regions',(event,rows)=>setRegions(event,hudWin,rows));
  function refreshScanOwned(hero){
   if(!lastResult||lastResult.hero!==hero)return;
-  lastResult={...lastResult,owned:[...(getOwned(hero)||[])]};
+  const owned=[...(getOwned(hero)||[])];
+  const prevOwned=lastResult.owned||[];
+  if(owned.length===prevOwned.length&&owned.every((id,idx)=>id===prevOwned[idx]))return;
+  const offers=(lastResult.slots||[]).map(s=>s?.id).filter(Boolean);
+  const verdict=depsCache?.tiers&&hero&&offers.length
+   ?depsCache.tiers.evaluateHexOffers({data:getData(),hero,offers,owned})
+   :lastResult.verdict;
+  lastResult={...lastResult,owned,verdict};
   if(ready&&win?.isVisible())win.webContents.send('hex-scan-update',lastResult);
  }
  ipcMain.handle('hex-scan-pick',async(event,id)=>{
   if(!isSender(event,win)||!win.isVisible()||!lastResult?.verdict?.cards?.some(card=>card.id===id))return false;
   const hero=lastResult.hero;
-  if((getOwned(hero)||[]).includes(id))return true;
-  await onPick(id,hero);
+  if((getOwned(hero)||[]).includes(id))await onRemove(id,hero);
+  else await onPick(id,hero);
   await syncHud();
   refreshScanOwned(hero);
   return true;
