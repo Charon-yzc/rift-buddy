@@ -7,6 +7,7 @@ import {publishServerData} from '../services/server-data-publish.mjs';
 import {loadServerData} from '../services/server-data-store.mjs';
 import {publishNationalFeed} from '../services/national-feed-publish.mjs';
 import {publishHexRankingsFeed} from '../services/hex-rankings-publish.mjs';
+import {publishHexItemsFeed} from '../services/hex-items-publish.mjs';
 import {writeServerDataHealth} from '../services/server-data-health.mjs';
 
 const {values}=parseArgs({options:{root:{type:'string'},seed:{type:'string'},'max-champions':{type:'string'},'public-root':{type:'string'},key:{type:'string'},'legacy-only':{type:'boolean'},'national-rankings':{type:'boolean'}}});
@@ -35,6 +36,13 @@ try{
     const keys={'data-20261014':createPublicKey(createPrivateKey(await fs.readFile(values.key))).export({type:'spki',format:'pem'})};
     const hexRankings=await publishHexRankingsFeed({data:current.bundle.game,hexBuilds:current.bundle['hex-builds'].entries,publicRoot:values['public-root'],keyFile:values.key,keys});
     console.log(JSON.stringify({hexRankings}));
+    try{
+     const hexItemsFile=JSON.parse(await fs.readFile(path.join(root,'hex-items.json'),'utf8'));
+     if(hexItemsFile?.patch===current.bundle.game.patch&&hexItemsFile.champions){
+      const hexItems=await publishHexItemsFeed({champions:hexItemsFile.champions,data:current.bundle.game,publicRoot:values['public-root'],keyFile:values.key,keys});
+      console.log(JSON.stringify({hexItems:hexItems.skipped?hexItems:{patch:hexItems.patch,heroesWithStats:hexItems.heroesWithStats,totalHeroes:hexItems.totalHeroes,release:hexItems.release}}));
+     }
+    }catch(error){if(error?.code!=='ENOENT')(console.error||console.log)(JSON.stringify({hexItemsError:String(error?.message||error).slice(0,240)}));}
    }
   }catch(error){(console.error||console.log)(JSON.stringify({hexRankingsError:String(error?.message||error).slice(0,240)}));}
  }

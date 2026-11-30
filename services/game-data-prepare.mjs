@@ -18,6 +18,7 @@ import {validateCatalog} from '../src/core/catalog.mjs';
 import {mergeHexPoolEvidence} from '../src/core/hex-pool-evidence.mjs';
 import {preferredPatchNotes} from '../src/core/patch-notes.mjs';
 import {loadCachedHexRankings} from './hex-rankings-feed.mjs';
+import {loadCachedHexItemsFeed} from './hex-items-feed.mjs';
 import {deriveLocalHexRankings} from '../src/core/hex-rankings.mjs';
 
 export async function readManualBase(root){
@@ -69,6 +70,7 @@ export async function createGameDataPreparer({bundleRoot,localRoot,catalogSummar
    next.hexRankings=payload;
   }else next.hexRankings=signedHexRankings;
   next.hexRankingsSource=signedHexRankings?'signed':derivedHexRankings?'local':null;
+  next.hexItemStats=await loadCachedHexItemsFeed(localRoot,next);
   return {data:next,imageCache:{saved:cached.saved,failed:cached.failed}};
  };
 }

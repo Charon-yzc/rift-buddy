@@ -8,32 +8,43 @@ import {buildSourceKey,collectBuildSources,preferBuildReference,projectBuildSour
 import {validReference,validReferenceForUse} from '../src/core/builds.mjs';
 
 export const EXTRA_BUILDS_FEED_PATH='/builds-extra/v1/latest.json';
+export const EXTRA_BUILDS_V2_FEED_PATH='/builds-extra/v2/latest.json';
 export const EXTRA_BUILDS_SCOPES=Object.freeze([
  Object.freeze({region:'kr',tier:'emerald_plus'}),
  Object.freeze({region:'global',tier:'diamond_plus'}),
 ]);
+export const EXTRA_BUILDS_V2_SCOPES=Object.freeze([
+ ...EXTRA_BUILDS_SCOPES,
+ Object.freeze({region:'kr',tier:'diamond_plus'}),
+ Object.freeze({region:'global',tier:'gold_plus'}),
+ Object.freeze({region:'kr',tier:'gold_plus'}),
+]);
 export const EXTRA_BUILDS_MAX_MANIFEST=64*1024;
 export const EXTRA_BUILDS_MAX_PACKED=8*1024*1024;
 export const EXTRA_BUILDS_MAX_RAW=32*1024*1024;
+export const EXTRA_BUILDS_V2_MAX_PACKED=12*1024*1024;
+export const EXTRA_BUILDS_V2_MAX_RAW=64*1024*1024;
 const hash=value=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
 const bounded=(value,min,max)=>Number.isSafeInteger(value)&&value>=min&&value<=max;
 const dated=value=>typeof value==='string'&&Number.isFinite(Date.parse(value));
 const scopeKey=scope=>scope.region+':'+scope.tier;
+const scopesForSchema=schema=>schema===2?EXTRA_BUILDS_V2_SCOPES:EXTRA_BUILDS_SCOPES;
+const limitsForSchema=schema=>schema===2?{packed:EXTRA_BUILDS_V2_MAX_PACKED,raw:EXTRA_BUILDS_V2_MAX_RAW}:{packed:EXTRA_BUILDS_MAX_PACKED,raw:EXTRA_BUILDS_MAX_RAW};
 
 export function extraBuildsFeedRelease({patch,scopes,file}){
  return feedHash(JSON.stringify({patch,scopes,file}));
 }
-export function validExtraBuildsScopes(scopes){
- return Array.isArray(scopes)&&scopes.length>0&&scopes.length<=EXTRA_BUILDS_SCOPES.length&&
-  Array.from(scopes).every(scope=>EXTRA_BUILDS_SCOPES.some(allowed=>sameBuildSource(scope,allowed))&&
+export function validExtraBuildsScopes(scopes,{allowed=EXTRA_BUILDS_SCOPES}={}){
+ return Array.isArray(scopes)&&scopes.length>0&&scopes.length<=allowed.length&&
+  Array.from(scopes).every(scope=>allowed.some(item=>sameBuildSource(scope,item))&&
    bounded(scope.expected,1,Number.MAX_SAFE_INTEGER)&&bounded(scope.collected,1,scope.expected)&&
    scope.missingCount===scope.expected-scope.collected&&dated(scope.checkedAt))&&
   new Set(scopes.map(scopeKey)).size===scopes.length;
 }
 export function validateExtraBuildsManifest(manifest){
- if(manifest?.schema!==1||manifest.kind!=='extra-builds'||manifest.provider!=='OP.GG'||!validFeedPatch(manifest.patch)||!dated(manifest.publishedAt)||!bounded(manifest.sequence,1,Number.MAX_SAFE_INTEGER))throw Error('Invalid extra builds manifest');
- const {scopes,file}=manifest;
- if(!validExtraBuildsScopes(scopes)||!hash(file?.sha256)||!hash(file.rawSha256)||file.file!==file.sha256+'.json.gz'||!bounded(file.bytes,1,EXTRA_BUILDS_MAX_PACKED)||!bounded(file.rawBytes,1,EXTRA_BUILDS_MAX_RAW)||manifest.release!==extraBuildsFeedRelease(manifest))throw Error('Invalid extra builds manifest metadata');
+ if(![1,2].includes(manifest?.schema)||manifest.kind!=='extra-builds'||manifest.provider!=='OP.GG'||!validFeedPatch(manifest.patch)||!dated(manifest.publishedAt)||!bounded(manifest.sequence,1,Number.MAX_SAFE_INTEGER))throw Error('Invalid extra builds manifest');
+ const {scopes,file}=manifest,allowed=scopesForSchema(manifest.schema),limits=limitsForSchema(manifest.schema);
+ if(!validExtraBuildsScopes(scopes,{allowed})||!hash(file?.sha256)||!hash(file.rawSha256)||file.file!==file.sha256+'.json.gz'||!bounded(file.bytes,1,limits.packed)||!bounded(file.rawBytes,1,limits.raw)||manifest.release!==extraBuildsFeedRelease(manifest))throw Error('Invalid extra builds manifest metadata');
  return manifest;
 }
 export function verifyExtraBuildsEnvelope(envelope,{keys=DATA_FEED_KEYS}={}){
@@ -43,8 +54,8 @@ export function verifyExtraBuildsEnvelope(envelope,{keys=DATA_FEED_KEYS}={}){
  if(bytes.toString('base64')!==payload||sig.toString('base64')!==signature||key.asymmetricKeyType!=='ed25519'||!verify(null,bytes,key,sig))throw Error('Invalid extra builds signature');
  return validateExtraBuildsManifest(JSON.parse(bytes));
 }
-export function validateExtraBuildsEntries(entries,{patch,scopes},data,{allowInvalidEquipment=false}={}){
- if(!validExtraBuildsScopes(scopes)||!entries||typeof entries!=='object'||Array.isArray(entries))throw Error('Invalid extra builds asset');
+export function validateExtraBuildsEntries(entries,{patch,scopes,schema=1},data,{allowInvalidEquipment=false}={}){
+ if(!validExtraBuildsScopes(scopes,{allowed:scopesForSchema(schema)})||!entries||typeof entries!=='object'||Array.isArray(entries))throw Error('Invalid extra builds asset');
  const champions=new Map(data.champions.map(champion=>[champion.id,champion]));
  const counts=new Map(scopes.map(scope=>[scopeKey(scope),0]));
  const valid=allowInvalidEquipment?validReferenceForUse:validReference;
@@ -60,7 +71,8 @@ export function validateExtraBuildsEntries(entries,{patch,scopes},data,{allowInv
 }
 export async function decodeExtraBuildsAsset(bytes,manifest,data,{allowInvalidEquipment=true}={}){
  validateExtraBuildsManifest(manifest);
- const payload=await decodeFeedFile(bytes,manifest.file,{maxRawBytes:EXTRA_BUILDS_MAX_RAW});
+ const limits=limitsForSchema(manifest.schema);
+ const payload=await decodeFeedFile(bytes,manifest.file,{maxRawBytes:limits.raw,maxPackedBytes:limits.packed});
  if(payload?.schema!==2)throw Error('Invalid extra builds asset schema');
  return validateExtraBuildsEntries(payload.entries,manifest,data,{allowInvalidEquipment});
 }
@@ -72,15 +84,22 @@ export async function fetchExtraBuildsFeed(data,{fetcher=fetch,clock=()=>new Dat
    throw error;
   }
  };
- const bytes=await download(EXTRA_BUILDS_FEED_PATH,EXTRA_BUILDS_MAX_MANIFEST);
- if(!bytes)return null;
- const envelope=JSON.parse(bytes),manifest=verifyExtraBuildsEnvelope(envelope,{keys});
- if(manifest.patch!==data.patch)return null;
- const age=Date.parse(clock())-Date.parse(manifest.publishedAt);
- if(!Number.isFinite(age)||age< -5*60000||age>36*3600000)throw Error('Extra builds manifest is outside its freshness window');
- const packed=await download('/builds-extra/v1/assets/'+manifest.file.file,EXTRA_BUILDS_MAX_PACKED);
- if(!packed)return null;
- return {manifest,envelope,entries:await decodeExtraBuildsAsset(packed,manifest,data)};
+ for(const [manifestPath,assetPrefix,expectedSchema] of [
+  [EXTRA_BUILDS_V2_FEED_PATH,'/builds-extra/v2/assets/',2],
+  [EXTRA_BUILDS_FEED_PATH,'/builds-extra/v1/assets/',1],
+ ]){
+  const bytes=await download(manifestPath,EXTRA_BUILDS_MAX_MANIFEST);
+  if(!bytes)continue;
+  const envelope=JSON.parse(bytes),manifest=verifyExtraBuildsEnvelope(envelope,{keys});
+  if(manifest.schema!==expectedSchema||manifest.patch!==data.patch)continue;
+  const age=Date.parse(clock())-Date.parse(manifest.publishedAt);
+  if(!Number.isFinite(age)||age< -5*60000||age>36*3600000)throw Error('Extra builds manifest is outside its freshness window');
+  const limits=limitsForSchema(manifest.schema);
+  const packed=await download(assetPrefix+manifest.file.file,limits.packed);
+  if(!packed)continue;
+  return {manifest,envelope,entries:await decodeExtraBuildsAsset(packed,manifest,data)};
+ }
+ return null;
 }
 export function createExtraBuildsFeedSync({root,getData,fetcher=fetch,clock=()=>new Date().toISOString(),keys=DATA_FEED_KEYS,write=atomicJSON,onUpdate=()=>{}}){
  const filename=path.join(root,'builds.json'),context=createReferenceContext(getData);

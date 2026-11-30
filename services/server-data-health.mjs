@@ -6,8 +6,9 @@ import {DATA_FEED_KEYS,validFeedPatch,verifyFeedEnvelope} from './data-feed.mjs'
 import {GENERATION_MAX_MANIFEST,GENERATION_V3_MIN_BUILD_COVERAGE,GENERATION_V3_MIN_HEX_COVERAGE,GENERATION_V3_MIN_RANKINGS,compareGenerationVersions,verifyGenerationEnvelope} from './data-generation.mjs';
 import {NATIONAL_FEED_PATH,verifyNationalEnvelope} from './national-feed.mjs';
 import {HEX_RANKINGS_FEED_PATH,verifyHexRankingsEnvelope} from './hex-rankings-feed.mjs';
+import {HEX_ITEMS_FEED_PATH,HEX_ITEMS_MAX_MANIFEST,verifyHexItemsEnvelope} from './hex-items-feed.mjs';
 import {PAIRS_FEED_PATH,PAIRS_FEED_MAX_MANIFEST,validPairsCoverage,verifyPairsEnvelope} from './pairs-feed.mjs';
-import {EXTRA_BUILDS_FEED_PATH,EXTRA_BUILDS_MAX_MANIFEST,validExtraBuildsScopes,verifyExtraBuildsEnvelope} from './extra-builds-feed.mjs';
+import {EXTRA_BUILDS_FEED_PATH,EXTRA_BUILDS_V2_FEED_PATH,EXTRA_BUILDS_V2_SCOPES,EXTRA_BUILDS_MAX_MANIFEST,validExtraBuildsScopes,verifyExtraBuildsEnvelope} from './extra-builds-feed.mjs';
 import {verifyCommunityEnvelope} from './community-data.mjs';
 import {BUILD_REGIONS,BUILD_TIERS,DEFAULT_BUILD_SOURCE} from '../src/core/build-source.mjs';
 import {rankingKey} from '../src/core/rankings.mjs';
@@ -56,6 +57,8 @@ export function validateServerDataHealth(doc){
  const validChannelCoverage=(name,channel)=>{
   if(name==='pairs')return validPairsCoverage(channel.coverage);
   if(name==='buildsExtra')return validExtraBuildsScopes(channel.coverage)&&channel.coverage.every(scope=>validTime(scope.checkedAt));
+  if(name==='buildsExtraV2')return validExtraBuildsScopes(channel.coverage,{allowed:EXTRA_BUILDS_V2_SCOPES})&&channel.coverage.every(scope=>validTime(scope.checkedAt));
+  if(name==='hexItems')return exact(channel.coverage,['heroesWithStats','totalHeroes'])&&Number.isSafeInteger(channel.coverage.totalHeroes)&&channel.coverage.totalHeroes>=1&&Number.isSafeInteger(channel.coverage.heroesWithStats)&&channel.coverage.heroesWithStats>=1&&channel.coverage.heroesWithStats<=channel.coverage.totalHeroes;
   return validCoverage(channel.coverage,channel.patch);
  };
  if(!exact(round,['state','startedAt','checkedAt','limited','publishableV3','blockedSources'])||!roundStates.includes(round.state)||![round.startedAt,round.checkedAt].every(time=>time===null||validTime(time))||typeof round.limited!=='boolean'||typeof round.publishableV3!=='boolean'||!sortedList(round.blockedSources,source=>[...sourceNames.values()].includes(source)))throw invalid();
@@ -100,19 +103,23 @@ export async function buildServerDataHealth({status,publicRoot,keys=DATA_FEED_KE
  const core=(schema)=>readManifest(publicRoot,`v${schema}/latest.json`,GENERATION_MAX_MANIFEST,envelope=>{
   const manifest=verifyGenerationEnvelope(envelope,{keys});return manifest.schema===schema?manifest:null;
  });
- const [v3,v2,national,community,hexRankings,pairs,buildsExtra,abilities,legacy]=await Promise.all([
+ const [v3,v2,national,community,hexRankings,hexItems,pairs,buildsExtra,buildsExtraV2,abilities,legacy]=await Promise.all([
   core(3),core(2),readManifest(publicRoot,NATIONAL_FEED_PATH.slice(1),1000000,envelope=>verifyNationalEnvelope(envelope,undefined,{keys})),
   readManifest(publicRoot,'community/v1/latest.json',64*1024,envelope=>verifyCommunityEnvelope(envelope,{keys})),
   readManifest(publicRoot,HEX_RANKINGS_FEED_PATH.slice(1),1_000_000,envelope=>verifyHexRankingsEnvelope(envelope,undefined,{keys})),
+  readManifest(publicRoot,HEX_ITEMS_FEED_PATH.slice(1),HEX_ITEMS_MAX_MANIFEST,envelope=>verifyHexItemsEnvelope(envelope,{keys})),
   readManifest(publicRoot,PAIRS_FEED_PATH.slice(1),PAIRS_FEED_MAX_MANIFEST,envelope=>verifyPairsEnvelope(envelope,{keys})),
   readManifest(publicRoot,EXTRA_BUILDS_FEED_PATH.slice(1),EXTRA_BUILDS_MAX_MANIFEST,envelope=>verifyExtraBuildsEnvelope(envelope,{keys})),
+  readManifest(publicRoot,EXTRA_BUILDS_V2_FEED_PATH.slice(1),EXTRA_BUILDS_MAX_MANIFEST,envelope=>verifyExtraBuildsEnvelope(envelope,{keys})),
   readManifest(publicRoot,ABILITIES_FEED_PATH.slice(1),ABILITIES_FEED_MAX_MANIFEST,envelope=>verifyAbilitiesEnvelope(envelope,{keys})),readLegacy(publicRoot,keys),
  ]);
  const channels={coreV3:channelSummary(v3),coreV2:channelSummary(v2),national:channelSummary(national&&{patch:national.patch,publishedAt:national.publishedAt})};
  if(community)channels.community=channelSummary({...community,checkedAt:null,coverage:null});
  if(hexRankings)channels.hexRankings=channelSummary({...hexRankings,coverage:null});
+ if(hexItems)channels.hexItems=channelSummary({...hexItems,coverage:{heroesWithStats:hexItems.heroesWithStats,totalHeroes:hexItems.totalHeroes}});
  if(pairs)channels.pairs=channelSummary(pairs);
  if(buildsExtra)channels.buildsExtra=channelSummary({...buildsExtra,coverage:buildsExtra.scopes.map(scope=>({...scope,checkedAt:timestamp(scope.checkedAt)}))});
+ if(buildsExtraV2)channels.buildsExtraV2=channelSummary({...buildsExtraV2,coverage:buildsExtraV2.scopes.map(scope=>({...scope,checkedAt:timestamp(scope.checkedAt)}))});
  if(abilities)channels.abilities=channelSummary(abilities);
  if(legacy)channels.legacy=legacy;
  const blockedKeys=Object.keys(status?.network?.blocked||{}),blockedSources=blockedKeys.map(key=>sourceNames.get(key)).filter(Boolean).sort();

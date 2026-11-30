@@ -157,6 +157,13 @@ export async function collectServerData({root,seedRoot,clock=()=>new Date().toIS
   // Supplementary public observations use the same lock/network budgets and
   // signed Hex file. Their outage must not freeze valid base/build updates.
   const pools=begin('hex-pools',game.champions.length);pools.optional=true;await checkpoint();
+  const hexItemsPath=path.join(root,'hex-items.json');
+  const hexItems={};
+  try{
+   const prevItems=JSON.parse(await fs.readFile(hexItemsPath,'utf8'));
+   if(prevItems?.patch===game.patch&&prevItems.champions&&typeof prevItems.champions==='object')Object.assign(hexItems,prevItems.champions);
+  }catch{}
+  let hexItemsChanged=false;
   try{
    const index=await (providers.hexPoolIndex||fetchHexPoolIndex)({patch:game.patch,fetcher:network.fetcher});
    for(const champion of champions){
@@ -172,12 +179,16 @@ export async function collectServerData({root,seedRoot,clock=()=>new Date().toIS
       const fetched=await fetchHexPoolBundle(champion,{patch:game.patch,slug,fetcher:network.fetcher});
       if(!validHexPoolRecord(fetched.poolEvidence,champion.id,game.patch))throw Error('英雄选取记录不匹配');
       other={poolEvidence:fetched.poolEvidence,...(validHexAugmentStats(fetched.augmentStats,champion.id,game.patch)?{augmentStats:fetched.augmentStats}:{})};
+      if(fetched.itemStats&&!contentEqual(fetched.itemStats,hexItems[champion.id])){hexItems[champion.id]=fetched.itemStats;hexItemsChanged=true;}
      }
      const next=mergeHexPoolEvidence(ref,other);if(!contentEqual(next,ref)){bundle['hex-builds'].entries[champion.id]=next;pools.changed++;}
     }catch(error){if(fail(pools,champion.id,error)){pools.skipped=champions.length-pools.checked;break;}}
     if(pools.checked%25===0)await checkpoint();
    }
   }catch(error){fail(pools,'index',error);pools.skipped=champions.length;}
+  if(hexItemsChanged&&Object.keys(hexItems).length){
+   await atomicJSON(hexItemsPath,{schema:1,patch:game.patch,champions:hexItems}).catch(()=>{});
+  }
   if(maxChampions!==null)pools.skipped+=Math.max(0,game.champions.length-champions.length);finish(pools);await checkpoint();
  }
  status.network=network.stats();

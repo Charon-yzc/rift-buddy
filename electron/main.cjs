@@ -241,6 +241,8 @@ async function boot(){
  publishCommunity(communityFeed.summary());
  const {createHexRankingsCache}=await import('../services/hex-rankings-feed.mjs');
  const hexRankingsCache=createHexRankingsCache({root:path.join(storeRoot,'data'),getData:()=>data,onUpdate:()=>publishData(['hexRankings','hexRankingsSource'])});
+ const {createHexItemsFeedSync}=await import('../services/hex-items-feed.mjs');
+ const hexItemsFeedSync=createHexItemsFeedSync({root:path.join(storeRoot,'data'),getData:()=>data,onUpdate:()=>publishData(['hexItemStats'])});
  const {createPairsFeedSync}=await import('../services/pairs-feed.mjs');
  const pairsFeedSync=createPairsFeedSync({root:path.join(storeRoot,'data'),getData:()=>data,onUpdate:()=>publishData(['pairStatistics'])});
  const {createAbilitiesFeedSync}=await import('../services/abilities-feed.mjs');
@@ -249,7 +251,7 @@ async function boot(){
  const extraBuildsFeedSync=createExtraBuildsFeedSync({root:path.join(storeRoot,'data'),getData:()=>data,onUpdate:()=>publishData(['buildSources','builds'])});
  const checkStructuredStatistics=async options=>{const info=await generation.check(options);return !generation.hasAccepted()&&info.phase==='offline'&&legacyFeed?legacyFeed.check(options):info;};
  const dataFeed={summary:()=>!generation.hasAccepted()&&['idle','offline'].includes(generation.summary().phase)?legacyFeed?.summary()||generation.summary():generation.summary(),
-  check:async options=>{const [info]=await Promise.all([checkStructuredStatistics(options),communityFeed.check(options),hexRankingsCache.check(options).catch(()=>null),pairsFeedSync.check(options).catch(()=>null),extraBuildsFeedSync.check(options).catch(()=>null),abilitiesFeedSync.check(options).catch(()=>null)]);return info;},
+  check:async options=>{const [info]=await Promise.all([checkStructuredStatistics(options),communityFeed.check(options),hexRankingsCache.check(options).catch(()=>null),hexItemsFeedSync.check(options).catch(()=>null),pairsFeedSync.check(options).catch(()=>null),extraBuildsFeedSync.check(options).catch(()=>null),abilitiesFeedSync.check(options).catch(()=>null)]);return info;},
   activate:async()=>{await generation.activate();if(!generation.hasAccepted()&&generation.summary().phase!=='pending')legacyFeed?.activate();communityFeed.activate();}};
  data.dataFeed=dataFeed.summary();
  for(const [key,value] of Object.entries(data))sharedDataFields.set(key,value);
@@ -528,6 +530,7 @@ async function boot(){
  afterBaseChange=()=>{
   refreshPreparedBuild();
   hexRankingsCache.check({force:true}).catch(()=>null);
+  hexItemsFeedSync.check({force:true}).catch(()=>null);
   pairsFeedSync.check({force:true}).catch(()=>null);
   extraBuildsFeedSync.check({force:true}).catch(()=>null);
   abilitiesFeedSync.check({force:true}).catch(()=>null);

@@ -91,11 +91,42 @@ export async function fetchHexPoolEvidence(champion,{patch,slug,fetcher=fetch,cl
  const html=await response.text();if(html.length>4_000_000)throw Error('英雄强化记录响应过大');
  return parseHexPoolPage(html,{champion:champion.id,patch,slug,clock});
 }
+export function parseHexItemStats(html,{champion,patch,slug,clock=Date.now}={}){
+ if(!/^[a-z0-9-]{1,50}$/.test(slug)||!/^\d{2}\.\d{1,2}$/.test(patch))return null;
+ const canonical=String(html).match(/<link rel="canonical" href="([^"]+)"/)?.[1],title=String(html).match(/<title>(.*?)<\/title>/)?.[1];
+ if(canonical!==origin+'/champions/'+slug||!title?.includes('Build '+patch+' '))return null;
+ const {nodes,refs}=decodeHydration(html);
+ const container=nodes.find(n=>n&&!Array.isArray(n)&&Array.isArray(n.firstItems)&&Array.isArray(n.builds));
+ if(!container)return null;
+ const resolved=resolveReferences(container,refs);
+ const seenFirst=new Set(),firstItems=[];
+ for(const r of resolved.firstItems||[]){
+  const id=Number(r?.id),games=Number(r?.games),winRate=parsePct(r?.win_rate),pickRate=parsePct(r?.pick_rate),baselineWinRate=parsePct(r?.baseline_win_rate);
+  if(!Number.isSafeInteger(id)||id<=0||id>1000000||seenFirst.has(id)||!Number.isSafeInteger(games)||games<=0||games>1e9||winRate===null||pickRate===null||baselineWinRate===null)continue;
+  seenFirst.add(id);
+  firstItems.push({id,games,winRate,pickRate,baselineWinRate});
+  if(firstItems.length>=5)break;
+ }
+ const seenBuild=new Set(),coreBuilds=[];
+ for(const r of resolved.builds||[]){
+  const items=(Array.isArray(r?.items)?r.items:[]).map(item=>Number(item?.id??item)).filter(id=>Number.isSafeInteger(id)&&id>0&&id<=1000000);
+  const games=Number(r?.games),winRate=parsePct(r?.win_rate),pickRate=parsePct(r?.pick_rate),baselineWinRate=parsePct(r?.baseline_win_rate);
+  if(items.length<2||items.length>3||new Set(items).size!==items.length||!Number.isSafeInteger(games)||games<=0||games>1e9||winRate===null||pickRate===null||baselineWinRate===null)continue;
+  const key=items.join('-');
+  if(seenBuild.has(key))continue;
+  seenBuild.add(key);
+  coreBuilds.push({items,games,winRate,pickRate,baselineWinRate});
+  if(coreBuilds.length>=6)break;
+ }
+ if(!firstItems.length&&!coreBuilds.length)return null;
+ return {champion,patch,source:'Mayhem:Meta',sourceUrl:canonical+'?patch='+patch,fetchedAt:new Date(clock()).toISOString(),firstItems,coreBuilds};
+}
 export async function fetchHexPoolBundle(champion,{patch,slug,fetcher=fetch,clock=Date.now}){
  const url=origin+'/champions/'+encodeURIComponent(slug)+'?patch='+encodeURIComponent(patch),response=await fetcher(url,{redirect:'error',signal:AbortSignal.timeout(25000)});
  if(!response.ok)throw Error('英雄强化记录来源暂不可用');
  const html=await response.text();if(html.length>4_000_000)throw Error('英雄强化记录响应过大');
  const poolEvidence=parseHexPoolPage(html,{champion:champion.id,patch,slug,clock});
  const augmentStats=parseHexAugmentStats(html,{champion:champion.id,patch,slug,clock});
- return {poolEvidence,augmentStats};
+ const itemStats=parseHexItemStats(html,{champion:champion.id,patch,slug,clock});
+ return {poolEvidence,augmentStats,itemStats};
 }

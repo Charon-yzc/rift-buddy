@@ -212,7 +212,10 @@ export function buildHexOwnedEquipmentPlan({data,hero,owned=[]}={}){
  const catalog=new Map((data.augments||[]).map(a=>[a.id,a]));
  const ref=data.hexBuilds?.[hero];
  const validRef=ref&&ref.patch===data.patch?ref:null;
- const coreIds=(validRef?.core?.[0]?.items||[]).filter(id=>purchasableHexItem(data,id));
+ const opggCoreIds=(validRef?.core?.[0]?.items||[]).filter(id=>purchasableHexItem(data,id));
+ const mayhemHeroItems=data.hexItemStats?.patch===data.patch?data.hexItemStats.champions?.[hero]:null;
+ const mayhemCoreIds=(mayhemHeroItems?.coreBuilds?.[0]?.items||[]).filter(id=>purchasableHexItem(data,id));
+ const coreIds=opggCoreIds.length?opggCoreIds:mayhemCoreIds;
  const bootId=(validRef?.boots?.[0]?.items||[]).find(id=>purchasableHexItem(data,id))||null;
  const laterIds=(validRef?.later||[]).flat().map(r=>r?.id).filter(id=>id&&purchasableHexItem(data,id));
 

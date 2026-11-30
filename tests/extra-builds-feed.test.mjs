@@ -123,11 +123,11 @@ async function signingFixture(t){
  const publish=input=>publishExtraBuildsFeed({...input,publicRoot,keyFile,keyId,keys,clock});
  const fetcher=async url=>{
   const relative=new URL(url).pathname;
-  if(relative===EXTRA_BUILDS_FEED_PATH)return new Response(await fs.readFile(filename));
-  assert.match(relative,/^\/builds-extra\/v1\/assets\/[a-f0-9]{64}\.json\.gz$/);
-  return new Response(await fs.readFile(path.join(assets,path.basename(relative))));
+  const target=path.join(publicRoot,relative.slice(1));
+  try{return new Response(await fs.readFile(target));}
+  catch(error){if(error.code==='ENOENT')return new Response(null,{status:404});throw error;}
  };
- return {root,publicRoot,filename,assets,keys,publish,fetcher};
+ return {root,publicRoot,filename,assets,keyFile,keyId,keys,publish,fetcher};
 }
 
 test('signed extra builds round-trip, prune obsolete assets and reject tampering and patch downgrades',async t=>{
@@ -146,7 +146,9 @@ test('signed extra builds round-trip, prune obsolete assets and reject tampering
  const tampered={...envelope,signature:signature.toString('base64')};
  assert.throws(()=>verifyExtraBuildsEnvelope(tampered,{keys}),/Invalid extra builds signature$/);
  await assert.rejects(fetchExtraBuildsFeed(input.data,{keys,clock,fetcher:async url=>{
-  assert.equal(new URL(url).pathname,EXTRA_BUILDS_FEED_PATH);
+  const p=new URL(url).pathname;
+  if(p==='/builds-extra/v2/latest.json')return new Response(null,{status:404});
+  assert.equal(p,EXTRA_BUILDS_FEED_PATH);
   return Response.json(tampered);
  }}),/Invalid extra builds signature$/);
  await assert.rejects(publish(older),/patch downgrade/);
@@ -158,12 +160,13 @@ test('extra builds fetch returns null on manifest or asset HTTP 404',async t=>{
  const {keys,publish,fetcher}=await signingFixture(t);
  const input=feedFixture();
  assert.equal(await fetchExtraBuildsFeed(input.data,{keys,clock,fetcher:async url=>{
-  assert.equal(new URL(url).pathname,EXTRA_BUILDS_FEED_PATH);
+  assert.ok(['/builds-extra/v2/latest.json',EXTRA_BUILDS_FEED_PATH].includes(new URL(url).pathname));
   return new Response(null,{status:404});
  }}),null);
  const manifest=await publish(input);
  assert.equal(await fetchExtraBuildsFeed(input.data,{keys,clock,fetcher:async url=>{
   const relative=new URL(url).pathname;
+  if(relative==='/builds-extra/v2/latest.json')return new Response(null,{status:404});
   if(relative===EXTRA_BUILDS_FEED_PATH)return fetcher(url);
   assert.equal(relative,'/builds-extra/v1/assets/'+manifest.file.file);
   return new Response(null,{status:404});
@@ -213,4 +216,27 @@ test('server health exposes the published buildsExtra channel and scope coverage
  await publish(input);
  assert.deepEqual((await readHealth()).channels.buildsExtra,{present:true,version:null,patch:input.data.patch,
   publishedAt,checkedAt:null,coverage:input.scopes});
+});
+
+test('extra builds v2 supports all 5 non-default OP.GG scopes and client prefers v2 over v1',async t=>{
+ const {publicRoot,keyFile,keyId,keys,fetcher}=await signingFixture(t);
+ const data=gameFixture();
+ const krDiamond={region:'kr',tier:'diamond_plus'};
+ const globalGold={region:'global',tier:'gold_plus'};
+ const krGold={region:'kr',tier:'gold_plus'};
+ const allScopes=[korea,diamond,krDiamond,globalGold,krGold];
+ const entries={};
+ for(const scope of allScopes){
+  const ref=reference(data.champions[0],'mid',data,scope);
+  entries[keyFor(ref)]=ref;
+ }
+ const scopes=allScopes.map(s=>coverage(s,1,1));
+ const v2=await publishExtraBuildsFeed({entries,scopes,data,publicRoot,keyFile,keyId,keys,clock,schema:2});
+ assert.equal(v2.schema,2);
+ assert.equal(v2.scopes.length,5);
+ const fetched=await fetchExtraBuildsFeed(data,{fetcher,keys,clock});
+ assert.equal(fetched.manifest.schema,2);
+ assert.equal(Object.keys(fetched.entries).length,5);
+ const health=await buildServerDataHealth({status:{state:'ok',patch:data.patch},publicRoot,keys,clock});
+ assert.equal(health.channels.buildsExtraV2.coverage.length,5);
 });

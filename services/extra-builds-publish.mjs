@@ -5,22 +5,26 @@ import {gzip} from 'node:zlib';
 import {promisify} from 'node:util';
 import {atomicJSON} from './data.mjs';
 import {DATA_FEED_KEYS,feedHash} from './data-feed.mjs';
-import {EXTRA_BUILDS_FEED_PATH,EXTRA_BUILDS_MAX_MANIFEST,EXTRA_BUILDS_MAX_PACKED,EXTRA_BUILDS_MAX_RAW,extraBuildsFeedRelease,validateExtraBuildsEntries,verifyExtraBuildsEnvelope} from './extra-builds-feed.mjs';
+import {EXTRA_BUILDS_FEED_PATH,EXTRA_BUILDS_V2_FEED_PATH,EXTRA_BUILDS_MAX_MANIFEST,EXTRA_BUILDS_MAX_PACKED,EXTRA_BUILDS_MAX_RAW,EXTRA_BUILDS_V2_MAX_PACKED,EXTRA_BUILDS_V2_MAX_RAW,extraBuildsFeedRelease,validateExtraBuildsEntries,verifyExtraBuildsEnvelope} from './extra-builds-feed.mjs';
 import {compareBuildPatches} from '../src/core/builds.mjs';
 
 const zip=promisify(gzip);
-export async function publishExtraBuildsFeed({entries,scopes,data,publicRoot,keyFile,keyId='data-20261014',keys=DATA_FEED_KEYS,clock=()=>new Date().toISOString()}){
+export async function publishExtraBuildsFeed({entries,scopes,data,publicRoot,keyFile,schema=1,keyId='data-20261014',keys=DATA_FEED_KEYS,clock=()=>new Date().toISOString()}){
  const privateKey=createPrivateKey(await fs.readFile(keyFile));
  if(privateKey.asymmetricKeyType!=='ed25519'||!Object.hasOwn(keys,keyId)||!createPublicKey(privateKey).export({format:'der',type:'spki'}).equals(createPublicKey(keys[keyId]).export({format:'der',type:'spki'})))throw Error('Extra builds signing key does not match the pinned Ed25519 key');
+ if(![1,2].includes(schema))throw Error('Unsupported extra builds schema');
  const {patch}=data;
- validateExtraBuildsEntries(entries,{patch,scopes},data);
+ const maxRaw=schema===2?EXTRA_BUILDS_V2_MAX_RAW:EXTRA_BUILDS_MAX_RAW;
+ const maxPacked=schema===2?EXTRA_BUILDS_V2_MAX_PACKED:EXTRA_BUILDS_MAX_PACKED;
+ const feedPath=schema===2?EXTRA_BUILDS_V2_FEED_PATH:EXTRA_BUILDS_FEED_PATH;
+ validateExtraBuildsEntries(entries,{patch,scopes,schema},data);
  const raw=Buffer.from(JSON.stringify({schema:2,entries}));
- if(raw.length>EXTRA_BUILDS_MAX_RAW)throw Error('Extra builds payload exceeds the raw limit');
+ if(raw.length>maxRaw)throw Error('Extra builds payload exceeds the raw limit');
  const packed=await zip(raw);
- if(packed.length>EXTRA_BUILDS_MAX_PACKED)throw Error('Extra builds asset exceeds the packed limit');
+ if(packed.length>maxPacked)throw Error('Extra builds asset exceeds the packed limit');
  const sha256=feedHash(packed);
  const file={file:sha256+'.json.gz',sha256,bytes:packed.length,rawSha256:feedHash(raw),rawBytes:raw.length};
- const root=path.resolve(publicRoot),destination=path.join(root,EXTRA_BUILDS_FEED_PATH.slice(1));
+ const root=path.resolve(publicRoot),destination=path.join(root,feedPath.slice(1));
  const folder=path.dirname(destination),assets=path.join(folder,'assets');
  for(const dir of [root,path.dirname(folder),folder,assets]){
   await fs.mkdir(dir,{recursive:true,mode:0o755});
@@ -35,7 +39,7 @@ export async function publishExtraBuildsFeed({entries,scopes,data,publicRoot,key
  }catch(error){if(error.code!=='ENOENT')throw error;}
  if(prior&&compareBuildPatches(patch,prior.patch)<0)throw Error('Extra builds patch downgrade refused');
  const publishedAt=clock(),sequence=Math.max(Date.parse(publishedAt),(prior?.sequence||0)+1);
- const manifest={schema:1,kind:'extra-builds',provider:'OP.GG',patch,publishedAt,sequence,scopes,file};
+ const manifest={schema,kind:'extra-builds',provider:'OP.GG',patch,publishedAt,sequence,scopes,file};
  manifest.release=extraBuildsFeedRelease(manifest);
  const payload=Buffer.from(JSON.stringify(manifest));
  const envelope={keyId,payload:payload.toString('base64'),signature:sign(null,payload,privateKey).toString('base64')};
