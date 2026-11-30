@@ -42,7 +42,7 @@ export async function decodeFeedFile(bytes,file){
  if(raw.length!==file.rawBytes||feedHash(raw)!==file.rawSha256)throw Error('资料解压校验失败');
  return JSON.parse(raw);
 }
-export function validateFeedBundle(bundle,game,{allowInvalidEquipment=false}={}){
+export function validateFeedBundle(bundle,game,{allowInvalidEquipment=false,requireAllRankings=true}={}){
  const heroes=new Map(game.champions.map(c=>[c.id,c]));
  for(const name of DATA_FEED_NAMES){
   const entries=bundle[name]?.entries;
@@ -58,13 +58,13 @@ export function validateFeedBundle(bundle,game,{allowInvalidEquipment=false}={})
    if(!valid||Object.hasOwn(ref,'serverCheckedAt'))throw Error('资料与当前游戏版本不兼容');
   }
  }
- for(const region of BUILD_REGIONS)for(const tier of BUILD_TIERS)if(!bundle.rankings.entries[rankingKey(game.patch,{region:region.id,tier:tier.id})])throw Error('资料缺少来源榜单');
+ if(requireAllRankings)for(const region of BUILD_REGIONS)for(const tier of BUILD_TIERS)if(!bundle.rankings.entries[rankingKey(game.patch,{region:region.id,tier:tier.id})])throw Error('资料缺少来源榜单');
  return bundle;
 }
 // Mutates only reference collections. Saved drafts, accepted loadouts and LCU
 // state are deliberately outside this operation.
 export function applyFeedBundle(data,bundle,manifest=null){
- validateFeedBundle(bundle,data,{allowInvalidEquipment:true});
+ validateFeedBundle(bundle,data,{allowInvalidEquipment:true,requireAllRankings:manifest?.schema!==3});
  const rankings={...data.rankings},builds={...data.buildSources},hex={...data.hexBuilds};
  for(const [key,ref] of Object.entries(bundle.rankings.entries))if(newerRanking(ref,rankings[key]))rankings[key]=ref;
  for(const [key,ref] of Object.entries(bundle.builds.entries))if(preferBuildReference(ref,builds[key]))builds[key]=ref;

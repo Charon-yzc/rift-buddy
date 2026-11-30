@@ -11,7 +11,7 @@ import {BUILD_REGIONS,BUILD_TIERS,DEFAULT_BUILD_SOURCE,buildSourceKey,sameBuildS
 import {validReference,validHexReference,compareBuildPatches} from '../src/core/builds.mjs';
 import {rankingKey,validRankingReference} from '../src/core/rankings.mjs';
 import {defaultBuildJobs} from '../src/core/default-build-jobs.mjs';
-import {createGenerationRecipe} from './data-generation.mjs';
+import {createGenerationRecipe,createGenerationCoverage,validateGenerationCoverage,GENERATION_COVERAGE_KEYS} from './data-generation.mjs';
 import {fetchHexPoolIndex,fetchHexPoolEvidence,fetchHexPoolBundle} from './hex-pool-sources.mjs';
 import {validHexPoolRecord,validHexAugmentStats,mergeHexPoolEvidence} from '../src/core/hex-pool-evidence.mjs';
 import {fetchPatchNotes,loadPatchNotes} from './patch-notes.mjs';
@@ -56,22 +56,36 @@ function compatibleBundle(previous,game){
 export function serverBuildJobs(bundle,champions=bundle.game.champions){
  return defaultBuildJobs(bundle.game,bundle.rankings.entries,bundle.builds.entries,champions);
 }
-// Called under an OS-held flock by the deployment. Every refresh keeps source
-// patch/scope; a new base patch is held back until all ranking scopes validate.
+// Called under an OS-held flock by the deployment. The staged cache can retain
+// usable prior entries; the signed v3 projection describes this round alone.
 export async function collectServerData({root,seedRoot,clock=()=>new Date().toISOString(),network=createServerDataFetch(),
  providers={},maxChampions=null,collectHexPools=false,onProgress=()=>{}}){
  if(maxChampions!==null&&(!Number.isInteger(maxChampions)||maxChampions<1))throw Error('采集数量无效');
  const current=await loadServerData(root),previous=current?.bundle||await loadServerSeed(seedRoot);
  let priorStatus={};try{priorStatus=JSON.parse(await fs.readFile(path.join(root,'status.json'),'utf8'));}catch{}
- const status={schema:1,state:'running',startedAt:clock(),checkedAt:null,limited:maxChampions!==null,
+ const status={schema:1,state:'running',startedAt:clock(),checkedAt:null,limited:maxChampions!==null,publishableV3:false,
   release:current?.pointer.release||null,previousRelease:current?.pointer.release||null,changed:false,datasets:{},network:network.stats()};
+ const missingKeys={};
  const checkpoint=async()=>{status.network=network.stats();await atomicJSON(path.join(root,'status.json'),status);await onProgress(status);};
  const begin=(name,total)=>{
   const prior=priorStatus.datasets?.[name]||{};
+  if(Object.hasOwn(GENERATION_COVERAGE_KEYS,name))missingKeys[name]=[];
   return status.datasets[name]={state:'running',total,checked:0,changed:0,failed:0,skipped:0,errors:[],
+   ...(missingKeys[name]?{missingKeys:[]}:{}),
    checkedAt:null,lastCompleteAt:prior.lastCompleteAt||null,changedAt:prior.changedAt||null};
  };
- const fail=(state,key,error)=>{state.failed++;if(state.errors.length<12)state.errors.push({key,message:errorText(error)});};
+ const fail=(state,key,error,{dataset,errorKey=key}={})=>{
+  state.failed++;
+  if(state.errors.length<12)state.errors.push({key:errorKey,message:errorText(error)});
+  if(['SOURCE_PAUSED','ROUND_LIMIT'].includes(error.code)){
+   state.interruption=error.code;
+   if(status.interruption!=='SOURCE_PAUSED')status.interruption=error.code;
+  }else if(missingKeys[dataset]){
+   missingKeys[dataset].push(key);
+   state.missingKeys=[...new Set([...state.missingKeys,key])].sort().slice(0,64);
+  }
+  return !!state.interruption;
+ };
  const finish=state=>{state.checkedAt=clock();state.state=state.failed||state.skipped?'partial':'ok';if(state.state==='ok')state.lastCompleteAt=state.checkedAt;if(state.changed)state.changedAt=state.checkedAt;};
  await checkpoint();
  const base=begin('game',1);let game=previous.game;await checkpoint();
@@ -108,7 +122,7 @@ export async function collectServerData({root,seedRoot,clock=()=>new Date().toIS
    if(ref.key!==key||!validRankingReference(ref,game))throw Error('排行榜版本、地域或段位不匹配');
    if(old&&Date.parse(ref.analyzedAt)<Date.parse(old.analyzedAt))throw Error('来源统计时间倒退，保留较新的统计');
    if(!contentEqual(ref,old)){bundle.rankings.entries[key]=ref;rankings.changed++;}
-  }catch(error){fail(rankings,key,error);if(['SOURCE_PAUSED','ROUND_LIMIT'].includes(error.code)){rankings.skipped=scopes.length-rankings.checked;break;}}
+  }catch(error){if(fail(rankings,key,error,{dataset:'rankings'})){rankings.skipped=scopes.length-rankings.checked;break;}}
  }
  finish(rankings);await checkpoint();
  const champions=game.champions.slice(0,maxChampions??game.champions.length),allJobs=serverBuildJobs(bundle),jobs=allJobs.filter(job=>champions.includes(job.champion)),totalJobs=allJobs.length,builds=begin('builds',totalJobs);
@@ -119,7 +133,7 @@ export async function collectServerData({root,seedRoot,clock=()=>new Date().toIS
    const ref=await (providers.builds||fetchChampionBuild)(champion,role,game,{fetcher:network.fetcher,jsonOnly:true,...DEFAULT_BUILD_SOURCE});
    if(ref.patch!==game.patch||!sameBuildSource(ref,DEFAULT_BUILD_SOURCE)||!validReference(ref,champion,role,game))throw Error('出装版本、位置或来源不匹配');
    if(!contentEqual(ref,bundle.builds.entries[key])){bundle.builds.entries[key]=ref;builds.changed++;}
-  }catch(error){fail(builds,champion.id+':'+role,error);if(['SOURCE_PAUSED','ROUND_LIMIT'].includes(error.code)){builds.skipped=jobs.length-builds.checked;break;}}
+  }catch(error){if(fail(builds,key,error,{dataset:'builds',errorKey:champion.id+':'+role})){builds.skipped=jobs.length-builds.checked;break;}}
   if(builds.checked%25===0)await checkpoint();
  }
  if(maxChampions!==null)builds.skipped+=Math.max(0,totalJobs-jobs.length);
@@ -134,7 +148,7 @@ export async function collectServerData({root,seedRoot,clock=()=>new Date().toIS
    const old=bundle['hex-builds'].entries[champion.id];
    if(old&&compareBuildPatches(ref.patch,old.patch)<0)throw Error('拒绝海克斯资料版本回退');
    const next=mergeHexPoolEvidence(ref,old);if(!contentEqual(next,old)){bundle['hex-builds'].entries[champion.id]=next;hex.changed++;}
-  }catch(error){fail(hex,champion.id,error);if(['SOURCE_PAUSED','ROUND_LIMIT'].includes(error.code)){hex.skipped=champions.length-hex.checked;break;}}
+  }catch(error){if(fail(hex,champion.id,error,{dataset:'hex-builds'})){hex.skipped=champions.length-hex.checked;break;}}
   if(hex.checked%25===0)await checkpoint();
  }
  if(maxChampions!==null)hex.skipped+=Math.max(0,game.champions.length-champions.length);
@@ -160,16 +174,30 @@ export async function collectServerData({root,seedRoot,clock=()=>new Date().toIS
       other={poolEvidence:fetched.poolEvidence,...(validHexAugmentStats(fetched.augmentStats,champion.id,game.patch)?{augmentStats:fetched.augmentStats}:{})};
      }
      const next=mergeHexPoolEvidence(ref,other);if(!contentEqual(next,ref)){bundle['hex-builds'].entries[champion.id]=next;pools.changed++;}
-    }catch(error){fail(pools,champion.id,error);if(['SOURCE_PAUSED','ROUND_LIMIT'].includes(error.code)){pools.skipped=champions.length-pools.checked;break;}}
+    }catch(error){if(fail(pools,champion.id,error)){pools.skipped=champions.length-pools.checked;break;}}
     if(pools.checked%25===0)await checkpoint();
    }
   }catch(error){fail(pools,'index',error);pools.skipped=champions.length;}
   if(maxChampions!==null)pools.skipped+=Math.max(0,game.champions.length-champions.length);finish(pools);await checkpoint();
  }
+ status.network=network.stats();
+ status.version=game.version;status.patch=game.patch;
+ const blocked=Object.keys(status.network.blocked||{}).length>0||!!status.interruption;
+ const state=status.limited||blocked||status.generationError||Object.values(status.datasets).some(state=>!state.optional&&state.state!=='ok')?'partial':'ok';
+ if(status.generationRecipe&&[rankings,builds,hex].every(dataset=>dataset.skipped===0&&dataset.checked===dataset.total&&!dataset.interruption)){
+  status.generationCoverage=createGenerationCoverage(status.generationRecipe,missingKeys);
+ }
+ let publishableV3=false;
+ if(!status.limited&&!blocked&&!status.generationError&&base.state==='ok'&&status.generationCoverage){
+  try{validateGenerationCoverage(status.generationCoverage,status.generationRecipe,game.patch);publishableV3=true;}catch{}
+ }
  try{
-  const result=await stageServerData(root,bundle,{expectedRelease:current?.pointer.release||null,clock});
+  // Legacy local refreshes can retain usable same-patch entries for retry.
+  if(state==='partial'&&!publishableV3&&game.patch!==previous.game.patch)throw Error('新补丁未达到采集覆盖率');
+  const generation=publishableV3&&state==='partial'?{recipe:status.generationRecipe,coverage:status.generationCoverage}:undefined;
+  const result=await stageServerData(root,bundle,{expectedRelease:current?.pointer.release||null,clock,generation});
   status.release=result.pointer.release;status.changed=result.changed;status.coverage=counts(result.bundle);
-  status.state=maxChampions!==null||status.generationError||Object.values(status.datasets).some(state=>!state.optional&&state.state!=='ok')?'partial':'ok';
+  status.state=state;status.publishableV3=publishableV3;
  }catch(error){status.state='failed';status.error=errorText(error);}
  status.checkedAt=clock();await checkpoint();return status;
 }

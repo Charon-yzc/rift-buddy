@@ -45,6 +45,13 @@ test('three upstream errors open the circuit and response header limits reject b
  await assert.rejects(large.fetcher(vendor),{code:'RESPONSE_LIMIT'});assert.equal(large.stats().bytes,0);
 });
 
+test('404 and other ordinary 4xx responses reset the consecutive source failure count',async()=>{
+ const responses=[503,503,404,404,404,502,502,410,500,500,200];
+ const network=createServerDataFetch({intervalMs:0,transport:async()=>new Response('test',{status:responses.shift()})});
+ for(const status of [...responses])assert.equal((await network.fetcher(vendor)).status,status);
+ assert.deepEqual(network.stats().blocked,{});
+});
+
 test('hero observation collection allows only the homepage and bounded champion patch paths',async()=>{
  let calls=0;const network=createServerDataFetch({intervalMs:0,transport:async()=>{calls++;return new Response('ok');}});
  for(const url of ['https://mayhemmeta.com/api/players','https://mayhemmeta.com/?token=secret','https://mayhemmeta.com/champions/yasuo?patch=16.20&player=x','https://mayhemmeta.com/champions/yasuo'])await assert.rejects(network.fetcher(url),{code:'SOURCE_NOT_ALLOWED'});

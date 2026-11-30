@@ -6,16 +6,17 @@ import path from 'node:path';
 import {generateKeyPairSync,sign} from 'node:crypto';
 import {createDataGenerationCache,downloadDataGeneration} from '../services/data-generation-cache.mjs';
 import {loadServerSeed,serverBuildJobs} from '../services/server-data-collector.mjs';
-import {createGenerationRecipe,projectGenerationBundle,packGenerationBundle,generationRelease,generationBaseIdentity} from '../services/data-generation.mjs';
+import {createGenerationRecipe,createGenerationCoverage,projectGenerationBundle,packGenerationBundle,generationRelease,generationBaseIdentity} from '../services/data-generation.mjs';
 import {applyFeedBundle,createDataFeedActivationGate} from '../services/data-feed.mjs';
 import {atomicJSON} from '../services/data.mjs';
 import {createBuildCache} from '../services/build-cache.mjs';
 import {BUILD_REGIONS,selectBuildSource} from '../src/core/build-source.mjs';
 
 const seed=await loadServerSeed('tests/fixtures/snapshot-16.20'),pair=generateKeyPairSync('ed25519'),keys={test:pair.publicKey.export({type:'spki',format:'pem'})},now=Date.parse('2026-10-19T00:00:00Z');
-function fixture(value=seed,{sequence=100,checkedAt='2026-10-18T23:00:00Z',publishedAt='2026-10-18T23:00:00Z'}={}){
- const recipe=createGenerationRecipe(value,serverBuildJobs(value)),bundle=projectGenerationBundle(value,recipe),packed=packGenerationBundle(bundle,recipe);
- const manifest={schema:2,version:value.game.version,patch:value.game.patch,sequence,publishedAt,checkedAt,files:packed.files,recipe};manifest.release=generationRelease(manifest);
+function fixture(value=seed,{sequence=100,checkedAt='2026-10-18T23:00:00Z',publishedAt='2026-10-18T23:00:00Z',missingKeys}={}){
+ const recipe=createGenerationRecipe(value,serverBuildJobs(value)),coverage=missingKeys&&createGenerationCoverage(recipe,missingKeys);
+ const bundle=projectGenerationBundle(value,recipe,{coverage}),packed=packGenerationBundle(bundle,recipe,{coverage});
+ const manifest={schema:coverage?3:2,version:value.game.version,patch:value.game.patch,sequence,publishedAt,checkedAt,files:packed.files,recipe,...(coverage?{coverage}:{})};manifest.release=generationRelease(manifest);
  const payload=Buffer.from(JSON.stringify(manifest)),envelope={keyId:'test',payload:payload.toString('base64'),signature:sign(null,payload,pair.privateKey).toString('base64')};
  return {manifest,envelope,assets:packed.assets,bundle};
 }
@@ -26,7 +27,7 @@ async function setup(t,{initial=seed.game,manualBase=null,prepareHook=async()=>{
  const root=await fs.mkdtemp(path.join(os.tmpdir(),'rift-generation-cache-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
  const personal={schema:1,anchors:['must not renew']};await fs.writeFile(path.join(root,'personal.json'),JSON.stringify(personal));
  let data={...structuredClone(initial),catalog:personal},current=original,idle=initialIdle,offline=false,replacements=0,assetFailure=null;const requests=[];
- const download=async(relative,{limit})=>{requests.push(relative);if(offline)throw Error('isolated offline');if(relative==='/v2/latest.json')return Buffer.from(JSON.stringify(current.envelope));const hash=path.basename(relative,'.json.gz');if(assetFailure)await assetFailure(relative);const value=current.assets[hash];assert.ok(value,'Unexpected asset');assert.ok(value.length<=limit);return value;};
+ const download=async(relative,{limit})=>{requests.push(relative);if(offline)throw Error('isolated offline');if(relative.endsWith('/latest.json')){if(relative!=='/v'+current.manifest.schema+'/latest.json')throw Error('isolated unavailable protocol');return Buffer.from(JSON.stringify(current.envelope));}const hash=path.basename(relative,'.json.gz');if(assetFailure)await assetFailure(relative);const value=current.assets[hash];assert.ok(value,'Unexpected asset');assert.ok(value.length<=limit);return value;};
  const options={root,getData:()=>data,prepare:async(bundle,manifest)=>{await prepareHook();const next={...structuredClone(bundle.game),catalog:structuredClone(data.catalog),buildSource:data.buildSource};applyFeedBundle(next,bundle,manifest);return next;},replace:next=>{data=next;replacements++;},canActivate:()=>idle,manualBase,onChange:()=>{},download,keys,clock:()=>now,write,...(promote?{promote}:{})};
  let cache=await createDataGenerationCache(options);
  return {root,options,requests,get:()=>data,set:v=>data=v,cache:()=>cache,restart:async(overrides={})=>{cache=await createDataGenerationCache({...options,...overrides});return cache;},serve:v=>current=v,idle:v=>idle=v,offline:v=>offline=v,failAsset:hook=>assetFailure=hook,replacements:()=>replacements,personal};
@@ -34,9 +35,19 @@ async function setup(t,{initial=seed.game,manualBase=null,prepareHook=async()=>{
 
 test('global discovery atomically switches base and all statistics to a new patch',async t=>{
  const f=await setup(t);f.serve(newPatch);const prior=f.get();await f.cache().check();
- assert.equal(f.get().patch,'16.21');assert.equal(prior.patch,'16.20');assert.equal(f.replacements(),1);assert.equal(f.requests[0],'/v2/latest.json');assert.ok(f.cache().hasAccepted());assert.ok(f.cache().isActive());
+ assert.equal(f.get().patch,'16.21');assert.equal(prior.patch,'16.20');assert.equal(f.replacements(),1);assert.deepEqual(f.requests.slice(0,2),['/v3/latest.json','/v2/latest.json']);assert.ok(f.cache().hasAccepted());assert.ok(f.cache().isActive());
  assert.deepEqual(f.get().catalog,f.personal);assert.equal(await fs.readFile(path.join(f.root,'personal.json'),'utf8'),JSON.stringify(f.personal));
  for(const ref of Object.values(f.get().buildSources))assert.equal(ref.patch,'16.21');for(const ref of Object.values(f.get().hexBuilds))assert.equal(ref.patch,'16.21');
+});
+
+test('v3 coverage is exposed while pending, after activation and after offline restore',async t=>{
+ const missing=original.manifest.recipe.rankings.find(key=>key.includes(':kr:')||key.startsWith('kr:'));
+ assert.ok(missing);
+ const v3=fixture(seed,{sequence:101,missingKeys:{rankings:[missing]}}),f=await setup(t,{initialIdle:false});f.serve(v3);
+ const pending=await f.cache().check();assert.equal(pending.phase,'pending');assert.equal(pending.protocol,3);assert.deepEqual(pending.coverage,v3.manifest.coverage);
+ assert.equal(f.requests[0],'/v3/latest.json');assert.equal(f.requests.length,5);assert.ok(f.requests.slice(1).every(key=>key.startsWith('/v3/assets/')));
+ f.idle(true);assert.equal(await f.cache().activate(),true);assert.equal(Object.hasOwn(f.get().rankings,missing),false);
+ f.offline(true);await f.restart();assert.equal(f.cache().summary().protocol,3);assert.deepEqual(f.cache().summary().coverage,v3.manifest.coverage);
 });
 
 test('a signed same-version older content revision cannot replace corrected bundled formulas',async t=>{

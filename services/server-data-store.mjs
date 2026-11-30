@@ -10,6 +10,7 @@ import {validReference,validHexReference,compareBuildPatches} from '../src/core/
 import {buildSourceKey,BUILD_REGIONS,BUILD_TIERS} from '../src/core/build-source.mjs';
 import {rankingKey} from '../src/core/rankings.mjs';
 import {validPatchNotes} from '../src/core/patch-notes.mjs';
+import {projectGenerationBundle,validateGenerationBundle} from './data-generation.mjs';
 
 export const SERVER_DATA_FILES=Object.freeze(['game','rankings','builds','hex-builds']);
 const zip=promisify(gzip),unzip=promisify(gunzip),hashPattern=/^[a-f0-9]{64}$/;
@@ -28,7 +29,7 @@ export function validateServerGame(game){
  if(!validSnapshot(game)||game.contentRevision<7||game.augmentError||!game.augments.length||!game.sources.augmentDescriptions||!game.champions.every(c=>hasCurrentCombatStats(c,game.patch)))throw Error('基础资料不完整');
  return true;
 }
-export function validateServerData(bundle){
+export function validateServerData(bundle,{generation}={}){
  const game=bundle?.game;validateServerGame(game);
  const heroes=new Map(game.champions.map(c=>[c.id,c]));
  for(const name of SERVER_DATA_FILES.slice(1)){
@@ -45,7 +46,11 @@ export function validateServerData(bundle){
    if(!valid)throw Error(name+' 含有不匹配或无效的资料');
   }
  }
- for(const region of BUILD_REGIONS)for(const tier of BUILD_TIERS)if(!bundle.rankings.entries[rankingKey(game.patch,{region:region.id,tier:tier.id})])throw Error('排行榜尚未覆盖全部来源筛选');
+ if(generation!==undefined){
+  const {recipe,coverage}=generation;
+  if(!coverage)throw Error('候选资料缺少覆盖率');
+  validateGenerationBundle(projectGenerationBundle(bundle,recipe,{coverage}),recipe,{coverage});
+ }else for(const region of BUILD_REGIONS)for(const tier of BUILD_TIERS)if(!bundle.rankings.entries[rankingKey(game.patch,{region:region.id,tier:tier.id})])throw Error('排行榜尚未覆盖全部来源筛选');
  return true;
 }
 async function readBounded(file,limit){
@@ -67,7 +72,7 @@ async function loadRelease(root,pointer){
   if(raw.length!==file.rawBytes||dataHash(raw)!==file.rawSha256)throw Error('资料内容校验失败');
   bundle[name]=JSON.parse(raw);
  }
- validateServerData(bundle);
+ validateServerData(bundle,{generation:manifest.generation});
  if(manifest.version!==bundle.game.version||manifest.patch!==bundle.game.patch)throw Error('资料版本不匹配');
  return {pointer,manifest,bundle};
 }
@@ -99,8 +104,8 @@ export async function pruneServerData(root,{expectedRelease}={}){
  }
  return {...current,pointer,removed};
 }
-export async function stageServerData(root,bundle,{expectedRelease,maxBytes=512*1024*1024,clock=()=>new Date().toISOString()}={}){
- validateServerData(bundle);
+export async function stageServerData(root,bundle,{expectedRelease,maxBytes=512*1024*1024,clock=()=>new Date().toISOString(),generation}={}){
+ validateServerData(bundle,{generation});
  let current=await loadServerData(root);
  if(expectedRelease!==undefined&&(current?.pointer.release||null)!==expectedRelease)throw Error('已有另一轮资料更新完成，本轮不覆盖');
  if(current){
@@ -108,7 +113,7 @@ export async function stageServerData(root,bundle,{expectedRelease,maxBytes=512*
   const order=next[0]-prior[0]||next[1]-prior[1]||next[2]-prior[2];
   if(order<0||compareBuildPatches(bundle.game.patch,current.bundle.game.patch)<0)throw Error('拒绝资料版本回退');
   current=await pruneServerData(root,{expectedRelease:current.pointer.release});
-  if(contentEqual(bundle,current.bundle))return {...current,changed:false};
+  if(contentEqual(bundle,current.bundle)&&contentEqual(generation,current.manifest.generation))return {...current,changed:false};
  }
  const files={},packedFiles={};
  for(const name of SERVER_DATA_FILES){
@@ -117,14 +122,14 @@ export async function stageServerData(root,bundle,{expectedRelease,maxBytes=512*
   files[name]={file:name+'.json.gz',bytes:packed.length,sha256:dataHash(packed),rawBytes:raw.length,rawSha256:dataHash(raw)};
   packedFiles[name]=packed;
  }
- const release=bundle.game.version+'-'+dataHash(json(files)).slice(0,16);
- const manifest={schema:1,release,version:bundle.game.version,patch:bundle.game.patch,createdAt:clock(),status:'candidate-needs-release-review',files};
+ const release=bundle.game.version+'-'+dataHash(json(generation?{files,generation}:files)).slice(0,16);
+ const manifest={schema:1,release,version:bundle.game.version,patch:bundle.game.patch,createdAt:clock(),status:'candidate-needs-release-review',files,...(generation?{generation}:{})};
  const manifestBytes=json(manifest),pointer={schema:1,release,manifestSha256:dataHash(manifestBytes)};
  const folder=path.join(root,'releases');await fs.mkdir(folder,{recursive:true});
  const existing=await fs.readFile(path.join(folder,release,'manifest.json')).catch(error=>{if(error.code==='ENOENT')return null;throw error;});
  if(existing){
   pointer.manifestSha256=dataHash(existing);const saved=await loadRelease(root,pointer);
-  if(!contentEqual(saved.bundle,bundle))throw Error('既有资料版本不匹配');
+  if(!contentEqual(saved.bundle,bundle)||!contentEqual(saved.manifest.generation,generation))throw Error('既有资料版本不匹配');
  }else{
   const extra=Object.values(packedFiles).reduce((sum,bytes)=>sum+bytes.length,0)+manifestBytes.length+65536;
   if(await storageBytes(root)+extra>maxBytes)throw Error('资料存储达到上限，保留当前有效资料');

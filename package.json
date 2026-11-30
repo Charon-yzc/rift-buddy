@@ -19,6 +19,7 @@
     "sync-data": "node scripts/sync-data.mjs",
     "test": "node scripts/build-renderer.mjs && node --test --test-concurrency=4 tests/*.test.mjs",
     "check": "node scripts/check.mjs",
+    "check:server-health": "node scripts/check-server-health.mjs",
     "package": "node scripts/package.mjs",
     "catalog:audit": "node scripts/audit-catalog.mjs",
     "catalog:validate": "node scripts/validate-catalog.mjs",

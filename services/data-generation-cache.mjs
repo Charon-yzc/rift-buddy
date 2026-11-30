@@ -8,9 +8,10 @@ import {downloadSignedFeed} from './signed-feed-download.mjs';
 import {GENERATION_NAMES,GENERATION_MAX_MANIFEST,compareGenerationVersions,verifyGenerationEnvelope,decodeGenerationAssets,generationBaseIdentity} from './data-generation.mjs';
 
 export async function downloadDataGeneration(relative,{limit,fetcher=fetch,signal}={}){
- if(!/^\/v2\/(?:latest\.json|assets\/[a-f0-9]{64}\.json\.gz)$/.test(relative)||!Number.isSafeInteger(limit)||limit<1||limit>8*1024*1024)throw Error('整套资料下载地址或限制无效');
+ if(!/^\/v[23]\/(?:latest\.json|assets\/[a-f0-9]{64}\.json\.gz)$/.test(relative)||!Number.isSafeInteger(limit)||limit<1||limit>8*1024*1024)throw Error('整套资料下载地址或限制无效');
  return downloadSignedFeed(relative,{limit,fetcher,signal,label:'整套资料',replacedCode:'DATA_GENERATION_REPLACED'});
 }
+const protocolStatus=manifest=>({protocol:manifest?.schema??null,coverage:manifest?.coverage?structuredClone(manifest.coverage):null});
 
 // prepare performs all awaited derivation without mutating active data.
 // replace is a synchronous, non-throwing reference assignment by the owner.
@@ -22,7 +23,7 @@ export async function createDataGenerationCache({root,getData,prepare,replace,ge
  if(typeof prepare!=='function'||typeof replace!=='function')throw Error('整套资料缺少准备与启用操作');
  const filename=path.join(root,'data-generation.json'),pendingFile=path.join(root,'data-generation.pending.json');
  let active=null,activeData=null,pending=null,flight=null,activation=null,lastAttempt=-Infinity,lastVersion=null,manual=manualBase;
- let status={phase:'idle',mode:'generation',checkedAt:null,updatedAt:null,message:''};
+ let status={phase:'idle',mode:'generation',checkedAt:null,updatedAt:null,message:'',...protocolStatus(null)};
  const publish=patch=>{status={...status,...patch};onChange({...status});return {...status};};
  const future=manifest=>{if(Date.parse(manifest.publishedAt)>clock()+300000||Date.parse(manifest.checkedAt)>clock()+300000)throw Error('整套资料发布时间无效');};
  const follows=(next,prior)=>!prior||compareGenerationVersions(next.version,prior.version)>=0&&next.sequence>=prior.sequence&&Date.parse(next.checkedAt)>=Date.parse(prior.checkedAt)&&(next.sequence!==prior.sequence||JSON.stringify(next)===JSON.stringify(prior));
@@ -34,7 +35,7 @@ export async function createDataGenerationCache({root,getData,prepare,replace,ge
   return manual.version.split('.').slice(0,2).join('.')===value.manifest.patch&&manual.baseHash!==generationBaseIdentity(value.bundle.game);
  }
  function prepared(next,value){if(!next||generationBaseIdentity(next)!==generationBaseIdentity(value.bundle.game))throw Error('准备的整套资料基础身份不一致');return next;}
- function pendingStatus(){return pending?{phase:'pending',availableVersion:pending.manifest.version,release:pending.manifest.release,reason:manualConflict(pending)?'manual-base':'idle',message:manualConflict(pending)?'已有手动资料，可选择采用服务器资料':'整套新资料将在空闲时启用'}:{};}
+ function pendingStatus(){return pending?{phase:'pending',availableVersion:pending.manifest.version,release:pending.manifest.release,...protocolStatus(pending.manifest),reason:manualConflict(pending)?'manual-base':'idle',message:manualConflict(pending)?'已有手动资料，可选择采用服务器资料':'整套新资料将在空闲时启用'}:{};}
  async function decode(record,file){
   if(record?.schema!==1||Object.keys(record).sort().join(',')!=='assets,checkedAt,envelope,manualToken,schema'||record.manualToken!==null&&!/^[a-f0-9]{64}$/.test(record.manualToken||'')||!Number.isFinite(Date.parse(record.checkedAt)))throw Error('整套资料缓存格式无效');
   const manifest=verifyGenerationEnvelope(record.envelope,{keys});future(manifest);
@@ -49,7 +50,7 @@ export async function createDataGenerationCache({root,getData,prepare,replace,ge
   try{
    currentVersion(active.manifest,active.bundle.game);
    if(manualConflict(active))pending=active;
-   else{const original=getData(),contextCurrent=preserveGameContext(getData,original),externalContext=getContext(),manualContext=manual,next=prepared(await prepare(active.bundle,active.manifest,{current:original,restore:true}),active);if(!contextCurrent()||getContext()!==externalContext||manual!==manualContext)throw Error('基础资料已变化');replace(next);activeData=next;status={...status,phase:'ready',source:'server',updatedAt:active.manifest.publishedAt,serverCheckedAt:active.manifest.checkedAt,message:'已载入本地整套资料'};}
+   else{const original=getData(),contextCurrent=preserveGameContext(getData,original),externalContext=getContext(),manualContext=manual,next=prepared(await prepare(active.bundle,active.manifest,{current:original,restore:true}),active);if(!contextCurrent()||getContext()!==externalContext||manual!==manualContext)throw Error('基础资料已变化');replace(next);activeData=next;status={...status,phase:'ready',source:'server',updatedAt:active.manifest.publishedAt,serverCheckedAt:active.manifest.checkedAt,...protocolStatus(active.manifest),message:'已载入本地整套资料'};}
   }catch{status={...status,phase:'offline',message:'使用内置或本地有效资料'};}
  }
  const storedPending=await read(pendingFile);
@@ -68,7 +69,7 @@ export async function createDataGenerationCache({root,getData,prepare,replace,ge
     if(pending!==selected||!contextCurrent()||getContext()!==externalContext||manual!==manualContext||!canActivate())return false;
     currentVersion(selected.manifest,selected.bundle.game);
     promote(stage,filename);replace(next);active={...selected,record,file:filename};activeData=next;pending=null;
-    publish({phase:'ready',source:'server',reason:null,release:null,availableVersion:null,updatedAt:selected.manifest.publishedAt,serverCheckedAt:selected.manifest.checkedAt,message:'整套资料已更新'});return true;
+    publish({phase:'ready',source:'server',reason:null,release:null,availableVersion:null,updatedAt:selected.manifest.publishedAt,serverCheckedAt:selected.manifest.checkedAt,...protocolStatus(selected.manifest),message:'整套资料已更新'});return true;
    }catch{publish({...pendingStatus(),message:'整套资料暂未启用，保留当前资料并等待重试'});return false;}
    finally{await fs.unlink(stage).catch(()=>{});}
   })().finally(()=>activation=null);return activation;
@@ -82,11 +83,15 @@ export async function createDataGenerationCache({root,getData,prepare,replace,ge
    const original=getData(),manualContext=manual;
    try{
     for(let attempt=0;;attempt++)try{
-     const bytes=await download('/v2/latest.json',{limit:GENERATION_MAX_MANIFEST});if(bytes.length>GENERATION_MAX_MANIFEST)throw Error('整套资料清单过大');
+     let protocol=3,bytes;
+     try{bytes=await download('/v3/latest.json',{limit:GENERATION_MAX_MANIFEST});}
+     catch(error){if(download===downloadDataGeneration&&![404,410].includes(error?.status))throw error;protocol=2;bytes=await download('/v2/latest.json',{limit:GENERATION_MAX_MANIFEST});}
+     if(bytes.length>GENERATION_MAX_MANIFEST)throw Error('整套资料清单过大');
      const envelope=JSON.parse(bytes),manifest=verifyGenerationEnvelope(envelope,{keys});future(manifest);currentVersion(manifest);
+     if(manifest.schema!==protocol)throw Error('整套资料协议版本不匹配');
      if(!follows(manifest,pending?.manifest||active?.manifest))throw Error('整套资料序列或复查时间倒退');
      const assets={},record={schema:1,envelope,assets:{},checkedAt:new Date(clock()).toISOString(),manualToken:manualContext?.token||null};
-     for(const name of GENERATION_NAMES){const file=manifest.files[name],cached=pending?.record.assets[file.sha256]||active?.record.assets[file.sha256];assets[file.sha256]=cached?Buffer.from(cached,'base64'):await download('/v2/assets/'+file.file,{limit:file.bytes});record.assets[file.sha256]=assets[file.sha256].toString('base64');}
+     for(const name of GENERATION_NAMES){const file=manifest.files[name],cached=pending?.record.assets[file.sha256]||active?.record.assets[file.sha256];assets[file.sha256]=cached?Buffer.from(cached,'base64'):await download('/v'+protocol+'/assets/'+file.file,{limit:file.bytes});record.assets[file.sha256]=assets[file.sha256].toString('base64');}
      const bundle=await decodeGenerationAssets(manifest,assets,{allowInvalidEquipment:true});
      currentVersion(manifest,bundle.game);
      if(getData()!==original||manual!==manualContext)throw Error('基础资料已变化');
@@ -106,6 +111,6 @@ export async function createDataGenerationCache({root,getData,prepare,replace,ge
   if(typeof token!=='string'||!/^[a-f0-9]{64}$/.test(token))throw Error('手动资料文件身份无效');
   manual={token,version:game.version,baseHash:generationBaseIdentity(game)};lastAttempt=-Infinity;activeData=null;
   if(pending&&(compareGenerationVersions(pending.manifest.version,game.version)<0||!baseRevisionCurrent(pending.bundle.game)))pending=null;
-  status={...status,phase:'ready',source:'manual',reason:null,release:null,availableVersion:null,serverCheckedAt:null,updatedAt:game.fetchedAt||null,message:'当前使用手动资料',...pendingStatus()};if(notify)onChange({...status});
+  status={...status,phase:'ready',source:'manual',reason:null,release:null,availableVersion:null,serverCheckedAt:null,updatedAt:game.fetchedAt||null,...protocolStatus(null),message:'当前使用手动资料',...pendingStatus()};if(notify)onChange({...status});
  }};
 }

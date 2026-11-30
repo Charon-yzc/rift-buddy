@@ -7,12 +7,12 @@ import {generateKeyPairSync,sign} from 'node:crypto';
 import {gzipSync} from 'node:zlib';
 import {renameSync} from 'node:fs';
 import {parseArgs} from 'node:util';
-import {loadServerSeed,serverBuildJobs} from '../services/server-data-collector.mjs';
+import {collectServerData,loadServerSeed,serverBuildJobs} from '../services/server-data-collector.mjs';
 import {feedHash,verifyFeedEnvelope,validateFeedBundle} from '../services/data-feed.mjs';
 import {defaultBuildJobs} from '../src/core/default-build-jobs.mjs';
-import {BUILD_REGIONS,BUILD_TIERS} from '../src/core/build-source.mjs';
+import {BUILD_REGIONS,BUILD_TIERS,DEFAULT_BUILD_SOURCE,buildSourceKey} from '../src/core/build-source.mjs';
 import {rankingKey} from '../src/core/rankings.mjs';
-import {stageServerData} from '../services/server-data-store.mjs';
+import {loadServerData,stageServerData} from '../services/server-data-store.mjs';
 import {publishServerData} from '../services/server-data-publish.mjs';
 import {GENERATION_NAMES,validateGenerationGame,createGenerationRecipe,projectGenerationBundle,validateGenerationBundle,packGenerationBundle,generationRelease,validateGenerationManifest,verifyGenerationEnvelope,decodeGenerationAssets,generationBaseIdentity} from '../services/data-generation.mjs';
 
@@ -94,15 +94,43 @@ async function publication(t){
   await fs.writeFile(path.join(root,'status.json'),JSON.stringify(status));return status;
  }
  const publish=(options={})=>publishServerData({root,publicRoot,keyFile,keyId:'test',clock:()=>clock,generations:true,...options});
- return {root,publicRoot,candidate,publish,advance:()=>clock+=2000,latest:()=>fs.readFile(path.join(publicRoot,'v2/latest.json'),'utf8'),legacy:patch=>fs.readFile(path.join(publicRoot,'v1/patches',patch,'latest.json'),'utf8')};
+ return {root,publicRoot,candidate,publish,advance:()=>clock+=2000,latest:()=>fs.readFile(path.join(publicRoot,'v2/latest.json'),'utf8'),latestV3:()=>fs.readFile(path.join(publicRoot,'v3/latest.json'),'utf8'),legacy:patch=>fs.readFile(path.join(publicRoot,'v1/patches',patch,'latest.json'),'utf8')};
 }
-test('publisher makes both signed channels complete, then rechecks without changing content identities',async t=>{
+test('publisher makes all three signed channels complete, then rechecks without changing content identities',async t=>{
  const f=await publication(t);await f.candidate(seed);const first=await f.publish();assert.ok(first.generation.changed);
  const v2=verifyGenerationEnvelope(JSON.parse(await f.latest()),{keys}),v1=verifyFeedEnvelope(JSON.parse(await f.legacy(seed.game.patch)),{keys});assert.equal(v1.schema,1);assert.equal(v2.schema,2);
+ const v3=verifyGenerationEnvelope(JSON.parse(await f.latestV3()),{keys});assert.equal(v3.schema,3);assert.ok(v3.sequence>v2.sequence);assert.ok(Object.values(v3.coverage).filter(row=>typeof row==='object').every(row=>row.expected===row.collected));
  const assets={};for(const file of Object.values(v2.files))assets[file.sha256]=await fs.readFile(path.join(f.publicRoot,'v2/assets',file.file));assert.deepEqual(await decodeGenerationAssets(v2,assets),bundle);
  const marker=path.join(f.publicRoot,'v2/assets/maintenance.txt');await fs.writeFile(marker,'preserve');f.advance();await f.candidate(seed);const second=await f.publish();
  assert.equal(second.generation.changed,false);assert.equal(second.generation.refreshed,true);assert.equal(second.generation.manifest.release,v2.release);assert.ok(second.generation.manifest.sequence>v2.sequence);assert.equal(second.generation.manifest.publishedAt,v2.publishedAt);
  assert.equal(await fs.readFile(marker,'utf8'),'preserve');assert.equal((await fs.readdir(path.join(f.publicRoot,'v2/assets'))).length,5);
+});
+
+test('a threshold-qualified collector round publishes only v3 and rejects ineligible rounds before writes',async t=>{
+ const f=await publication(t);await f.candidate(seed);const first=await f.publish(),v1=await f.legacy(seed.game.patch),v2=await f.latest();
+ const missing={rankings:recipe.rankings.find(key=>key.includes(':kr:')),builds:recipe.builds[0],'hex-builds':recipe.hex[0]};
+ const source=(name,key)=>{if(key===missing[name])throw Error('isolated missing source entry');return structuredClone(seed[name].entries[key]);};
+ const now=f.advance(),status=await collectServerData({root:f.root,seedRoot:'tests/fixtures/snapshot-16.21',clock:()=>new Date(now-500).toISOString(),network:{stats:()=>({requests:0,bytes:0,blocked:{}})},providers:{
+  game:async()=>structuredClone(seed.game),patchNotes:async()=>structuredClone(seed.game.patchNotes),
+  rankings:async(game,scope)=>source('rankings',rankingKey(game.patch,scope)),builds:async(hero,role)=>source('builds',buildSourceKey(hero.id,role,DEFAULT_BUILD_SOURCE,seed.game.patch)),hex:async hero=>source('hex-builds',hero.id),
+ }});
+ assert.equal(status.state,'partial');assert.equal(status.publishableV3,true);
+ for(const [name,key] of Object.entries(missing))assert.deepEqual(status.datasets[name].missingKeys,[key]);
+ assert.deepEqual((await loadServerData(f.root)).manifest.generation.coverage,status.generationCoverage);
+ const obsolete='e'.repeat(64)+'.json.gz';
+ for(const channel of ['v1','v2','v3'])await fs.writeFile(path.join(f.publicRoot,channel,'assets',obsolete),'obsolete');
+ await assert.rejects(f.publish({maxBytes:1}),/存储上限/);
+ assert.equal(await f.latestV3(),JSON.stringify(envelope(first.generationV3.manifest)));
+ const published=await f.publish(),v3=await f.latestV3();
+ assert.equal(published.generationV3.manifest.schema,3);assert.deepEqual(published.generationV3.manifest.coverage,status.generationCoverage);
+ assert.deepEqual(await fs.readFile(path.join(f.publicRoot,'v3/assets',published.manifest.files.rankings.file)).then(bytes=>feedHash(bytes)),published.manifest.files.rankings.sha256);
+ assert.ok(published.generationV3.removed.includes('v3/assets/'+obsolete));
+ for(const channel of ['v1','v2'])assert.equal(await fs.readFile(path.join(f.publicRoot,channel,'assets',obsolete),'utf8'),'obsolete');
+ for(const change of [value=>value.limited=true,value=>value.network.blocked.test='paused',value=>value.datasets.game.state='partial',value=>value.generationCoverage.rankings.collected=1]){
+  const rejected=structuredClone(status);change(rejected);await fs.writeFile(path.join(f.root,'status.json'),JSON.stringify(rejected));
+  await assert.rejects(f.publish());assert.equal(await f.latestV3(),v3);
+ }
+ assert.equal(await f.legacy(seed.game.patch),v1);assert.equal(await f.latest(),v2);
 });
 test('lost frozen saved-role coverage prevents publication of either channel',async t=>{
  const f=await publication(t);await f.candidate(seed);await f.publish();const before=await f.latest(),legacy=await f.legacy(seed.game.patch);
