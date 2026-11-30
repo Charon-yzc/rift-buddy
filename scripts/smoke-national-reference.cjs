@@ -4,7 +4,7 @@ async function until(check,label){for(let n=0;n<150;n++){const value=await check
 async function run(){
  const release=JSON.parse(await fs.readFile('release/latest.json')),base=path.join(release.directory,'resources/app.asar'),fixture=JSON.parse(await fs.readFile('tests/fixtures/national-reference-16.20.json'));app.setVersion(JSON.parse(await fs.readFile(path.join(base,'package.json'))).version);
  const offline=process.env.RIFT_BUDDY_SMOKE_OFFLINE==='1';
- let requests=0;global.fetch=async(url,options)=>{requests++;if(offline)throw Error('Isolated offline source');const u=new URL(url);assert.equal(options.redirect,'error');if(u.hostname==='data.riftbuddy.dpdns.org')return new Response('',{status:404});assert.equal(u.hostname,'mlol.qt.qq.com');return Response.json(u.pathname.includes('versionlist')?fixture.versions:u.pathname.includes('runeinfo')?fixture.runes:u.pathname.includes('_build')?fixture.build:fixture.rankings);};
+ let requests=0;global.fetch=async(url,options)=>{requests++;if(offline)throw Error('Isolated offline source');const u=new URL(url);assert.equal(options.redirect,'error');if(['data.riftbuddy.dpdns.org','rift-buddy-data.3-27-57-181.sslip.io'].includes(u.hostname))return new Response('',{status:404});assert.equal(u.hostname,'mlol.qt.qq.com');return Response.json(u.pathname.includes('versionlist')?fixture.versions:u.pathname.includes('runeinfo')?fixture.runes:u.pathname.includes('_build')?fixture.build:fixture.rankings);};
  require(path.join(base,'electron/main.cjs'));
  const main=await until(()=>windows.find(w=>w.webContents.getURL().endsWith('/src/index.html')),'Main missing'),js=c=>main.webContents.executeJavaScript(c,true);
  await until(()=>js('!!document.querySelector("[data-action=guide-current]")'),'Main UI missing');
