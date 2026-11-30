@@ -31,7 +31,8 @@
     "installer:deltas": "node scripts/package-delta-update.mjs --recent",
     "sync-pairs": "node scripts/sync-pair-statistics.mjs",
     "sync-rankings": "node scripts/sync-rankings.mjs",
-    "sync-abilities": "node scripts/sync-abilities.mjs"
+    "sync-abilities": "node scripts/sync-abilities.mjs",
+    "sync-baselines": "node scripts/sync-baselines.mjs"
   },
   "devDependencies": {
     "@electron/packager": "20.3.0",

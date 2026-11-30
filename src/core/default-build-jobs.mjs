@@ -12,7 +12,9 @@ export function defaultBuildJobs(game,rankings,stored,champions=game.champions){
   // Only current-patch saved roles extend the frozen scope. Old snapshots
   // remain cached, but cannot demand unsupported roles in every later patch.
   const saved=Object.values(stored).filter(ref=>ref.champion===champion.id&&ref.patch===game.patch&&sameBuildSource(ref,DEFAULT_BUILD_SOURCE)).map(ref=>ref.role);
-  const primary=PRIMARY_ROLES[champion.id]||profile(champion).roles[0];
+  const authoredPrimary=PRIMARY_ROLES[champion.id];
+  const base=authoredPrimary?null:profile(champion);
+  const primary=authoredPrimary||(base.reviewed||!reported.length?base.roles[0]:null);
   return [...new Set([primary,...reported,...saved])].filter(role=>roles.includes(role)).map(role=>({champion,role}));
  });
 }

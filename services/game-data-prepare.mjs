@@ -6,6 +6,7 @@ import {loadPairStatisticsCache} from './pair-statistics-cache.mjs';
 import {loadRankings} from './rankings-cache.mjs';
 import {loadPatchNotes} from './patch-notes.mjs';
 import {loadAbilities} from './abilities.mjs';
+import {loadCachedAbilitiesFeed} from './abilities-feed.mjs';
 import * as imageCache from './image-cache.mjs';
 import {applyFeedBundle,feedHash} from './data-feed.mjs';
 import {pureGameSnapshot,generationBaseIdentity} from './data-generation.mjs';
@@ -51,7 +52,7 @@ export async function createGameDataPreparer({bundleRoot,localRoot,catalogSummar
   if(bundle)applyFeedBundle(next,bundle,manifest);
   const identity=generationBaseIdentity(next),matchesBundle=identity===bundledIdentity;
   // Version alone cannot authenticate values against a same-version hotfix.
-  next.abilityReference=matchesBundle?bundledAbilities:null;
+  next.abilityReference=matchesBundle?bundledAbilities:await loadCachedAbilitiesFeed(localRoot,next);
   // Keep the validated bundled text available for explicit comparison, without
   // treating its values as belonging to a different active game snapshot.
   next.historicalAbilityReference=matchesBundle?null:bundledAbilities;

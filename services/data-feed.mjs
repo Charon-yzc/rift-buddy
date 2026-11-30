@@ -36,9 +36,9 @@ export function verifyFeedEnvelope(envelope,{keys=DATA_FEED_KEYS}={}){
  if(key.asymmetricKeyType!=='ed25519'||!verify(null,payload,key,signature))throw Error('资料签名校验失败');
  return validateFeedManifest(JSON.parse(payload));
 }
-export async function decodeFeedFile(bytes,file){
+export async function decodeFeedFile(bytes,file,{maxRawBytes=DATA_FEED_MAX_RAW}={}){
  if(!Buffer.isBuffer(bytes)||bytes.length!==file.bytes||bytes.length>DATA_FEED_MAX_PACKED||feedHash(bytes)!==file.sha256)throw Error('资料下载校验失败');
- const raw=await unzip(bytes,{maxOutputLength:Math.min(file.rawBytes,DATA_FEED_MAX_RAW)});
+ const raw=await unzip(bytes,{maxOutputLength:Math.min(file.rawBytes,maxRawBytes)});
  if(raw.length!==file.rawBytes||feedHash(raw)!==file.rawSha256)throw Error('资料解压校验失败');
  return JSON.parse(raw);
 }
