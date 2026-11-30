@@ -16,7 +16,7 @@ const protocolStatus=manifest=>({protocol:manifest?.schema??null,coverage:manife
 // prepare performs all awaited derivation without mutating active data.
 // replace is a synchronous, non-throwing reference assignment by the owner.
 export function preserveGameContext(getData,data=getData()){
- const semantic=key=>!['dataFeed','communityFeed','hexRankings','hexRankingsSource','hexItemStats'].includes(key),entries=Object.entries(data).filter(([key])=>semantic(key)),base=generationBaseIdentity(data),catalog=JSON.stringify(data.catalog);
+ const semantic=key=>!['dataFeed','communityFeed','hexRankings','hexRankingsSource','hexItemStats','communityRadar'].includes(key),entries=Object.entries(data).filter(([key])=>semantic(key)),base=generationBaseIdentity(data),catalog=JSON.stringify(data.catalog);
  return ()=>getData()===data&&Object.keys(data).filter(semantic).length===entries.length&&entries.every(([key,value])=>data[key]===value)&&JSON.stringify(data.catalog)===catalog&&generationBaseIdentity(data)===base;
 }
 export async function createDataGenerationCache({root,getData,prepare,replace,getContext=()=>null,canActivate=()=>false,manualBase=null,onChange=()=>{},restoreAtStartup=true,download=downloadDataGeneration,keys=DATA_FEED_KEYS,clock=()=>Date.now(),write=atomicJSON,promote=renameSync}){

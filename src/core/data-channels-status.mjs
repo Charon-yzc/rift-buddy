@@ -3,6 +3,17 @@ import {BUILD_REGIONS,BUILD_TIERS} from './build-source.mjs';
 const regionLabel=id=>BUILD_REGIONS.find(r=>r.id===id)?.name||id;
 const tierLabel=id=>BUILD_TIERS.find(t=>t.id===id)?.name||id;
 
+export const COMMUNITY_RADAR_SOURCE_LABELS=Object.freeze({
+ all:'全部',bilibili:'B站',youtube:'YouTube','mayhem-meta':'数据组合',
+ expcarry:'ExpCarry',deeparam:'DeepARAM',douyin:'抖音',manual:'精选收录',
+});
+
+export function formatCommunityRadarSourceCounts(counts){
+ return Object.entries(COMMUNITY_RADAR_SOURCE_LABELS)
+  .filter(([source])=>source!=='all'&&Number.isSafeInteger(counts?.[source])&&counts[source]>0)
+  .map(([source,label])=>`${label} ${counts[source]}`).join(' · ');
+}
+
 export function buildDataChannelsSummary(data){
  if(!data)return [];
  const patch=data.patch||'',version=data.version||'';
@@ -66,6 +77,15 @@ export function buildDataChannelsSummary(data){
   id:'abilities',label:'英雄技能参考',
   state:exactAbilities?'ok':histAbilities?'stale':'pending',
   detail:exactAbilities?`精确同版 ${version} · ${data.abilityReference.champions.length} 位英雄`:histAbilities?`离线基线 ${histAbilities} · 待同步 ${version}`:'暂无技能资料',
+ });
+
+ const radar=data.communityRadar;
+ const synced=radar?.patch===patch&&Array.isArray(radar.plays)&&radar.plays.length>0;
+ const sourceCounts=synced?formatCommunityRadarSourceCounts(radar.sourceCounts):'';
+ rows.push({
+  id:'community-radar',label:'社区套路雷达',
+  state:synced?'ok':'pending',
+  detail:synced?[radar.patch,`${radar.plays.length} 条套路`,sourceCounts].filter(Boolean).join(' · '):'等待服务端同步（本地可看数据组合）',
  });
 
  return rows;

@@ -21,6 +21,7 @@ import {createDataGenerationCache,preserveGameContext} from '../services/data-ge
 import {createAcceptedGameReader} from '../services/active-game.mjs';
 import {createDataFeedCache} from '../services/data-feed-cache.mjs';
 import {createCommunityFeedCache} from '../services/community-feed-cache.mjs';
+import {COMMUNITY_RADAR_FEED_PATH,communityRadarFeedRelease,createCommunityRadarFeedSync} from '../services/community-radar-feed.mjs';
 import {DATA_FEED_NAMES,createDataFeedActivationGate,feedHash} from '../services/data-feed.mjs';
 import {pureGameSnapshot,validateGenerationGame,generationBaseIdentity,createGenerationRecipe,projectGenerationBundle,packGenerationBundle,generationRelease} from '../services/data-generation.mjs';
 import {loadServerSeed,serverBuildJobs} from '../services/server-data-collector.mjs';
@@ -28,6 +29,12 @@ import {createChampionUsageCollector} from '../services/champion-usage-collector
 import {createChampionUsageCache} from '../services/champion-usage-cache.mjs';
 import {createRoomUsagePublisher} from '../services/room-champion-usage.mjs';
 import * as imageCache from '../services/image-cache.mjs';
+import {isReleaseNotesUrl} from '../src/core/app-update.mjs';
+import {buildCommunityRadar,isAllowedCommunityUrl} from '../src/core/community-radar.mjs';
+import {HEX_CHAMPION_SOURCE} from '../src/core/hex-champion-statistics.mjs';
+import {hexHeroPool} from '../src/core/hex-pool.mjs';
+import {validHexAugmentStats} from '../src/core/hex-pool-evidence.mjs';
+import {hexCommunitySourceURLs} from '../src/core/hex-routes.mjs';
 
 // Keep synthetic signed snapshots ahead of the bundled floor as curated data advances.
 const bundledParts=catalogCore.BUNDLED_CATALOG.version.split('.'),acceptedVersion=[...bundledParts.slice(0,-1),Number(bundledParts.at(-1))+1].join('.'),pendingVersion=[...bundledParts.slice(0,-1),Number(bundledParts.at(-1))+2].join('.');
@@ -45,6 +52,7 @@ assert.ok(bootSource.includes('const generation=await createDataGenerationCache'
 const adoptionSource=source.match(/^ guard\('adopt-data-generation',[^\n]+/m)?.[0],catalogSource=source.match(/^ guard\('catalog-personal',[^\n]+/m)?.[0];assert.ok(adoptionSource&&catalogSource);
 const automaticSource=source.match(/^ const checkStatistics=\(\)=>[^\n]+/m)?.[0];assert.ok(automaticSource);
 const manualSource=source.slice(source.indexOf(" guard('update-data'"),source.indexOf(" guard('check-data-feed'"));
+const openLinkSource=source.slice(source.indexOf(" guard('open-link'"),source.indexOf(" guard('export-preparation'"));
 const communityText=await fs.readFile('src/core/hex-community-routes.json','utf8');
 const communityNow=Date.parse(JSON.parse(communityText).reviewedAt+'T00:00:00Z');
 function communityBundle(edit=()=>{}){const catalog=structuredClone(catalogCore.BUNDLED_CATALOG),hexRoutes=JSON.parse(communityText);catalog.version=acceptedVersion;edit(catalog);hexRoutes.routes[0].title='自动接收的社区路线';const value={schema:1,kind:'community-snapshot',patch:seed.game.patch,version:catalog.version,reviewedAt:hexRoutes.reviewedAt,catalog,hexRoutes},raw=Buffer.from(JSON.stringify(value)),packed=gzipSync(raw),manifest={schema:1,kind:value.kind,patch:value.patch,version:value.version,reviewedAt:value.reviewedAt,minimumApp:'0.59.28',sequence:communityNow-1000,publishedAt:new Date(communityNow-1000).toISOString(),file:feedHash(packed)+'.json.gz',sha256:feedHash(packed),bytes:packed.length,rawSha256:feedHash(raw),rawBytes:raw.length};return {envelope:envelope(manifest),packed,manifest};}
@@ -52,19 +60,73 @@ function communityBundle(edit=()=>{}){const catalog=structuredClone(catalogCore.
 async function mainFixture(t,{old=seed.game,accepted=null,guide=null,manual=null,communityAccepted=null,autoCheck=true}={}){
  const root=await fs.mkdtemp(path.join(os.tmpdir(),'rift-generation-main-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
  const appRoot=path.join(root,'app'),bundleRoot=path.join(appRoot,'data'),storeRoot=path.join(root,'user'),cacheRoot=path.join(storeRoot,'data');await dataService.atomicJSON(path.join(bundleRoot,'game.json'),old);if(manual)await dataService.atomicJSON(path.join(cacheRoot,'game.json'),manual);
- let served=original,online=true,communitySource=null,manualSnapshot=seed.game,imageHook=async()=>{},legacyHook=async()=>{};const traffic=[],publications=[],handlers=new Map(),stateFile=path.join(storeRoot,'state.json'),state={preferences:{buildSource:{region:'global',tier:'emerald_plus'},autoCheck,autoSync:false},guide};await dataService.atomicJSON(stateFile,state);const stateBytes=await fs.readFile(stateFile);
+ let served=original,online=true,communitySource=null,radarSource=null,manualSnapshot=seed.game,imageHook=async()=>{},legacyHook=async()=>{};const traffic=[],publications=[],handlers=new Map(),stateFile=path.join(storeRoot,'state.json'),state={preferences:{buildSource:{region:'global',tier:'emerald_plus'},autoCheck,autoSync:false},guide};await dataService.atomicJSON(stateFile,state);const stateBytes=await fs.readFile(stateFile);
  if(communityAccepted)await dataService.atomicJSON(path.join(cacheRoot,'community-feed.json'),communityAccepted);
  const download=async(relative)=>{traffic.push(relative);if(relative==='/v3/latest.json')throw Object.assign(Error('isolated unavailable v3'),{status:404});if(relative.startsWith('/v2/')){if(!online)throw Error('isolated unavailable v2');return relative==='/v2/latest.json'?Buffer.from(JSON.stringify(served.envelope)):served.assets[path.basename(relative,'.json.gz')];}await legacyHook(relative);return relative.endsWith('/latest.json')?Buffer.from(JSON.stringify(original.legacy)):original.assets[path.basename(relative,'.json.gz')];};
  const communityDownload=async relative=>{traffic.push(relative);if(!communitySource)throw Error('isolated community offline');return relative.endsWith('/latest.json')?Buffer.from(JSON.stringify(communitySource.envelope)):communitySource.packed;};
+ const radarFetch=async url=>{
+  const relative=new URL(url).pathname;traffic.push(relative);
+  if(!radarSource)return new Response(null,{status:404});
+  if(relative===COMMUNITY_RADAR_FEED_PATH)return Response.json(radarSource.envelope);
+  assert.equal(relative,`/community-radar/v1/assets/${radarSource.manifest.file.file}`);
+  return new Response(radarSource.packed);
+ };
  if(accepted){served=accepted;let data=old;const cache=await createDataGenerationCache({root:cacheRoot,getData:()=>data,prepare:async bundle=>pureGameSnapshot(bundle.game),replace:next=>{data=next;},canActivate:()=>true,download,keys,clock:()=>now});await cache.check();assert.equal(cache.isActive(),true);}
  const images={...imageCache,loadImageOverrides:async()=>({}),cacheMissingImages:async options=>{await imageHook(options);return {overrides:{},saved:0,failed:0};}};
  const context=vm.createContext({path,fs,renameSync,process:{pid:process.pid},app:{getVersion:()=> '0.59.29'},quitting:false,root:appRoot,storeRoot,state,data:null,guide:{publish(){}},refreshPreparedBuild(){},latestClient:{connected:false},latestLive:null,synchronizeSavedState:null,updating:false,applyingRunes:false,importingItemSet:false,
   dataService:{...dataService,collectSnapshot:async()=>structuredClone(manualSnapshot)},catalogCore,createCatalogStore,createBuildCache,createOpponentBuildCache,createPairStatisticsCache,createRankingsCache,createNationalReferenceCache,createChampionUsageCollector,createChampionUsageCache,createRoomUsagePublisher,roomService:null,...sourceCore,createDataFeedActivationGate,pureGameSnapshot,validateGenerationGame,generationBaseIdentity,feedHash,preserveGameContext,readManualBase,
   createGameDataPreparer:options=>createGameDataPreparer({...options,images}),createDataGenerationCache:options=>createDataGenerationCache({...options,keys,clock:()=>now,download}),createDataFeedCache:options=>createDataFeedCache({...options,keys,clock:()=>now,download}),createCommunityFeedCache:options=>createCommunityFeedCache({...options,keys,clock:()=>communityNow,download:communityDownload}),createHexRankingsCache:()=>({check:async()=>null}),createHexItemsFeedSync:()=>({check:async()=>null}),createPairsFeedSync:()=>({check:async()=>null}),createExtraBuildsFeedSync:()=>({check:async()=>null}),createAbilitiesFeedSync:()=>({check:async()=>null}),
+  createCommunityRadarFeedSync:options=>createCommunityRadarFeedSync({...options,keys,clock:()=>new Date(now).toISOString(),fetcher:radarFetch}),
   sharedDataFields:new Map(),dataRevision:0,publishData:(fields,replace=false)=>{context.dataRevision++;publications.push({fields:[...fields],replace});},publishWindows(){},guard:(name,fn)=>handlers.set(name,fn),saveCurrentState:async()=>dataService.atomicJSON(stateFile,context.state)});
  const main=await vm.runInContext('(async()=>{'+bootSource+'\n'+adoptionSource+'\n'+catalogSource+'\n'+automaticSource+'\n'+manualSource+'\nreturn {generation,dataFeed,communityFeed,catalogStore,automatic:checkStatistics,observe:client=>{latestClient=client;observeFeedPhase(client);feedIdle=observeSignedFeedPhase(client);return dataFeed.activate();}};})()',context);
- return {root,cacheRoot,bundleRoot,stateFile,stateBytes,main,context,publications,handlers,traffic,serve:value=>{served=value;online=true;},community:value=>{communitySource=value;},manual:value=>{manualSnapshot=value;},offline:()=>online=false,images:hook=>imageHook=hook,legacy:hook=>legacyHook=hook};
+ return {root,cacheRoot,bundleRoot,stateFile,stateBytes,main,context,publications,handlers,traffic,serve:value=>{served=value;online=true;},community:value=>{communitySource=value;},radar:value=>{radarSource=value;},manual:value=>{manualSnapshot=value;},offline:()=>online=false,images:hook=>imageHook=hook,legacy:hook=>legacyHook=hook};
 }
+
+test('generation context ignores radar publication while still detecting semantic changes',()=>{
+ const data=structuredClone(seed.game),current=preserveGameContext(()=>data);
+ data.communityRadar={patch:data.patch,plays:[]};
+ assert.equal(current(),true);
+ data.communityRadar={...data.communityRadar,sequence:2};
+ assert.equal(current(),true);
+ data.catalog={};
+ assert.equal(current(),false);
+});
+
+test('main publishes the signed radar and opens exact verified source URLs',async t=>{
+ const f=await mainFixture(t,{autoCheck:false}),publishedAt=new Date(now).toISOString();
+ const url='https://v.douyin.com/radar-test/',payload=buildCommunityRadar({data:seed.game,now,publishedAt,candidates:[{
+  mode:'hex',hero:'Ahri',source:'douyin',title:'测试社区套路',kind:'tier-list',url,publishedAt,
+ }]});
+ assert.equal(payload.plays.length,1);
+ const raw=Buffer.from(JSON.stringify(payload)),packed=gzipSync(raw),sha256=feedHash(packed);
+ const manifest={schema:1,kind:payload.kind,patch:payload.patch,publishedAt,sequence:payload.sequence,playsCount:1,sourceCounts:payload.sourceCounts,
+  file:{file:sha256+'.json.gz',sha256,bytes:packed.length,rawSha256:feedHash(raw),rawBytes:raw.length}};
+ manifest.release=communityRadarFeedRelease(manifest);
+ f.radar({envelope:envelope(manifest),packed,manifest});
+ assert.equal(f.context.data.communityRadar,null);
+ f.main.automatic();
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.deepEqual(f.traffic,[]);
+ await f.main.dataFeed.check({force:true});
+ assert.ok(f.traffic.includes(COMMUNITY_RADAR_FEED_PATH));
+ assert.deepEqual(f.context.data.communityRadar,payload);
+ assert.ok(f.publications.some(row=>!row.replace&&row.fields.length===1&&row.fields[0]==='communityRadar'));
+
+ const opened=[];
+ Object.assign(f.context,{URL,isAllowedCommunityUrl,isReleaseNotesUrl,HEX_CHAMPION_SOURCE,hexHeroPool,hexCommunitySourceURLs,validHexAugmentStats,shell:{openExternal:async value=>opened.push(value)}});
+ vm.runInContext(openLinkSource,f.context);
+ const openLink=f.handlers.get('open-link');
+ assert.equal(await openLink(url),true);
+ await assert.rejects(openLink('https://v.douyin.com/another-video/'),/不支持的链接/);
+ const patch=f.context.data.patch,localUrl=`https://mayhemmeta.com/champions/ahri?patch=${patch}`;
+ f.context.data.hexBuilds.Ahri={augmentStats:{schema:1,champion:'Ahri',patch,source:'Mayhem:Meta',sourceUrl:localUrl,fetchedAt:publishedAt,
+  rows:[{id:1045,rarity:'Gold',games:40,withheld:false,winRate:55,baselineWinRate:50,pickRate:10}],
+  combos:[{a:1045,b:1048,winRate:55,delta:5,pickRate:10}],
+ }};
+ assert.equal(await openLink(localUrl),true);
+ await assert.rejects(openLink('https://mayhemmeta.com/champions/ahri?patch=99.1'),/不支持的链接/);
+ assert.deepEqual(opened,[url,localUrl]);
+});
 
 test('actual main boot restores the new hero base before checking the saved guide',async t=>{
  const old=structuredClone(seed.game);old.champions=old.champions.filter(hero=>hero.id!=='Yunara');assert.ok(dataService.validSnapshot(old));const guide={selection:{id:'Yunara',role:'bottom',mode:'rift'}},f=await mainFixture(t,{old,accepted:original,guide});

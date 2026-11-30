@@ -1,0 +1,212 @@
+import { hexCatalogDisabled } from './hex-catalog.mjs';
+import { validHexAugmentStats } from './hex-pool-evidence.mjs';
+
+export const COMMUNITY_RADAR_SOURCES = Object.freeze(['mayhem-meta', 'bilibili', 'youtube', 'expcarry', 'deeparam', 'douyin', 'manual']);
+
+const GUIDE_SOURCES = new Set(['expcarry', 'deeparam', 'manual']);
+const COMMUNITY_LIMIT = 120;
+const STATISTICAL_LIMIT = 160;
+const ENTITY_LIMIT = 6;
+const DAY_MS = 86_400_000;
+const STAT_SOURCE = 'Mayhem:Meta';
+// Keep in sync with the conflict rule in hex-augment-tiers.mjs.
+const ULTIMATE_AUGMENT_IDS = new Set([1011, 1088, 1112, 1194, 1211, 1344]);
+const URL_PATTERNS = [
+  /^https:\/\/www\.bilibili\.com\/video\/BV1[A-Za-z0-9]{9}\/?$/u,
+  /^https:\/\/www\.youtube\.com\/watch\?v=[A-Za-z0-9_-]{11}$/u,
+  /^https:\/\/expcarry\.com\/lol-aram-mayhem-builds$/u,
+  /^https:\/\/deeparam\.com\/(?:(?!\.{1,2}(?:\/|$))[A-Za-z0-9._~-]+\/)*(?:(?!\.{1,2}$)[A-Za-z0-9._~-]+)?$/u,
+  /^https:\/\/deeparam\.com\/embed\/fun\/cook-builds\/#chefs-special-\d{4}-\d{2}-\d{2}$/u,
+  /^https:\/\/mayhemmeta\.com\/champions\/[a-z0-9-]{1,50}\?patch=\d{2}\.\d{1,2}$/u,
+  /^https:\/\/www\.douyin\.com\/video\/\d+$/u,
+  /^https:\/\/v\.douyin\.com\/[A-Za-z0-9_-]+\/?$/u,
+];
+
+export function isAllowedCommunityUrl(url) {
+  return typeof url === 'string' && !/\s/u.test(url) && URL_PATTERNS.some(pattern => pattern.test(url));
+}
+
+const list = value => Array.isArray(value) ? value : [];
+const trimmed = value => typeof value === 'string' ? value.trim() : '';
+const isId = value => Number.isSafeInteger(value) && value > 0;
+const isCount = value => Number.isSafeInteger(value) && value >= 0;
+const dateMillis = value => typeof value === 'string' ? Date.parse(value) : NaN;
+const timestamp = ms => Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+const round2 = value => Math.round(value * 100) / 100 || 0;
+const hasConflict = ids => ids.includes(1004) && ids.some(id => ULTIMATE_AUGMENT_IDS.has(id));
+const evidenceTier = (ids, stats) => hasConflict(ids) ? 'conflict-warning'
+  : stats && stats.delta >= 0 ? 'stat-backed' : 'community-trending';
+const compareStats = (a, b) => b.delta - a.delta || b.winRate - a.winRate || b.pickRate - a.pickRate;
+const comboStats = ({ winRate, delta, pickRate }) => ({ source: STAT_SOURCE, kind: 'combo', winRate, delta, pickRate, games: null });
+
+function enabledAugments(data) {
+  return new Map(list(data.augments).filter(augment => isId(augment?.id) && !hexCatalogDisabled(data, augment))
+    .map(augment => [augment.id, augment]));
+}
+
+function purchasableItems(data, ids, limit = ENTITY_LIMIT) {
+  return [...new Set(list(ids))].filter(id => {
+    if (!isId(id)) return false;
+    const item = data.items?.[id];
+    return item?.maps?.['12'] && item.inStore && item.gold?.purchasable !== false;
+  }).slice(0, limit);
+}
+
+function matchedStats(record, augmentIds) {
+  if (!record || !augmentIds.length) return null;
+  const combo = (record.combos ?? []).filter(({ a, b }) => augmentIds.includes(a) && augmentIds.includes(b))
+    .sort(compareStats)[0];
+  if (combo) return comboStats(combo);
+
+  const best = record.rows.filter(row => !row.withheld && row.games >= 40 && augmentIds.includes(row.id))
+    .map(({ id, winRate, baselineWinRate, pickRate, games }) => ({ augmentId: id, winRate, delta: winRate - baselineWinRate, pickRate, games }))
+    .sort(compareStats)[0];
+  return best ? { source: STAT_SOURCE, kind: 'augment', ...best, delta: round2(best.delta) } : null;
+}
+
+function verifyCandidate(candidate, data, cutoff, roster, catalog) {
+  if (candidate?.mode !== 'hex' || !COMMUNITY_RADAR_SOURCES.includes(candidate.source) ||
+      !isAllowedCommunityUrl(candidate.url) || !roster.has(candidate.hero)) return null;
+  const { source, hero, url, patchMention } = candidate;
+  const title = trimmed(candidate.title);
+  const publishedMs = dateMillis(candidate.publishedAt);
+  if (!title || (patchMention?.normalized && patchMention.normalized !== data.patch) || publishedMs < cutoff) return null;
+
+  const kind = trimmed(candidate.kind) || 'guide';
+  const requestedAugments = list(candidate.augmentIds);
+  const augmentIds = [...new Set(requestedAugments)].filter(id => isId(id) && catalog.has(id)).slice(0, ENTITY_LIMIT);
+  const itemIds = purchasableItems(data, candidate.itemIds);
+  if ((requestedAugments.length && !augmentIds.length) || (!augmentIds.length && !itemIds.length && kind !== 'tier-list')) return null;
+
+  const stats = matchedStats(validHexAugmentStats(data.hexBuilds?.[hero]?.augmentStats, hero, data.patch), augmentIds);
+  const tier = evidenceTier(augmentIds, stats);
+  const summary = tier === 'conflict-warning' ? '回归基本功会禁用终极技能，与所列终极强化冲突。'
+    : tier === 'stat-backed' ? (stats.kind === 'combo' ? '本版本有此强化组合的统计。' : '本版本有其中一项强化的统计。')
+      : '社区分享，尚无符合当前统计标准的支持。';
+
+  return {
+    id: trimmed(candidate.id) || (isId(candidate.id) ? String(candidate.id) : url),
+    source, hero, title, author: trimmed(candidate.author) || null, url,
+    publishedAt: timestamp(publishedMs), views: isCount(candidate.views) ? candidate.views : null,
+    augmentIds, itemIds, kind, evidenceTier: tier, stats, summary,
+  };
+}
+
+const championIds = data => new Set(list(data.champions).map(champion => champion?.id)
+  .filter(id => typeof id === 'string' && id.length > 0));
+
+export function verifyCommunityCandidate(candidate, data, { maxAgeDays = 35, now = Date.now() } = {}) {
+  return verifyCandidate(candidate, data, now - maxAgeDays * DAY_MS, championIds(data), enabledAugments(data));
+}
+
+export function generateStatisticalHexPlays(data, { hexItemStats = null, maxPerHero = 2, maxTotal = STATISTICAL_LIMIT } = {}) {
+  const catalog = enabledAugments(data);
+  const itemStats = hexItemStats ?? data.hexItemStats;
+  const currentItemStats = !itemStats?.patch || itemStats.patch === data.patch ? itemStats : null;
+  const plays = [];
+
+  for (const hero of championIds(data)) {
+    const build = data.hexBuilds?.[hero];
+    const record = validHexAugmentStats(build?.augmentStats, hero, data.patch);
+    if (!record || !isAllowedCommunityUrl(record.sourceUrl)) continue;
+    const preferred = purchasableItems(data, currentItemStats?.champions?.[hero]?.coreBuilds?.[0]?.items, 3);
+    const fallback = purchasableItems(data, !build.patch || build.patch === data.patch ? build.core?.[0]?.items : null, 3);
+    const core = preferred.length >= fallback.length ? preferred : fallback;
+
+    const combos = (record.combos ?? []).filter(({ a, b, delta, winRate }) =>
+      catalog.has(a) && catalog.has(b) && delta >= 1.5 && winRate >= 51 && !hasConflict([a, b]));
+    for (const combo of combos.sort(compareStats).slice(0, Math.max(0, maxPerHero))) {
+      const { a, b } = combo;
+      plays.push({
+        id: `mayhem-meta:${data.patch}:${hero}:${a}:${b}`, source: 'mayhem-meta', hero,
+        title: `${trimmed(catalog.get(a).name) || a} + ${trimmed(catalog.get(b).name) || b}`,
+        author: STAT_SOURCE, url: record.sourceUrl, publishedAt: timestamp(dateMillis(record.fetchedAt)), views: null,
+        augmentIds: [a, b], itemIds: core.slice(), kind: 'combo', evidenceTier: 'stat-backed',
+        stats: comboStats(combo), summary: '基于本版本的强化组合统计。',
+      });
+    }
+  }
+
+  return plays.sort((a, b) => compareStats(a.stats, b.stats)).slice(0, Math.max(0, maxTotal));
+}
+
+function countSources(plays) {
+  const counts = {};
+  for (const { source } of plays) counts[source] = (counts[source] ?? 0) + 1;
+  return counts;
+}
+
+export function buildCommunityRadar({ data, hexItemStats = null, candidates = [], publishedAt, sequence = 1, maxAgeDays = 35, now = Date.now() }) {
+  const roster = championIds(data), catalog = enabledAugments(data);
+  const cutoff = now - maxAgeDays * DAY_MS;
+  const seen = new Set();
+  const backed = [], trending = [], warnings = [];
+
+  for (const candidate of list(candidates)) {
+    const play = verifyCandidate(candidate, data, cutoff, roster, catalog);
+    if (!play) continue;
+    const url = play.url.replace(/\/$/u, '');
+    const key = GUIDE_SOURCES.has(play.source) ? `${url}#${play.hero}:${play.augmentIds.join(',')}` : url;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (play.evidenceTier === 'stat-backed') backed.push(play);
+    else if (play.evidenceTier === 'conflict-warning') warnings.push(play);
+    else trending.push(play);
+  }
+
+  const community = [...backed, ...trending, ...warnings].slice(0, COMMUNITY_LIMIT);
+  const split = Math.min(backed.length, community.length);
+  const statistical = generateStatisticalHexPlays(data, { hexItemStats });
+  const plays = [...community.slice(0, split), ...statistical, ...community.slice(split)];
+  return { schema: 1, kind: 'community-radar', patch: data.patch, publishedAt, sequence, sourceCounts: countSources(plays), plays };
+}
+
+const object = value => value && typeof value === 'object' && !Array.isArray(value);
+const exact = (value, keys) => object(value) && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
+const text = value => typeof value === 'string' && !!value.trim();
+const validTimestamp = value => typeof value === 'string' &&
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/u.test(value) && Number.isFinite(dateMillis(value));
+const validRate = (value, min = 0) => Number.isFinite(value) && value >= min && value <= 100;
+const validIds = ids => Array.isArray(ids) && ids.length <= ENTITY_LIMIT && [...ids].every(isId) && new Set(ids).size === ids.length;
+
+function validPlayStats(stats, augmentIds) {
+  if (stats === null) return true;
+  const combo = stats?.kind === 'combo';
+  const keys = ['source', 'kind', 'winRate', 'delta', 'pickRate', 'games'];
+  if (!combo) keys.push('augmentId');
+  return exact(stats, keys) && stats.source === STAT_SOURCE && validRate(stats.winRate) &&
+    validRate(stats.delta, -100) && validRate(stats.pickRate) && (combo
+      ? augmentIds.length >= 2 && stats.games === null
+      : stats.kind === 'augment' && augmentIds.includes(stats.augmentId) && isCount(stats.games) && stats.games >= 40);
+}
+
+export function validateCommunityRadar(payload, data) {
+  const keys = ['schema', 'kind', 'patch', 'publishedAt', 'sequence', 'sourceCounts', 'plays'];
+  if (!exact(payload, keys) || payload.schema !== 1 || payload.kind !== 'community-radar' ||
+      typeof payload.patch !== 'string' || !/^[1-9]\d{0,2}\.[1-9]\d{0,2}$/u.test(payload.patch) ||
+      !validTimestamp(payload.publishedAt) || !isId(payload.sequence) || (data && payload.patch !== data.patch) ||
+      !Array.isArray(payload.plays) || payload.plays.length > COMMUNITY_LIMIT + STATISTICAL_LIMIT) {
+    throw Error('Invalid community radar metadata');
+  }
+
+  const roster = data && championIds(data);
+  const playKeys = ['id', 'source', 'hero', 'title', 'author', 'url', 'publishedAt', 'views',
+    'augmentIds', 'itemIds', 'kind', 'evidenceTier', 'stats', 'summary'];
+  for (const play of payload.plays) {
+    if (!exact(play, playKeys) || !COMMUNITY_RADAR_SOURCES.includes(play.source) ||
+        !text(play.id) || !text(play.title) || !text(play.kind) || !text(play.summary) ||
+        typeof play.hero !== 'string' || !/^[A-Za-z][A-Za-z0-9]{0,49}$/u.test(play.hero) || (roster && !roster.has(play.hero)) ||
+        !isAllowedCommunityUrl(play.url) || (play.author !== null && !text(play.author)) ||
+        (play.publishedAt !== null && !validTimestamp(play.publishedAt)) || (play.views !== null && !isCount(play.views)) ||
+        !validIds(play.augmentIds) || !validIds(play.itemIds) || (play.kind !== 'tier-list' && !play.augmentIds.length && !play.itemIds.length) ||
+        !validPlayStats(play.stats, play.augmentIds) || play.evidenceTier !== evidenceTier(play.augmentIds, play.stats)) {
+      throw Error('Invalid community radar play');
+    }
+  }
+
+  const counts = countSources(payload.plays);
+  if (!exact(payload.sourceCounts, Object.keys(counts)) || Object.entries(counts).some(([source, count]) => payload.sourceCounts[source] !== count)) {
+    throw Error('Invalid community radar source counts');
+  }
+  return payload;
+}

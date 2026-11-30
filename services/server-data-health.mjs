@@ -10,7 +10,9 @@ import {HEX_ITEMS_FEED_PATH,HEX_ITEMS_MAX_MANIFEST,verifyHexItemsEnvelope} from 
 import {PAIRS_FEED_PATH,PAIRS_FEED_MAX_MANIFEST,validPairsCoverage,verifyPairsEnvelope} from './pairs-feed.mjs';
 import {EXTRA_BUILDS_FEED_PATH,EXTRA_BUILDS_V2_FEED_PATH,EXTRA_BUILDS_V2_SCOPES,EXTRA_BUILDS_MAX_MANIFEST,validExtraBuildsScopes,verifyExtraBuildsEnvelope} from './extra-builds-feed.mjs';
 import {verifyCommunityEnvelope} from './community-data.mjs';
+import {COMMUNITY_RADAR_FEED_PATH,COMMUNITY_RADAR_MAX_MANIFEST,verifyCommunityRadarEnvelope} from './community-radar-feed.mjs';
 import {BUILD_REGIONS,BUILD_TIERS,DEFAULT_BUILD_SOURCE} from '../src/core/build-source.mjs';
+import {COMMUNITY_RADAR_SOURCES} from '../src/core/community-radar.mjs';
 import {rankingKey} from '../src/core/rankings.mjs';
 
 export const HEALTH_FEED_PATH='/health/v1/status.json';
@@ -59,6 +61,19 @@ export function validateServerDataHealth(doc){
   if(name==='buildsExtra')return validExtraBuildsScopes(channel.coverage)&&channel.coverage.every(scope=>validTime(scope.checkedAt));
   if(name==='buildsExtraV2')return validExtraBuildsScopes(channel.coverage,{allowed:EXTRA_BUILDS_V2_SCOPES})&&channel.coverage.every(scope=>validTime(scope.checkedAt));
   if(name==='hexItems')return exact(channel.coverage,['heroesWithStats','totalHeroes'])&&Number.isSafeInteger(channel.coverage.totalHeroes)&&channel.coverage.totalHeroes>=1&&Number.isSafeInteger(channel.coverage.heroesWithStats)&&channel.coverage.heroesWithStats>=1&&channel.coverage.heroesWithStats<=channel.coverage.totalHeroes;
+  if(name==='communityRadar'){
+   if(!exact(channel.coverage,['playsCount','sourceCounts']))return false;
+   const {playsCount,sourceCounts}=channel.coverage;
+   if(!Number.isSafeInteger(playsCount)||playsCount<1||playsCount>280||!sourceCounts||typeof sourceCounts!=='object')return false;
+   const prototype=Object.getPrototypeOf(sourceCounts);
+   if(prototype!==Object.prototype&&prototype!==null)return false;
+   let total=0;
+   for(const [source,count] of Object.entries(sourceCounts)){
+    if(!COMMUNITY_RADAR_SOURCES.includes(source)||!Number.isSafeInteger(count)||count<1||count>playsCount)return false;
+    total+=count;
+   }
+   return total===playsCount;
+  }
   return validCoverage(channel.coverage,channel.patch);
  };
  if(!exact(round,['state','startedAt','checkedAt','limited','publishableV3','blockedSources'])||!roundStates.includes(round.state)||![round.startedAt,round.checkedAt].every(time=>time===null||validTime(time))||typeof round.limited!=='boolean'||typeof round.publishableV3!=='boolean'||!sortedList(round.blockedSources,source=>[...sourceNames.values()].includes(source)))throw invalid();
@@ -67,7 +82,7 @@ export function validateServerDataHealth(doc){
   if(!/^[a-z][a-zA-Z0-9]{0,31}$/.test(name)||!exact(channel,Object.keys(emptyChannel()))||typeof channel.present!=='boolean')throw invalid();
   if(!channel.present){
    if(Object.entries(channel).some(([key,value])=>key!=='present'&&value!==null))throw invalid();
-  }else if(!validFeedPatch(channel.patch)||channel.version!==null&&!validVersion(channel.version)||!validTime(channel.publishedAt)||channel.checkedAt!==null&&!validTime(channel.checkedAt)||((name==='coreV3'||channel.coverage!==null)&&!validChannelCoverage(name,channel)))throw invalid();
+  }else if(!validFeedPatch(channel.patch)||channel.version!==null&&!validVersion(channel.version)||!validTime(channel.publishedAt)||channel.checkedAt!==null&&!validTime(channel.checkedAt)||((name==='coreV3'||name==='communityRadar'||channel.coverage!==null)&&!validChannelCoverage(name,channel)))throw invalid();
  }
  if(!exact(parserDrift,['detected','datasets'])||!sortedList(parserDrift.datasets,name=>Object.hasOwn(datasetSources,name))||parserDrift.detected!==!!parserDrift.datasets.length)throw invalid();
  return doc;
@@ -103,9 +118,10 @@ export async function buildServerDataHealth({status,publicRoot,keys=DATA_FEED_KE
  const core=(schema)=>readManifest(publicRoot,`v${schema}/latest.json`,GENERATION_MAX_MANIFEST,envelope=>{
   const manifest=verifyGenerationEnvelope(envelope,{keys});return manifest.schema===schema?manifest:null;
  });
- const [v3,v2,national,community,hexRankings,hexItems,pairs,buildsExtra,buildsExtraV2,abilities,legacy]=await Promise.all([
+ const [v3,v2,national,community,communityRadar,hexRankings,hexItems,pairs,buildsExtra,buildsExtraV2,abilities,legacy]=await Promise.all([
   core(3),core(2),readManifest(publicRoot,NATIONAL_FEED_PATH.slice(1),1000000,envelope=>verifyNationalEnvelope(envelope,undefined,{keys})),
   readManifest(publicRoot,'community/v1/latest.json',64*1024,envelope=>verifyCommunityEnvelope(envelope,{keys})),
+  readManifest(publicRoot,COMMUNITY_RADAR_FEED_PATH.slice(1),COMMUNITY_RADAR_MAX_MANIFEST,envelope=>verifyCommunityRadarEnvelope(envelope,{keys})),
   readManifest(publicRoot,HEX_RANKINGS_FEED_PATH.slice(1),1_000_000,envelope=>verifyHexRankingsEnvelope(envelope,undefined,{keys})),
   readManifest(publicRoot,HEX_ITEMS_FEED_PATH.slice(1),HEX_ITEMS_MAX_MANIFEST,envelope=>verifyHexItemsEnvelope(envelope,{keys})),
   readManifest(publicRoot,PAIRS_FEED_PATH.slice(1),PAIRS_FEED_MAX_MANIFEST,envelope=>verifyPairsEnvelope(envelope,{keys})),
@@ -115,6 +131,7 @@ export async function buildServerDataHealth({status,publicRoot,keys=DATA_FEED_KE
  ]);
  const channels={coreV3:channelSummary(v3),coreV2:channelSummary(v2),national:channelSummary(national&&{patch:national.patch,publishedAt:national.publishedAt})};
  if(community)channels.community=channelSummary({...community,checkedAt:null,coverage:null});
+ if(communityRadar)channels.communityRadar=channelSummary({...communityRadar,coverage:{playsCount:communityRadar.playsCount,sourceCounts:communityRadar.sourceCounts}});
  if(hexRankings)channels.hexRankings=channelSummary({...hexRankings,coverage:null});
  if(hexItems)channels.hexItems=channelSummary({...hexItems,coverage:{heroesWithStats:hexItems.heroesWithStats,totalHeroes:hexItems.totalHeroes}});
  if(pairs)channels.pairs=channelSummary(pairs);

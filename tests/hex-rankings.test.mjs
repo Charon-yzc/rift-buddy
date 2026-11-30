@@ -61,7 +61,7 @@ test('Hex ranking views render tabs, rankings and combos with source provenance'
  const augments=renderHexAugmentsRanking({data,showCombos:true});
  assert.match(tabs,/^<nav\b[^>]*16\.20[^>]*>.*<\/nav>$/s);
  assert.deepEqual([...tabs.matchAll(/data-tab="([^"]+)" aria-pressed="([^"]+)"/g)].map(([,tab,pressed])=>[tab,pressed]),
-  [['handbook','false'],['champions','true'],['augments','false']]);
+  [['handbook','false'],['champions','true'],['augments','false'],['radar','false']]);
  assert.match(champions,/<ul class="hex-rank-list hex-rank-champions"[^>]*>\s*<li\b[^>]*>[\s\S]*?<b>Ahri<\/b>[\s\S]*?<\/li>[\s\S]*?<\/ul>/);
  assert.match(augments,/<ul class="hex-rank-list hex-rank-augments"[^>]*>\s*<li\b[^>]*>[\s\S]*?Augment &amp; \d[\s\S]*?<\/li>[\s\S]*?<\/ul>/);
  assert.match(augments,/<section><h3>热门组合<\/h3>[\s\S]*?<article class="hex-combo-card">[\s\S]*?Augment &amp; 1[\s\S]*?Augment &amp; 2[\s\S]*?64\.00%[\s\S]*?<\/article>[\s\S]*?<\/section>/);

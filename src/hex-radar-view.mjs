@@ -1,0 +1,95 @@
+import {generateStatisticalHexPlays,isAllowedCommunityUrl} from './core/community-radar.mjs';
+import {COMMUNITY_RADAR_SOURCE_LABELS,formatCommunityRadarSourceCounts} from './core/data-channels-status.mjs';
+import {matchesSearch} from './core/rules.mjs';
+import {asset,escape as e,formatNumber,icon,portrait} from './ui.mjs';
+
+const evidenceLabels={
+ 'stat-backed':'当版数据核验',
+ 'community-trending':'社区热门',
+ 'conflict-warning':'机制冲突警告',
+};
+const searchLabel='搜索英雄、套路或强化';
+const pct=value=>value.toFixed(2)+'%';
+
+function filters(query,sources,source,statOnly){
+ const sourceChips=Object.entries(COMMUNITY_RADAR_SOURCE_LABELS).filter(([id])=>id==='all'||sources.has(id));
+ return `<div class="hex-rank-bar hex-radar-filters">
+  <label class="search-wrap">${icon('search')}<input id="hex-radar-search" value="${e(query)}" placeholder="${searchLabel}" aria-label="${searchLabel}"></label>
+  <div class="hex-rank-controls" role="group" aria-label="套路来源">${sourceChips.map(([id,label])=>
+   `<button type="button" class="chip ${source===id?'active':''}" data-action="hex-radar-source" data-source="${e(id)}" aria-pressed="${source===id}">${e(label)}</button>`).join('')}</div>
+  <button type="button" class="chip ${statOnly?'active':''}" data-action="hex-radar-stat-only" aria-pressed="${e(statOnly)}">仅看当版数据核验</button>
+ </div>`;
+}
+
+function augmentChip(augment){
+ return `<button type="button" class="chip hex-rank-augment" data-action="augment-detail" data-id="${e(augment.id)}">${asset('augment',augment.id,augment.name)}<span>${e(augment.name)}</span></button>`;
+}
+
+function statsStrip({winRate,delta,pickRate,games}){
+ const deltaClass=delta>0?'hex-delta-pos':delta<0?'hex-delta-neg':'';
+ return `<div class="hex-radar-stats"><span>胜率 <b>${e(pct(winRate))}</b></span>
+  <span class="${deltaClass}">${delta>0?'+':''}${e(pct(delta))}</span>
+  <span>选取率 ${e(pct(pickRate))}</span>
+  ${games!=null?`<span>${e(formatNumber(games))} 场</span>`:''}
+ </div>`;
+}
+
+function playCard(play,hero,augments,items){
+ const itemIcons=(play.itemIds||[]).filter(id=>items?.[id]).slice(0,4).map(id=>{
+  const {name}=items[id];
+  return `<span title="${e(name)}">${asset('item',id,name)}</span>`;
+ }).join('');
+ const metadata=[play.author,play.publishedAt?.slice(0,10),play.views!=null?`${formatNumber(play.views)} 次观看`:null]
+  .filter(Boolean).map(e).join(' · ');
+ const sourceLink=isAllowedCommunityUrl(play.url)
+  ?`<button type="button" class="btn quiet small" data-action="link" data-url="${e(play.url)}">原帖/视频</button>`:'';
+
+ return `<article class="hex-radar-card">
+  <header class="hex-radar-head">
+   <div class="hex-rank-name">${portrait(hero,'sm')}<b>${e(hero.name)}</b></div>
+   <span class="hex-radar-source-tag">${e(COMMUNITY_RADAR_SOURCE_LABELS[play.source])}</span>
+   <span class="hex-radar-badge ${e(play.evidenceTier)}">${e(evidenceLabels[play.evidenceTier])}</span>
+  </header>
+  <h3 class="hex-radar-title">${e(play.title)}</h3>
+  <p class="hex-radar-summary">${e(play.summary)}</p>
+  ${augments.length?`<div class="hex-rank-aug-chips">${augments.map(augmentChip).join('')}</div>`:''}
+  ${itemIcons?`<div class="hex-radar-items" aria-label="装备">${itemIcons}</div>`:''}
+  ${play.stats?statsStrip(play.stats):''}
+  <footer class="hex-radar-foot">
+   ${metadata?`<span class="hex-radar-meta">${metadata}</span>`:''}
+   <div class="hex-radar-actions">
+    <button type="button" class="btn quiet small" data-action="hex-rank-pick-hero" data-id="${e(hero.id)}">看选卡</button>${sourceLink}
+   </div>
+  </footer>
+ </article>`;
+}
+
+export function renderHexRadar({data,query='',source='all',statOnly=false}){
+ const radar=data.communityRadar;
+ const signed=radar?.patch===data.patch&&Array.isArray(radar?.plays)&&radar.plays.length>0;
+ const plays=signed?radar.plays:generateStatisticalHexPlays(data,{hexItemStats:data.hexItemStats});
+ const sourceCounts=signed?formatCommunityRadarSourceCounts(radar.sourceCounts):'';
+ const patchInfo=`补丁 ${e(data.patch)} · 共 ${e(plays.length)} 条`;
+ const provenance=signed
+  ?`自动发现 + 当版数据核验 · ${patchInfo}（区别于人工精选）${sourceCounts?` · ${e(sourceCounts)}`:''}`
+  :`本地统计汇总 · 等待社区雷达同步 · ${patchInfo}`;
+ const heroes=new Map((data.champions||[]).map(hero=>[hero.id,hero]));
+ const augments=new Map((data.augments||[]).map(augment=>[augment.id,augment]));
+ const sources=new Set(plays.map(play=>play.source));
+ const activeSource=sources.has(source)?source:'all';
+ const needle=query.trim().toLowerCase();
+ const cards=plays.map(play=>{
+  if((activeSource!=='all'&&play.source!==activeSource)||(statOnly&&play.evidenceTier!=='stat-backed'))return '';
+  const hero=heroes.get(play.hero);
+  if(!hero)return '';
+  const playAugments=play.augmentIds.map(id=>augments.get(id)).filter(Boolean);
+  if(!matchesSearch(hero,needle)&&![play.title,play.author,...playAugments.map(augment=>augment.name)]
+   .some(value=>value?.toLowerCase().includes(needle)))return '';
+  return playCard(play,hero,playAugments,data.items);
+ }).join('');
+
+ return `<p class="hex-rank-source hex-radar-provenance">${provenance}</p>`+
+  filters(query,sources,activeSource,statOnly)+
+  (cards?`<div class="hex-radar-grid">${cards}</div>`:
+   `<p class="empty-state">${plays.length?'没有匹配的套路。':'当前补丁暂无社区套路或统计组合。'}</p>`);
+}

@@ -243,6 +243,8 @@ async function boot(){
  const hexRankingsCache=createHexRankingsCache({root:path.join(storeRoot,'data'),getData:()=>data,onUpdate:()=>publishData(['hexRankings','hexRankingsSource'])});
  const {createHexItemsFeedSync}=await import('../services/hex-items-feed.mjs');
  const hexItemsFeedSync=createHexItemsFeedSync({root:path.join(storeRoot,'data'),getData:()=>data,onUpdate:()=>publishData(['hexItemStats'])});
+ const {createCommunityRadarFeedSync}=await import('../services/community-radar-feed.mjs');
+ const communityRadarFeedSync=createCommunityRadarFeedSync({root:path.join(storeRoot,'data'),getData:()=>data,onUpdate:()=>publishData(['communityRadar'])});
  const {createPairsFeedSync}=await import('../services/pairs-feed.mjs');
  const pairsFeedSync=createPairsFeedSync({root:path.join(storeRoot,'data'),getData:()=>data,onUpdate:()=>publishData(['pairStatistics'])});
  const {createAbilitiesFeedSync}=await import('../services/abilities-feed.mjs');
@@ -251,7 +253,7 @@ async function boot(){
  const extraBuildsFeedSync=createExtraBuildsFeedSync({root:path.join(storeRoot,'data'),getData:()=>data,onUpdate:()=>publishData(['buildSources','builds'])});
  const checkStructuredStatistics=async options=>{const info=await generation.check(options);return !generation.hasAccepted()&&info.phase==='offline'&&legacyFeed?legacyFeed.check(options):info;};
  const dataFeed={summary:()=>!generation.hasAccepted()&&['idle','offline'].includes(generation.summary().phase)?legacyFeed?.summary()||generation.summary():generation.summary(),
-  check:async options=>{const [info]=await Promise.all([checkStructuredStatistics(options),communityFeed.check(options),hexRankingsCache.check(options).catch(()=>null),hexItemsFeedSync.check(options).catch(()=>null),pairsFeedSync.check(options).catch(()=>null),extraBuildsFeedSync.check(options).catch(()=>null),abilitiesFeedSync.check(options).catch(()=>null)]);return info;},
+  check:async options=>{const [info]=await Promise.all([checkStructuredStatistics(options),communityFeed.check(options),hexRankingsCache.check(options).catch(()=>null),hexItemsFeedSync.check(options).catch(()=>null),communityRadarFeedSync.check(options).catch(()=>null),pairsFeedSync.check(options).catch(()=>null),extraBuildsFeedSync.check(options).catch(()=>null),abilitiesFeedSync.check(options).catch(()=>null)]);return info;},
   activate:async()=>{await generation.activate();if(!generation.hasAccepted()&&generation.summary().phase!=='pending')legacyFeed?.activate();communityFeed.activate();}};
  data.dataFeed=dataFeed.summary();
  for(const [key,value] of Object.entries(data))sharedDataFields.set(key,value);
@@ -531,6 +533,7 @@ async function boot(){
   refreshPreparedBuild();
   hexRankingsCache.check({force:true}).catch(()=>null);
   hexItemsFeedSync.check({force:true}).catch(()=>null);
+  communityRadarFeedSync.check({force:true}).catch(()=>null);
   pairsFeedSync.check({force:true}).catch(()=>null);
   extraBuildsFeedSync.check({force:true}).catch(()=>null);
   abilitiesFeedSync.check({force:true}).catch(()=>null);
@@ -1621,17 +1624,20 @@ async function boot(){
  guard('toggle-pin',({window})=>{window.setAlwaysOnTop(!window.isAlwaysOnTop());return window.isAlwaysOnTop();},true);
  guard('choose-directory',async()=>{const result=await dialog.showOpenDialog(win,{title:'选择英雄联盟安装目录',properties:['openDirectory']});return result.canceled?null:result.filePaths[0];});
  const {hexCommunitySourceURLs}=await import('../src/core/hex-routes.mjs');
+ const {isAllowedCommunityUrl}=await import('../src/core/community-radar.mjs');
  const {HEX_CHAMPION_SOURCE}=await import('../src/core/hex-champion-statistics.mjs');
  const {hexHeroPool}=await import('../src/core/hex-pool.mjs');
+ const {validHexAugmentStats}=await import('../src/core/hex-pool-evidence.mjs');
  guard('open-link',async url=>{
   const parsed=new URL(url);const allowed=['developer.riotgames.com','www.leagueoflegends.com','lol.qq.com','101.qq.com','www.communitydragon.org','raw.communitydragon.org','ddragon.leagueoflegends.com','game.gtimg.cn','op.gg','www.reddit.com','reddit.com','www.mobafire.com','mobafire.com','botdiff.lol','github.com','gitee.com'];
   // Exact credited statistics source and its pinned license, never arbitrary GitHub paths.
   const augmentStatisticsURLs=['https://github.com/czgreat/aramhex-data','https://github.com/czgreat/aramhex-data/blob/f4d80d48110951b7319ab74ffaa2c351bc7c8652/LICENSE','https://github.com/czgreat/aramhex-data/blob/0e2bc89e7e188da55a56819be39a53e3811023cd/LICENSE'];
   const catalogSources=[...data.catalog.duos,...data.catalog.trios].flatMap(c=>c.sources||[]).map(s=>s.url);
   const communitySource=['www.youtube.com','www.bilibili.com','deeparam.com','expcarry.com','www.douyin.com'].includes(parsed.hostname)&&hexCommunitySourceURLs(data).includes(url);
+  const radarSource=(data.communityRadar?.plays||[]).some(p=>p.url===url)&&isAllowedCommunityUrl(url);
   const poolHero=parsed.origin==='https://mayhemmeta.com'?data.champions.find(c=>`/champions/${c.id.toLowerCase()}`===parsed.pathname.replaceAll('-','')):null;
-  const poolSource=poolHero&&hexHeroPool({data,hero:poolHero.id}).evidence?.sourceUrl===url;
-  if(!catalogCore.safeSourceURL(url)||!allowed.includes(parsed.hostname)&&!catalogSources.includes(url)&&!communitySource&&!poolSource&&url!==HEX_CHAMPION_SOURCE&&url!=='https://support.riotgames.com/en-us/league-of-legends/events/league-of-legends-aram-mayhem-game-mode')throw new Error('不支持的链接');
+  const poolSource=poolHero&&(validHexAugmentStats(data.hexBuilds?.[poolHero.id]?.augmentStats,poolHero.id,data.patch)?.sourceUrl===url||hexHeroPool({data,hero:poolHero.id}).evidence?.sourceUrl===url);
+  if(!catalogCore.safeSourceURL(url)||!allowed.includes(parsed.hostname)&&!catalogSources.includes(url)&&!communitySource&&!poolSource&&!radarSource&&url!==HEX_CHAMPION_SOURCE&&url!=='https://support.riotgames.com/en-us/league-of-legends/events/league-of-legends-aram-mayhem-game-mode')throw new Error('不支持的链接');
   if(['github.com','gitee.com'].includes(parsed.hostname)&&!isReleaseNotesUrl(url)&&!catalogSources.includes(url)&&!augmentStatisticsURLs.includes(url))throw new Error('不支持的链接');await shell.openExternal(parsed.href);return true;
  });
  guard('export-preparation',async value=>{

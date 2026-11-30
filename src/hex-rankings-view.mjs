@@ -2,7 +2,7 @@ import {deriveLocalHexRankings,HEX_RANKINGS_RARITIES} from './core/hex-rankings.
 import {matchesSearch} from './core/rules.mjs';
 import {asset,escape as e,icon,portrait} from './ui.mjs';
 
-const tabs={handbook:'选卡参考',champions:'英雄强度榜',augments:'符文胜率榜'};
+const tabs={handbook:'选卡参考',champions:'英雄强度榜',augments:'符文胜率榜',radar:'社区套路'};
 const rarityNames={all:'全部',Prismatic:'棱彩',Gold:'黄金',Silver:'白银'};
 const count=new Intl.NumberFormat('zh-CN');
 const pct=value=>value.toFixed(2)+'%';
