@@ -25,7 +25,7 @@ test('cardSlotAtPoint maps left, center and right card columns cleanly across 16
 });
 
 test('auto session opens on 3-card appearance, refreshes on reroll without false pick, pauses on alt-tab, and auto-syncs picked card on close',()=>{
- const session=createHexAutoSession({pickWindowMs:4000,closeConfirmFrames:2});
+ const session=createHexAutoSession({autoCommitPick:true,closeConfirmFrames:2});
  const round1=[{slot:0,id:1156},{slot:1,id:1030},{slot:2,id:1048}];
  // Appears
  assert.equal(session.onDetection({visible:true,slots:round1,foreground:true,now:1000}).action,'show');
@@ -48,12 +48,14 @@ test('auto session opens on 3-card appearance, refreshes on reroll without false
  assert.equal(session.snapshot().phase,'idle');
 });
 
-test('auto session hides cleanly without guessing a pick if cursor was outside the cards',()=>{
- const session=createHexAutoSession({pickWindowMs:4000,closeConfirmFrames:2});
+test('auto session defaults to hiding on close even when the cursor hovered a card',()=>{
+ const session=createHexAutoSession();
  session.onDetection({visible:true,slots:[{slot:0,id:1156},{slot:1,id:1030},{slot:2,id:1048}],foreground:true,now:1000});
- session.noteCursor({x:100,y:100},bounds,1500);
- session.onDetection({visible:false,foreground:true,now:2000});
+ assert.equal(session.noteCursor({x:960,y:540},bounds,1500),1);
+ assert.equal(session.onDetection({visible:false,foreground:true,now:2000}).action,'noop');
+ assert.equal(session.onDetection({visible:false,foreground:true,now:2300}).action,'noop');
  assert.deepEqual(session.onDetection({visible:false,foreground:true,now:2600}),{action:'hide',reason:'closed'});
+ assert.equal(session.snapshot().phase,'idle');
 });
 
 test('reset drops a previous game’s offers and cursor pick when the next game starts',()=>{

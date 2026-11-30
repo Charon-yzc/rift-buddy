@@ -193,6 +193,13 @@ export function createPersistentOcrWorker(){
   return readyPromise;
  }
 
+ function warmup(){
+  const gen=generation;
+  const run=requestQueue.then(()=>gen===generation&&ensureStarted());
+  requestQueue=run.catch(()=>{});
+  return run;
+ }
+
  function recognizeLines(pngBuffer,{timeoutMs=1800}={}){
   const gen=generation;
   const exec=async()=>{
@@ -241,7 +248,7 @@ export function createPersistentOcrWorker(){
   if(dir){const d=dir;dir=null;await fs.rm(d,{recursive:true,force:true}).catch(()=>{});}
  }
 
- return {recognizeLines,stop,destroy};
+ return {recognizeLines,warmup,stop,destroy};
 }
 
 // Run Windows 10/11 built-in WinRT OCR on a batch of PNG buffers (zero extra models).

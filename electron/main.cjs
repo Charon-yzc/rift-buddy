@@ -298,7 +298,7 @@ async function boot(){
  const {confirmedClientDraft}=await import('../src/core/draft-intents.mjs');
  const selectionReviewStamp=(selection,current=state,source,{includeSource=true}={})=>{const projected=projectPreparationData(source,selection,current),choice=current.draft?.catalogChoice,plan=current.draft?.creativePlan,curated=selection?.creativePlan?.curated?.id||plan?.curated?.id;return JSON.stringify([projected.patch,projected.catalog?.version,choice||null,choice?projected.catalogInfo?.status?.[choice.id]||null:null,curated||null,curated?projected.catalogInfo?.status?.[curated]||null:null,plan?.id||'',catalogContextRevision(projected,selection,choice,plan,{includeSource})]);};
  const {publicClientGameId,reconcileClientDraft}=await import('../src/core/draft.mjs');
- const {createHexRoundStore,hexRoundSelection}=await import('../src/core/hex-round.mjs');
+ const {createHexRoundStore,hexRoundForHero,hexRoundSelection}=await import('../src/core/hex-round.mjs');
  const {isCurrentHexData,isReadableHexData}=await import('../src/core/hex-data-current.mjs');
  const hexRounds=createHexRoundStore({newToken:require('node:crypto').randomUUID});let guideHexContext=null;
  if(state.guide?.selection.mode==='hex')state.guide={...state.guide,selection:hexRoundSelection(state.guide.selection,null)};
@@ -554,6 +554,17 @@ async function boot(){
   if(activeRec?.options?.length)hexRounds.change({...activeRec,operation:'clear'},data);
   publishHexRound();await syncHexGuide();return true;
  };
+ const removeHexOwnedAugments=async(hero,onlyId)=>{
+  let record=hexRoundForHero(hexRounds.snapshot(),hero);
+  if(!record)return;
+  for(const id of record.owned){
+   if(onlyId!==undefined&&id!==onlyId)continue;
+   const next=hexRounds.change({...record,operation:'remove',id},data);
+   record=hexRoundForHero(next,hero);
+  }
+  publishHexRound();
+  await syncHexGuide();
+ };
  const syncHexScannerContext=()=>{
   if(!hexScanner)return;
   const own=currentGame.current(latestClient,latestLive,data.champions,state.draft?.slots||[]);
@@ -602,9 +613,11 @@ async function boot(){
   showMain:selection=>{if(selection)pendingBuild=selection;showMainWindow();if(rendererReady&&pendingBuild){win.webContents.send('open-build',pendingBuild);pendingBuild=null;}}});
  hexScanner=require('./hex-card-scanner.cjs')({
   root,getData:()=>data,getHero:()=>resolveActiveHexHero(),
-  getOwned:()=>{const hero=resolveActiveHexHero(),snap=hexRounds.snapshot(),rec=snap.live?.hero===hero?snap.live:snap.manual?.hero===hero?snap.manual:null;return rec?.owned||[];},
+  getOwned:(hero=resolveActiveHexHero())=>hexRoundForHero(hexRounds.snapshot(),hero)?.owned||[],
   getGameBounds:()=>guide?.getGameBounds?.()||null,isQuitting:()=>quitting,
   onPick:async(id,hero)=>{await addHexOwnedAugment(id,hero);},
+  onRemove:(id,hero)=>removeHexOwnedAugments(hero,id),
+  onClear:hero=>removeHexOwnedAugments(hero),
   onResult:result=>{syncScannedHexOffers(result).catch(()=>{});publishWindows('hex-scan-result',result);},
   diagnostic,
  });

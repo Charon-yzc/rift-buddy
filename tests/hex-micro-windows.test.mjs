@@ -208,24 +208,22 @@ test('reopening the real compact guide restores its saved display and clamps dis
  }
 });
 
-test('Hex manual preview and game use only two micro windows and preserve independent close through reconnect',async()=>{
+test('Hex manual preview and game suppress the obsolete top-right routes micro window and preserve economy close through reconnect',async()=>{
  const s=guideOwner();try{
-  s.guide.show();s.ready();assert.equal(s.legacy(),undefined);assert.equal(s.micro().length,2);
+  s.guide.show();s.ready();assert.equal(s.legacy(),undefined);assert.equal(s.micro().length,1);
   await s.guide.phase('GameStart',true);s.ready();assert(s.micro().every(w=>w.isVisible()));
   s.current(null);
   await s.guide.phase('Offline',false);s.guide.publish();s.restore();s.ready();assert.equal(s.legacy(),undefined);
   assert(s.micro().every(w=>w.isVisible()),'disconnect during first loading must retain micro windows');
-  await assert.rejects(s.call(s.micro()[1],'hex-micro-control','routes','main'),/不支持/);
   s.current({id:'Yasuo',mode:'hex'});
-  await s.guide.phase('InProgress',true);s.ready();assert.equal(s.micro().length,2);assert(s.micro().every(w=>w.isVisible()));assert.equal(s.legacy(),undefined);
+  await s.guide.phase('InProgress',true);s.ready();assert.equal(s.micro().length,1);assert(s.micro().every(w=>w.isVisible()));assert.equal(s.legacy(),undefined);
   s.restore();s.ready();assert.equal(s.legacy(),undefined);
-  const [economy,routes]=s.micro();
+  const [economy]=s.micro();
   await s.call(economy,'hex-micro-control','economy','hide');
   s.current(null);
-  await s.guide.phase('Offline',false);s.guide.publish();assert(routes.isVisible());assert(!economy.isVisible());assert.equal(s.legacy(),undefined);
+  await s.guide.phase('Offline',false);s.guide.publish();assert(!economy.isVisible());assert.equal(s.legacy(),undefined);
   s.current({id:'Yasuo',mode:'hex'});
-  await s.guide.phase('Reconnect',true);assert(routes.isVisible());assert(!economy.isVisible());
-  await s.call(routes,'hex-micro-control','routes','hide');
+  await s.guide.phase('Reconnect',true);assert(!economy.isVisible());
   await s.guide.phase('GameStart',true);await s.guide.phase('InProgress',true);s.ready();assert(!s.guide.isVisible(),'same-game reconnect must preserve manual hide');
  }finally{s.guide.destroy();}
 });
@@ -247,7 +245,7 @@ test('Hex game exits hide overlays; a subsequent explicit preview works even aft
 test('a manual Hex reference during an actual Rift game remains compact without reopening Rift windows',async()=>{
  const s=guideOwner();try{
   s.current({id:'Ashe',mode:'rift'});await s.guide.phase('InProgress',true);s.guide.show();s.ready();
-  assert.equal(s.legacy(),undefined);assert.equal(s.micro().length,2);assert(s.micro().every(w=>w.isVisible()));
+  assert.equal(s.legacy(),undefined);assert.equal(s.micro().length,1);assert(s.micro().every(w=>w.isVisible()));
   await s.guide.phase('Offline',false);s.guide.publish();assert.equal(s.legacy(),undefined);assert(s.micro().every(w=>w.isVisible()));
  }finally{s.guide.destroy();}
 });

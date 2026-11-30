@@ -31,7 +31,7 @@ export function cardSlotAtPoint(point,gameBounds,geometry=null){
 
 const slotSignature=slots=>(slots||[]).map(s=>s?.id||0).join(',');
 
-export function createHexAutoSession({pickWindowMs=4500,closeConfirmFrames=2}={}){
+export function createHexAutoSession({pickWindowMs=4500,closeConfirmFrames=3,autoCommitPick=false}={}){
  let phase='idle'; // 'idle' | 'selecting' | 'paused'
  let activeSlots=[];
  let lastSig='';
@@ -82,7 +82,7 @@ export function createHexAutoSession({pickWindowMs=4500,closeConfirmFrames=2}={}
   if(phase==='selecting'){
    missingFrames++;
    if(missingFrames<closeConfirmFrames)return {action:'noop'};
-   const picked=lastCardSlot!==null&&(now-lastCardAt)<=pickWindowMs?activeSlots[lastCardSlot]:null;
+   const picked=autoCommitPick&&lastCardSlot!==null&&(now-lastCardAt)<=pickWindowMs?activeSlots[lastCardSlot]:null;
    const pickedId=Number.isSafeInteger(picked?.id)&&picked.id>0?picked.id:null;
    const slotIndex=lastCardSlot;
    reset();

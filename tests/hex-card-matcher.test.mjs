@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import fs from 'node:fs/promises';
 import game from '../data/game.json' with {type:'json'};
-import {decodePng,loadAugmentTemplates,defaultHexCardSlots,matchHexCardsFromImage,matchAugmentByText,fuseCardRecognition,detectAugmentOffersFromOcrLines} from '../services/hex-card-matcher.mjs';
+import {decodePng,loadAugmentTemplates,defaultHexCardSlots,matchHexCardsFromImage,matchAugmentByText,fuseCardRecognition,detectAugmentOffersFromOcrLines,computeBandSignature,bandSignatureChanged} from '../services/hex-card-matcher.mjs';
 
 function compositeIconsIntoCanvas(width,height,placements){
  const data=new Uint8Array(width*height*4);
@@ -82,6 +82,42 @@ test('fuseCardRecognition combines OCR text with icon match and rescues occluded
  assert.equal(rescued.id,1048);
  assert.equal(rescued.confidence,'high');
  assert.equal(rescued.method,'ocr');
+});
+
+test('OCR recognizes a card row with single-character Chinese title errors',()=>{
+ const augments=[
+  {id:1,name:'虚幻武器'},
+  {id:2,name:'珠光护手'},
+  {id:3,name:'尤里卡'},
+ ];
+ const lines=['虚幻式器','珠光护于','尤里卡'].map((text,slot)=>({
+  text,x:540+slot*360,y:460,width:120,height:24,
+ }));
+ const detected=detectAugmentOffersFromOcrLines(lines,augments);
+ assert.equal(detected.visible,true);
+ assert.deepEqual(detected.slots.map(slot=>slot.id),[1,2,3]);
+ assert.deepEqual(detected.slots.map(slot=>slot.ocrScore),[0.705,0.705,1]);
+});
+
+test('short augment names embedded in unrelated description text do not match',()=>{
+ const augments=[{id:1,name:'升级'},{id:2,name:'尤里卡'}];
+ assert.deepEqual(matchAugmentByText('每次升级时都会获得额外的生命值',augments),[]);
+ assert.deepEqual(matchAugmentByText('攻击时召唤尤里卡来强化你的护盾',augments),[]);
+});
+
+test('title-band signatures sample BGRA luminance and ignore small changes',()=>{
+ const width=24,height=8;
+ const band=value=>new Uint8Array(width*height*4).fill(value);
+ const base=computeBandSignature(band(40),width,height);
+ assert.ok(base instanceof Uint8Array);
+ assert.equal(base.length,48);
+ assert.ok(base.every(value=>value===40));
+ assert.deepEqual(computeBandSignature(Uint8Array.of(0,0,255,255),1,1),Uint8Array.of(76));
+ assert.equal(bandSignatureChanged(null,base),true);
+ assert.equal(bandSignatureChanged(base,computeBandSignature(band(42),width,height)),false);
+ const changed=computeBandSignature(band(43),width,height);
+ assert.equal(bandSignatureChanged(base,changed),true);
+ assert.equal(bandSignatureChanged(base,changed,3),false);
 });
 
 test('detectAugmentOffersFromOcrLines identifies 3-card rows across arbitrary HUD scales, wrapped 2-line titles, 2-of-3 geometric inference, and rejects non-aligned noise',()=>{

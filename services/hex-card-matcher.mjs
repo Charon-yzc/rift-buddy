@@ -250,16 +250,50 @@ export function matchHexCardsFromImage(image,templates,{slots=null,searchGrid=tr
 }
 
 const normalizeName=text=>String(text||'').toLowerCase().replace(/[\s·•:：\-—_'"“”‘’()（）\[\]【】,.，。!?！？]/g,'');
+function levenshteinSimilarity(a,b){
+ const row=new Uint16Array(b.length+1);
+ for(let j=0;j<=b.length;j++)row[j]=j;
+ for(let i=1;i<=a.length;i++){
+  let diagonal=row[0];
+  row[0]=i;
+  for(let j=1;j<=b.length;j++){
+   const above=row[j];
+   row[j]=Math.min(above+1,row[j-1]+1,diagonal+Number(a[i-1]!==b[j-1]));
+   diagonal=above;
+  }
+ }
+ return 1-row[b.length]/Math.max(a.length,b.length);
+}
+
 function diceSimilarity(a,b){
- if(!a||!b)return 0;
  if(a===b)return 1;
- if(a.includes(b)||b.includes(a))return Math.min(0.96,Math.min(a.length,b.length)/Math.max(a.length,b.length)+0.25);
- if(a.length<2||b.length<2)return 0;
+ const minLen=Math.min(a.length,b.length),maxLen=Math.max(a.length,b.length);
+ if(minLen<2)return 0;
+ const ratio=minLen/maxLen;
+ if(ratio>=0.65&&(a.includes(b)||b.includes(a)))return Math.min(0.96,ratio+0.25);
  const grams=new Map();
  for(let i=0;i<a.length-1;i++){const g=a.slice(i,i+2);grams.set(g,(grams.get(g)||0)+1);}
  let overlap=0;
  for(let i=0;i<b.length-1;i++){const g=b.slice(i,i+2);const c=grams.get(g)||0;if(c>0){overlap++;grams.set(g,c-1);}}
- return (2*overlap)/(a.length-1+b.length-1);
+ const dice=(2*overlap)/(a.length+b.length-2);
+ return minLen>=3&&maxLen-minLen<=2?Math.max(dice,levenshteinSimilarity(a,b)*0.94):dice;
+}
+
+export function computeBandSignature(bgraBuffer,width,height){
+ const pixels=width*height;
+ const signature=new Uint8Array(Math.min(48,pixels));
+ for(let i=0;i<signature.length;i++){
+  const offset=Math.floor((i+0.5)*pixels/signature.length)*4;
+  signature[i]=Math.round(0.114*bgraBuffer[offset]+0.587*bgraBuffer[offset+1]+0.299*bgraBuffer[offset+2]);
+ }
+ return signature;
+}
+
+export function bandSignatureChanged(prev,next,threshold=2.5){
+ if(!prev||!next||prev.length!==next.length)return true;
+ let diff=0;
+ for(let i=0;i<next.length;i++)diff+=Math.abs(prev[i]-next[i]);
+ return diff>threshold*next.length;
 }
 
 export function matchAugmentByText(text,augments,topK=3){
@@ -329,15 +363,14 @@ export function fuseCardRecognition(iconResult,ocrText,augments,{preferIds=null}
 
 function matchOcrCandidateText(text,augments,{preferIds=null}={}){
  const clean=normalizeName(text);
- if(clean.length<2||clean.length>18)return null;
+ if(clean.length<2||clean.length>16)return null;
  const matches=matchAugmentByText(clean,augments,4);
  if(!matches.length)return null;
  // For 2-char names, require an exact normalized match so random 2-char UI labels never false-positive.
- // For 3+ char names, tolerate minor OCR typos (>= 0.62 Dice) and break ties with champion-relevant preferIds.
- const minScore=clean.length<=2?0.99:0.62;
+ // Longer titles tolerate progressively more OCR noise.
  const viable=matches.filter(m=>{
   const targetLen=normalizeName(m.name).length;
-  const req=Math.min(clean.length,targetLen)<=2?0.99:minScore;
+  const req=Math.min(clean.length,targetLen)<=2?0.99:targetLen===3?0.66:0.64;
   return m.score>=req;
  });
  if(!viable.length)return null;

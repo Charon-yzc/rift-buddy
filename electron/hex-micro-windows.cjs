@@ -11,7 +11,7 @@ module.exports=function createHexMicroWindows({root,getState,setState,getPayload
  let everShown=false,suspended=true,placementWrites=Promise.resolve(),placementEpoch=0,resetting=0,tooltip=null,hoverSerial=0,tipKey='',tipKind=null;
  let routeSession=null,expanded=false,pinned=[];
  const active=()=>isActive();
- const enabled=kind=>kind==='economy'?getPreferences().guideEconomy!==false:getState()?.selection?.mode==='hex'&&getPreferences().guideEquipment!==false;
+ const enabled=kind=>kind==='economy'?getPreferences().guideEconomy!==false:getPreferences().guideHexRoutes!==false&&getState()?.selection?.mode==='hex'&&getPreferences().guideEquipment!==false;
  const visible=()=>Object.values(entries).some(e=>e.peek.visible()||e.win&&!e.win.isDestroyed()&&e.win.isVisible());
  const requested=()=>Object.values(entries).some(e=>e.requested);
  for(const kind of HEX_WINDOWS){const e=entries[kind];e.peek=require('./window-peek.cjs')({root,getWindow:()=>e.win,getArea,title:kind==='economy'?'双方经济':'海克斯配置',level:'screen-saver',onRestore:()=>{if(!suspended&&active()&&enabled(kind)&&e.requested&&e.payload?.active&&e.ready){publish();e.win.showInactive();}}});}
