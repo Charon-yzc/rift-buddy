@@ -75,7 +75,7 @@ test('the renderer wires the automatic room toggle, copy text and quiet hint',as
  assert.match(app,/autoQuiet:roomAutoQuiet&&\(room\?\.members\?\.length\?\?0\)<=1/);
  assert.match(app,/room\?\.auto\?`开黑搭子组队房间/);
  assert.match(app,/noteRoomSnapshot\(snapshot\)|applyRoomSnapshot\(snapshot\)/,'room updates must feed the quiet hint');
- assert.match(app,/onRoomUpdate\?\.\(snapshot=>\{applyRoomSnapshot\(snapshot\);/,'live updates must go through the shared snapshot handler');
+ assert.match(app,/onRoomUpdate\?\.\(snapshot=>\{[^}]*?\bapplyRoomSnapshot\(snapshot\);/,'live updates must go through the shared snapshot handler');
  assert.match(app,/applyRoomSnapshot\(room\)/,'a rebuilt window must start the quiet hint from its boot snapshot');
  assert.match(app,/if\(identity!==roomShareRoom\|\|\(\!wasActive&&identity\)\)\{roomShareRoom=identity;roomShareSig='';if\(identity\)scheduleRoomPublish\(\);\}/,'a rebuilt or reconnected room must hear the current share again');
  assert.match(app,/roomQuietTimer=setTimeout\(\(\)=>\{roomQuietTimer=null;roomAutoQuiet=true;/,'the quiet hint needs its timer');

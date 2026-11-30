@@ -21,7 +21,7 @@ const slots=createSlots().map(s=>({...s,party:s.role==='support',...(picks[s.rol
 const input={slots,champions:game.champions,patch:game.patch,catalogStatus:status,scope:'context',minimumFitScore:60,rolePools:{support:{mode:'only',heroes:['Lux']}}};
 const candidate=()=>createRecommendationSearch(input).advance({limit:6}).rows[0];
 const options={scope:'context',soloRole:'support',patch:game.patch,catalogStatus:status};
-const number=html=>Number(html.match(/class="lineup-fit-number"[^>]*>契合 (\d+)/)?.[1]);
+const number=html=>Number(html.match(/class="lineup-fit-number"[^>]*>契合 (?:<strong>)?(\d+)/)?.[1]);
 const plain=value=>JSON.parse(JSON.stringify(value));
 
 test('both real result surfaces visibly label a community exception while displaying its unchanged score below 60',()=>{

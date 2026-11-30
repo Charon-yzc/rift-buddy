@@ -13,6 +13,7 @@ import {createRecommendationFamiliarityState} from './core/recommendation-famili
 import {roomBallotBoard} from './core/room-ballot.mjs';
 import {roleClaimChoice,activeRoleClaim,roleRepresentatives} from './core/role-claim.mjs';
 import {clientConnectionNotice} from './client-connection-view.mjs';
+import {sidebarClock,sidebarCollapsed,sidebarRoomCount,SIDEBAR_AUTO_COLLAPSE_WIDTH} from './core/sidebar-layout.mjs';
 import {preparationEquipment} from './core/complete-gear.mjs';
 import {invalidatePreparationStatuses,confirmPreparationResource,samePreparationPayload,invalidateItemSetStatuses,itemSetSuccessStatus} from './preparation-receipts.mjs';
 import {preparationProgressView} from './preparation-progress-view.mjs';
@@ -147,6 +148,9 @@ function matchHistoryView(state,data){
  return window.innerWidth<=1050?result.replace('<aside class="history-summary">','<details class="history-compact-summary" data-disclosure-key="history-compact-summary"><summary>近期表现、常用英雄与共同对局</summary><aside class="history-summary">').replace('</aside>','</aside></details>'):result;
 }
 window.matchMedia('(max-width: 1050px)').addEventListener('change',()=>{if(route==='history'&&data)render();});
+window.matchMedia(`(max-width: ${SIDEBAR_AUTO_COLLAPSE_WIDTH-1}px)`).addEventListener('change',()=>{
+ if(data&&saved&&!windowLayout.docked&&typeof saved.preferences.sidebarCollapsed!=='boolean')refreshMainSidebar();
+});
 
 let championUsage=null;
 let draftAdvanced=false,lastClientRead=null,lastRenderedClient='';
@@ -163,7 +167,12 @@ function refreshPartyRange(){
 }
 const selectedInClient=s=>!!s&&Number.isInteger(s.clientCellId)&&client.session?.myTeam?.some(p=>p.cellId===s.clientCellId&&Number(p.championId)>0);
 function guardClientSlot(s){if(selectedInClient(s))throw Error('这位英雄已在客户端选定，可以换位；更换或取消请在客户端操作。');}
-function refreshClientClock(){const remaining=clientDraftStatus(client,slots,data.champions).remaining;for(const el of document.querySelectorAll('[data-client-countdown]'))el.textContent=remaining===null?'':` · 约剩 ${remaining} 秒`;}
+function refreshClientClock(){
+ const remaining=clientDraftStatus(client,slots,data.champions).remaining;
+ for(const el of document.querySelectorAll('[data-client-countdown]'))el.textContent=remaining===null?'':` · 约剩 ${remaining} 秒`;
+ for(const el of document.querySelectorAll('[data-client-countdown-short]'))el.textContent=sidebarClock(remaining)||el.dataset.clientCountdownShort;
+ for(const el of document.querySelectorAll('[data-sidebar-game-time]'))el.textContent=mainSidebarGameTime()||el.dataset.sidebarGameTime;
+}
 
 const previewHexRounds=createHexRoundStore();
 const previewAPI={
@@ -496,7 +505,7 @@ function finishAppSelect(version=appSelectVersion){if(version!==appSelectVersion
 function finishOverlaySelect(version=overlaySelectVersion){if(version!==overlaySelectVersion)return;activeOverlaySelect=null;overlaySelectVersion++;if(pendingBuildRender&&buildView)renderBuild();}
 const deferAppSelect=()=>{const version=appSelectVersion;setTimeout(()=>finishAppSelect(version),0);};
 const deferOverlaySelect=()=>{const version=overlaySelectVersion;setTimeout(()=>finishOverlaySelect(version),0);};
-const recommendationMenus=':is(.recommendation-ui,.recommendation-app) details:is(.pregame-more,.companion-navigation-more,.companion-footer-menu,.client-connection-options,.window-tools,.room-actions-menu)';
+const recommendationMenus=':is(.recommendation-ui,.recommendation-app) details:is(.pregame-more,.companion-header-menu,.companion-navigation-more,.client-connection-options,.window-tools,.room-actions-menu)';
 const gameTooltips=createGameTooltips({document,getData:()=>data,getMode:()=>buildView?.mode||(windowLayout.docked?(client.mode?.id==='hex'?'hex':companionPreparation()?.selection?.mode):route==='hex'?'hex':route==='reference'&&referenceKind==='items'?referenceItemMode:'rift')||'rift'});
 function closeRecommendationMenus({except=null,restoreFocus=false}={}){
  let closed=false;
@@ -608,7 +617,13 @@ const champ=id=>data.champions.find(c=>c.id===id);
 const roleName=id=>ROLES.find(r=>r.id===id)?.name||id;
 const assignedPlayerRole=()=>CLIENT_POSITION_ROLES[String(client.session?.myTeam?.find(p=>p.cellId===client.session.localPlayerCellId)?.assignedPosition||'').toUpperCase()];
 const rarityName={kSilver:'白银',kGold:'黄金',kPrismatic:'棱彩'};
-const nav=[['draft','开黑推荐','team'],['room','开黑房间','link'],['history','历史战绩','ranking'],['ongoing','实时对局','sword'],['builds','符文与出装','sword'],['reference','图鉴','book'],['rankings','各路排行','ranking'],['patches','版本改动','refresh'],['hex','海克斯手册','hex'],['favorites','我的收藏','star'],['settings','数据与连接','settings']];
+const navGroups=[
+ ['开黑',[['draft','开黑推荐','team'],['room','开黑房间','link'],['ongoing','实时对局','live']]],
+ ['我的',[['history','历史战绩','history'],['favorites','我的收藏','star']]],
+ ['资料库',[['builds','符文与出装','rune'],['reference','图鉴','book'],['rankings','各路排行','podium'],['patches','版本改动','patch'],['hex','海克斯手册','hex']]],
+];
+const settingsNav=['settings','数据与连接','database'];
+const nav=[...navGroups.flatMap(([,items])=>items),settingsNav];
 function toast(message,error=false){clearTimeout(toastTimer);const el=document.getElementById('toast');el.textContent=error&&typeof message==='string'?message.replace(/Error invoking remote method '[^'\r\n]+': Error:\s*/g,''):message;el.className=`show ${error?'error':''}`;toastTimer=setTimeout(()=>el.className='',error?7000:3800);}
 function restoreRejectedSave(before,failed){
  const previousSource=normalizeBuildSource(saved.preferences.buildSource);
@@ -1008,18 +1023,18 @@ function render(){
   if(view==='rankings'&&old?.dataset.view===view&&rankingFocus)restoreRankingFocus(rankingFocus);
   if(focus&&(focus.room&&companionTab==='room'||old?.dataset.focusScope===focusScope)){const target=focus.id?document.getElementById(focus.id):[...app.querySelectorAll('button,input,select')].find(control=>control.tagName===focus.tag&&Object.keys(focus.data).length&&Object.entries(focus.data).every(([key,value])=>control.dataset[key]===value));if(target&&!target.disabled&&(!focus.room||!target.readOnly)){if(focus.room){target.value=focus.value;if(['room-nick','room-relay-url'].includes(target.id))target.restoredChangeDraft=true;}target.focus({preventScroll:true});if(focus.room)try{target.setSelectionRange(focus.start,focus.end);}catch{}}}return;
  }
- const shell=`<div class="app-shell recommendation-app"><aside class="sidebar"><div class="brand"><img class="brand-mark" src="../assets/icon.svg" alt="" /><div><div class="brand-name">开黑搭子</div><div class="brand-en">RIFT BUDDY</div></div></div>${mainNavigation()}<div class="sidebar-bottom"><button class="nav-item" data-action="feedback-open">${icon('feedback')}反馈</button><button class="nav-item ${route==='settings'?'active':''}" data-action="navigate" data-route="settings">${icon('settings')}数据与连接</button><div class="sidebar-footer"><span class="status-dot ${client.connected?'connected':''}"></span>${client.connected?'客户端已连接':'未连接客户端'} · v${e(boot.version||'0.1.0')}</div></div></aside><div class="workspace"><header class="topbar">${mainWindowActions()}</header>${clientConnectionNotice(client,saved.preferences,manualSyncing)}<main class="page" id="main" data-page="${route}" aria-label="${e(nav.find(([id])=>id===route)?.[1]||'开黑搭子')}">${stateRecoveryView(stateRecovery)}`;
+ const collapsed=sidebarCollapsed(saved.preferences.sidebarCollapsed,window.innerWidth);
+ const shell=`<div class="app-shell recommendation-app sidebar-shell" data-sidebar-collapsed="${collapsed}">${mainSidebar(collapsed)}<div class="workspace"><header class="topbar">${mainWindowActions()}</header>${clientConnectionNotice(client,saved.preferences,manualSyncing)}<main class="page" id="main" data-page="${route}" aria-label="${e(nav.find(([id])=>id===route)?.[1]||'开黑搭子')}">${stateRecoveryView(stateRecovery)}`;
  // Search already updates its live input, tiles and count without repainting the page.
  const itemReference=route==='reference'&&referenceKind==='items'?[shell,referenceItem,referenceItemMode,referenceItemScope]:null;
  if(itemReference&&renderedItemReference&&itemReference.every((value,index)=>value===renderedItemReference[index]))return;
  const keptScroll=captureScroll(app);
- const navigationScroll=app.querySelector('.sidebar>nav')?.scrollTop||0,navigationFocus=document.activeElement?.closest('.sidebar [data-action="navigate"]')?.dataset.route;
+ const sidebarPosition=captureSidebarPosition();
  const content=route==='ongoing'?ongoingGameView(ongoing.state,data):route==='history'?matchHistoryView(history.state,data):route==='draft'?renderDraft():route==='room'?renderRoom():route==='builds'?renderLibrary():route==='reference'?renderReference():route==='rankings'?rankingContent():route==='patches'?patchNotesView(data,{patch:patchVersion,query:patchQuery}):route==='hex'?renderHex():route==='favorites'?renderFavorites():renderSettings();
  historyTooltips.close();ongoingTooltips.close();replacingApp=true;
  try{vueRoutes.render(app,shell+content+'</main></div></div>',{route,props:route==='favorites'?{data,favorites:saved.favorites}:route==='history'?currentHistoryCards():undefined});}finally{replacingApp=false;}
  renderedItemReference=itemReference;
- const navigation=app.querySelector('.sidebar>nav');if(navigation)navigation.scrollTop=navigationScroll;
- if(navigationFocus)app.querySelector('.sidebar [data-action="navigate"][data-route="'+CSS.escape(navigationFocus)+'"]')?.focus({preventScroll:true});
+ restoreSidebarPosition(sidebarPosition);
  renderedDisclosureScope='main:'+route+':'+(route==='draft'?activeCreativePlan?.id||'':route==='reference'?(referenceKind==='items'?['items',referenceItemMode,referenceItem].join(':'):referenceKind==='runes'?['runes',referenceRuneId].join(':'):[referenceHero,referenceRole,referenceTab].join(':')):'');disclosureState.restore(renderedDisclosureScope,app);restoreScroll(app,keptScroll);markNewRoomProposals(previousProposals);
  if(disclosureFocus.scope===renderedDisclosureScope&&disclosureFocus.context===selectContext)disclosureState.restoreFocus(disclosureFocus.key,app);
  restoreCandidateScroll(candidateScroll,selectContext);renderedDraftResults=route==='draft'?results:null;
@@ -1033,13 +1048,89 @@ function restoreRankingFocus({id,filter,start,end}){
  input?.focus({preventScroll:true});
  if(id)try{input?.setSelectionRange(start,end);}catch{}
 }
-function mainNavigation(){
- const primary=new Set(['draft','room','history','ongoing','favorites']),favoriteCount=saved.favorites.filter(f=>hexFavoriteIsCurrent(data,f)).length;
- const item=([id,name,ico])=>`<button class="nav-item ${route===id?'active':''}" data-action="navigate" data-route="${id}" ${route===id?'aria-current="page"':''}>${icon(ico)}<span>${name}</span>${id==='favorites'&&favoriteCount?`<span class="badge">${favoriteCount}</span>`:''}</button>`;
- const tools=nav.filter(([id])=>id!=='settings'&&!primary.has(id));
- return `<nav aria-label="主导航">${nav.filter(([id])=>primary.has(id)).map(item).join('')}<div class="navigation-secondary">${tools.map(item).join('')}</div></nav>`;
+const mainSidebarInGame=()=>client.connected&&['InProgress','Reconnect'].includes(client.phase);
+function mainSidebarGameTime(){
+ const match=saved.guide?.match,gameId=publicClientGameId(client),age=Date.now()-match?.liveAt;
+ return mainSidebarInGame()&&gameId&&gameId===match?.gameId&&age>=0&&age<=12000?sidebarClock(match.gameTime):'';
 }
-function mainWindowActions(){return `<div class="top-actions">${button('companion-attach','打开侧栏','panel','small')}<details class="window-tools"><summary class="btn quiet small">${icon('settings')}窗口与设置</summary><div class="window-tools-content">${client.connected?button('sync',manualSyncing?'同步中…':'同步客户端','link','quiet small',manualSyncing?'disabled':''):''}${button('window-fold','收起窗口','','quiet small','title="暂时收起到屏幕边缘；点小拉手恢复"')}${route==='draft'?button('guide-current','本局指引','book','quiet small'):''}${button('theme-open','配色','','quiet small')}${button('presentation-open','字号与指引','settings','quiet small')}${button('recover-guide','找回指引','book','quiet small')}${button('pin',pinned?'取消置顶':'置顶窗口','pin','quiet small')}<button class="btn quiet small" data-action="navigate" data-route="settings">资料 ${e(data.version)} · 查看状态</button></div></details></div>`;}
+function sidebarTooltip(label){
+ return `aria-label="${e(label)}" title="${e(label)}" data-sidebar-tooltip="${e(label)}"`;
+}
+function mainSidebarStatus(count,inGame){
+ const connecting=manualSyncing||client.connecting,paused=saved.preferences.autoSync===false;
+ const roomSize=count===null?'':`${count} 人`;
+ let state='lobby',title=phaseLabel(client.phase),detail=count===null?'':`房间 · ${count<=5?`${count}/5`:roomSize}`;
+ let action='navigate',label='进入开黑房间',ico='link',ringIcon='team',attributes='data-route="room"',variant='small';
+ let time='',timeAttribute='',miniText=roomSize||'已连接',secondary='';
+ if(!client.connected){
+  state='offline';title='未连接客户端';miniText='离线';
+  detail=paused?'自动连接已关闭':'启动英雄联盟后会自动连接';
+  action='sync';label=connecting?'连接中…':client.needsElevation?'重试读取':paused?'开启自动连接':'立即连接';
+  ringIcon='link';attributes=`data-client-connect ${connecting?'disabled aria-busy="true"':''}`;variant='primary small';
+  secondary=button('launch-game','打开游戏','play','quiet small');
+ }else if(client.phase==='ChampSelect'){
+  state='champ';title='选人中';detail=client.mode?.label||'';miniText=title;
+  time=sidebarClock(clientDraftStatus(client,slots,data.champions).remaining);timeAttribute='data-client-countdown-short';
+  action='companion-attach';label='打开选人侧栏';ico=ringIcon='panel';attributes='';variant='primary small';
+ }else if(inGame){
+  state='game';title=miniText='对局中';detail='';
+  time=mainSidebarGameTime();timeAttribute='data-sidebar-game-time';
+  label='查看实时对局';ico=ringIcon='live';attributes='data-route="ongoing"';
+ }
+ return `<section class="sidebar-live" data-state="${state}" aria-label="客户端状态">
+  <div class="sidebar-live-top"><span class="sidebar-live-dot" aria-hidden="true"></span><strong>${e(title)}</strong>${timeAttribute?`<span class="sidebar-live-time" ${timeAttribute}="">${time}</span>`:''}</div>
+  ${detail?`<div class="sidebar-live-sub">${e(detail)}</div>`:''}
+  <div class="sidebar-live-actions">${button(action,label,ico,variant,attributes)}${secondary}</div>
+  <div class="sidebar-live-mini"><button type="button" class="sidebar-live-ring" data-action="${action}" ${attributes} ${sidebarTooltip(`${title} · ${label}`)}>${icon(ringIcon)}</button>
+   <span class="sidebar-live-mini-text" ${timeAttribute?`${timeAttribute}="${miniText}"`:''}>${e(time||miniText)}</span></div>
+ </section>`;
+}
+function mainNavigationItem([id,name,ico],{badge='',meta=''}={}){
+ const hint=badge||meta;
+ return `<button type="button" class="sidebar-nav-item" data-action="navigate" data-route="${id}" ${route===id?'aria-current="page"':''} ${sidebarTooltip(hint?`${name} · ${hint}`:name)}>
+  ${icon(ico)}<span class="sidebar-nav-label">${name}</span>
+  ${badge?`<span class="sidebar-nav-badge" data-badge="${id==='ongoing'?'game':id}" aria-hidden="true"><span>${badge}</span></span>`:''}
+  ${meta?`<span class="sidebar-nav-meta">${e(meta)}</span>`:''}</button>`;
+}
+function mainNavigation(count,inGame){
+ const favoriteCount=saved.favorites.filter(f=>hexFavoriteIsCurrent(data,f)).length;
+ const badges={room:count===null?'':`${count} 人`,ongoing:inGame?'进行中':'',favorites:favoriteCount?String(favoriteCount):''};
+ return `<nav class="sidebar-nav" id="main-sidebar-nav" aria-label="主导航">${navGroups.map(([name,items])=>`<div class="sidebar-nav-group" role="group" aria-label="${name}">
+  <div class="sidebar-group-label" aria-hidden="true"><span>${name}</span></div>${items.map(item=>mainNavigationItem(item,{badge:badges[item[0]]})).join('')}</div>`).join('')}</nav>`;
+}
+function mainSidebar(collapsed){
+ const count=sidebarRoomCount(room),inGame=mainSidebarInGame(),toggle=collapsed?'展开侧边栏':'折叠侧边栏';
+ return `<aside class="sidebar sidebar-v2" aria-label="主窗口侧边栏">
+  <div class="sidebar-brand"><img class="brand-mark" src="../assets/icon.svg" alt="" />
+   <div class="sidebar-brand-names"><div class="brand-name">开黑搭子</div><div class="brand-en">RIFT BUDDY</div></div>
+   <button type="button" class="sidebar-toggle" data-action="sidebar-toggle" aria-controls="main-sidebar-nav" aria-expanded="${!collapsed}" aria-label="${toggle}" title="${toggle}">${icon(collapsed?'uncollapse':'collapse')}</button>
+  </div>${mainSidebarStatus(count,inGame)}${mainNavigation(count,inGame)}
+  <footer class="sidebar-bottom sidebar-v2-bottom">${mainNavigationItem(settingsNav,{meta:`资料 ${data.version}`})}
+   <div class="sidebar-foot"><span class="sidebar-version">v${e(boot.version||'0.1.0')}</span><button type="button" class="sidebar-feedback" data-action="feedback-open" ${sidebarTooltip('反馈')}>${icon('feedback')}<span class="sidebar-nav-label">反馈</span></button></div>
+  </footer></aside>`;
+}
+function captureSidebarPosition(){
+ return {
+  scroll:app.querySelector('.sidebar>nav')?.scrollTop||0,
+  route:document.activeElement?.closest('.sidebar .sidebar-nav-item')?.dataset.route,
+  toggle:document.activeElement?.matches('.sidebar-toggle'),
+ };
+}
+function restoreSidebarPosition(position){
+ const navigation=app.querySelector('.sidebar>nav');
+ if(navigation)navigation.scrollTop=position.scroll;
+ if(position.route)app.querySelector(`.sidebar .sidebar-nav-item[data-route="${CSS.escape(position.route)}"]`)?.focus({preventScroll:true});
+ if(position.toggle)app.querySelector('.sidebar-toggle')?.focus({preventScroll:true});
+}
+function refreshMainSidebar(){
+ const shell=app.querySelector('.sidebar-shell'),sidebar=shell?.querySelector('.sidebar-v2');
+ if(!sidebar)return;
+ const position=captureSidebarPosition(),collapsed=sidebarCollapsed(saved.preferences.sidebarCollapsed,window.innerWidth);
+ shell.dataset.sidebarCollapsed=String(collapsed);
+ sidebar.outerHTML=mainSidebar(collapsed);
+ restoreSidebarPosition(position);
+}
+function mainWindowActions(){return `<div class="top-actions">${button('companion-attach','打开侧栏','panel','small')}<details class="window-tools"><summary class="btn quiet small">${icon('settings')}窗口与设置</summary><div class="window-tools-content">${client.connected?button('sync',manualSyncing?'同步中…':'同步客户端','link','quiet small',manualSyncing?'disabled':''):''}${button('window-fold','收起窗口','','quiet small','title="暂时收起到屏幕边缘；点小拉手恢复"')}${route==='draft'?button('guide-current','本局指引','book','quiet small'):''}${button('theme-open','配色','','quiet small')}${button('presentation-open','字号与指引','settings','quiet small')}${button('recover-guide','找回指引','book','quiet small')}${button('pin',pinned?'取消置顶':'置顶窗口','pin','quiet small')}${typeof saved.preferences.sidebarCollapsed==='boolean'?button('sidebar-restore-auto','侧边栏：恢复自动折叠','','quiet small'):''}<button class="btn quiet small" data-action="navigate" data-route="settings">资料 ${e(data.version)} · 查看状态</button></div></details></div>`;}
 function myPreparation(){return preparationContext().own;}
 function preparationContext(){return createPreparationContext({data,client,slots,ownRole:taskOwnRole(),guideSelection,activePlan:activeCreativePlan,catalogChoice:saved.draft?.catalogChoice,lastTaskSelection,
  preview:companionPreview,intent:currentPickIntent(),pendingIntent:pendingIntentPreparation,pendingPlanId:pendingIntentPlanId,recall:rememberedPreparation});}
@@ -2045,6 +2136,7 @@ async function performSync(manual=true,fresh=false){
  finally{scheduleRoomPublish();if(previousPhase==='ChampSelect'&&client.phase!=='ChampSelect')cancelRecommendation();if(newGame||previousRecommendation!==recommendationKey(recommendationInput())){markResultStale();cancelRecommendation();results=[];offset=0;changed=true;}changed=runeAppliedKeys.observe(client)||changed;await saveChain;syncing=false;manualSyncing=false;if(manual||changed||before!==clientRenderIdentity(client)){
   // A background status tick must not replace an active search field while typing.
   if(dragPick)pendingDragRender=true;else if(manual||activeAppSelect||windowLayout.docked&&changed||!document.activeElement?.matches('input,select'))render();
+  else if(!windowLayout.docked)refreshMainSidebar();
   if(buildView&&(renderedBuildContext!==buildSelectionContext(buildView.build)||previousMatchups!==matchupContext()))renderBuild();
  }}
  refreshClientClock();queueCompanionRecommendation();prefetchRankedDraft().catch(()=>{});if(sharedClient?.receivedAt&&sharedClient.receivedAt===client.receivedAt&&sharedClient.gameDisplay===client.gameDisplay&&sharedClient.gameDisplayPending===client.gameDisplayPending)sharedClient=null;if(sharedClient)setTimeout(()=>sync(false),0);
@@ -2246,6 +2338,13 @@ document.addEventListener('click',async event=>{
   for(const button of controls)button.disabled=true;
   try{await api.gameDisplay(borderless?'borderless':'dismiss');if(borderless)toast('已保存无边框，进局时生效');}
   finally{for(const button of controls)if(button.isConnected)button.disabled=client.gameDisplayPending===true;}
+  return;
+ }
+ if(action==='sidebar-toggle'||action==='sidebar-restore-auto'){
+  if(action==='sidebar-toggle')saved.preferences.sidebarCollapsed=!sidebarCollapsed(saved.preferences.sidebarCollapsed,window.innerWidth);
+  else delete saved.preferences.sidebarCollapsed;
+  persist();render();
+  if(action==='sidebar-restore-auto')app.querySelector('.window-tools>summary')?.focus({preventScroll:true});
   return;
  }
  if(action==='theme-open'){closeOverlay();updateThemeDialog(overlay,saved.preferences.presentation);return;}
@@ -2711,7 +2810,12 @@ try{api.onHexRound?.(acceptHexRound);api.onHexScanResult?.(res=>{if(res?.slots?.
  room=await api.roomStatus?.()||null;if(room?.mode==='host')roomAddresses=await api.roomAddresses?.()||[];
  applyRoomSnapshot(room);
  roomRelayUrl=initialRelayUrl(saved.preferences.relayUrl);roomTransport=room&&room.mode!=='idle'?(room.transport==='relay'?'relay':'lan'):'relay';
- api.onRoomUpdate?.(snapshot=>{applyRoomSnapshot(snapshot);refreshPartyRange();if(windowLayout.docked||route==='draft'||route==='room')render();});
+ api.onRoomUpdate?.(snapshot=>{
+  const count=sidebarRoomCount(room);
+  applyRoomSnapshot(snapshot);refreshPartyRange();
+  if(windowLayout.docked||route==='draft'||route==='room')render();
+  else if(count!==sidebarRoomCount(room))refreshMainSidebar();
+ });
   preparations.restore(saved.preparations);guideSelection=saved.guide?.selection||null;if(guideSelection){if(!preparations.recall(guideSelection))preparations.remember(guideSelection);guideSyncBase=guideSelection;lastGuideSyncKey=buildChoiceKey(guideSelection);}
  api.onPresentation?.(value=>{saved.preferences.presentation=value;applyPresentation(value);if(overlay.querySelector('.theme-settings'))updateThemeDialog(overlay,value);else if(overlay.querySelector('.presentation-settings'))updatePresentationDialog(overlay,value);});
  api.onGuideSelection?.((selection,meta={})=>receiveGuideSelection(selection,meta.revision));

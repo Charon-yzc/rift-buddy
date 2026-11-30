@@ -46,7 +46,7 @@ function workerPages(input,{order=orderRecommendationPage}={}){
  };
 }
 const worker=input=>workerPages(input)();
-const scores=html=>[...html.matchAll(/class="lineup-fit-number"[^>]*>契合 (\d+)/g)].map(m=>Number(m[1]));
+const scores=html=>[...html.matchAll(/class="lineup-fit-number"[^>]*>契合 (?:<strong>)?(\d+)/g)].map(m=>Number(m[1]));
 const rawRoster=(ids,local=4)=>({localPlayerCellId:local,myTeam:ids.map((id,cellId)=>({cellId,assignedPosition:['TOP','JUNGLE','MIDDLE','BOTTOM','UTILITY'][cellId],championId:id?key(id):0})),actions:[],bans:[]});
 const visibleRoster=(ids,controlled=['support'])=>createSlots().map((s,i)=>({...s,champion:ids[i],party:controlled.includes(s.role),clientCellId:i}));
 

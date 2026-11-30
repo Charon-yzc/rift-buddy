@@ -19,10 +19,11 @@ test('sidebar candidate and room scores ignore a visible preview until that hero
  const room={mode:'host',ballots:true,members:[{nick:'朋友',share:{ballot:{version:1,proposal:{mode:'rift',lineup:proposed},vote:null}}}]};
  const props={data,client:live,slots,unassigned:[],scope:'party',soloRole:'bottom',style:'fun',tab:'recommend',results:[result],room};
  const before=structuredClone(slots),fit=lineupFit(proposed,recommendationDraft(slots,live.session,data.champions,{ownRole:'bottom'}),data.champions,{clientSession:live.session});
- let html=companionView(props);assert.match(html,/data-id="Lux"/);assert.doesNotMatch(html,/room-ballot-row conflict/);assert.equal((html.match(new RegExp('契合 '+fit.score+'<','g'))||[]).length,2);
+ const scores=html=>[...html.matchAll(/class="lineup-fit-number"[^>]*>契合 (?:<strong>)?(\d+)</g)].map(match=>Number(match[1]));
+ let html=companionView(props);assert.match(html,/data-id="Lux"/);assert.doesNotMatch(html,/room-ballot-row conflict/);assert.deepEqual(scores(html),[fit.score,fit.score]);
  live.session.myTeam[1].championPickIntent=0;html=companionView(props);
  const cleared=lineupFit(proposed,recommendationDraft(slots,live.session,data.champions,{ownRole:'bottom'}),data.champions,{clientSession:live.session});
- assert.doesNotMatch(html,/room-ballot-row conflict/);assert.equal((html.match(new RegExp('契合 '+cleared.score+'<','g'))||[]).length,2);assert.equal(cleared.score,fit.score);assert.deepEqual(slots,before);
+ assert.doesNotMatch(html,/room-ballot-row conflict/);assert.deepEqual(scores(html),[cleared.score,cleared.score]);assert.equal(cleared.score,fit.score);assert.deepEqual(slots,before);
  live.session.myTeam[1].championId=hero('Lux').key;live.session.myTeam[1].pickState='locked';html=companionView(props);assert.doesNotMatch(html,/class="room-ballot-row /);assert.match(html,/class="companion-candidate"/);
 });
 

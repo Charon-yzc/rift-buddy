@@ -127,7 +127,7 @@ function setup({slots=partySlots(),current=client(),incoming=client(),results=[{
   clientSyncOptions:()=>({autoArrange:true,autoParty:false}),clientRenderIdentity:()=>'',matchupContext:()=>'',publicMatchupIds:()=>[],currentRoleEvidence:()=>[],
   scheduleRoomPublish:noop,drainExternalState:noop,persist:async()=>{},reconcileCreativePlan:noop,render:noop,myPreparation:()=>null,
   companionPreparation:()=>null,currentPickIntent:()=>null,rememberedPreparation:()=>null,preservePlayerPosition:noop,closeOverlay:noop,
-  syncPreparedGuide:noop,toast:noop,refreshClientClock:noop,renderBuild:()=>{if(context.buildView)context.renderedBuildContext=context.buildSelectionContext(context.buildView.build);},invalidate:noop,
+  syncPreparedGuide:noop,toast:noop,refreshClientClock:noop,refreshMainSidebar:noop,renderBuild:()=>{if(context.buildView)context.renderedBuildContext=context.buildSelectionContext(context.buildView.build);},invalidate:noop,
   markResultStale:()=>{calls.stale++;},
   setTimeout:callback=>{const id=++nextTimer;timers.set(id,callback);return id;},clearTimeout:id=>timers.delete(id),
   showBuild:(id,role,mode,selection)=>{const opened={id,role,mode,selection};calls.opened.push(opened);if(selection?.readOnly)calls.readOnly.push(opened);context.buildView={variant:'default',conditions:[],coreIndex:0,id,role,mode,...selection,build:getBuild(hero(id),role,data,selection)};context.renderBuild();},
@@ -169,13 +169,15 @@ test('explicit sync restores its button with a focused input or select while bac
   const incoming=client(),{context:c}=setup({incoming,results:[]});await c.performSync(false,true);
   incoming.receivedAt='2026-11-11T12:00:00.000Z';c.clientRenderIdentity=value=>value.receivedAt||'';
   c.document.activeElement={tagName:focused.toUpperCase(),matches:selector=>selector.split(',').includes(focused)};
-  const readStarted=Promise.withResolvers(),finishRead=Promise.withResolvers(),renders=[];let buttonDisabled=false;
+  const readStarted=Promise.withResolvers(),finishRead=Promise.withResolvers(),renders=[];let buttonDisabled=false,sidebarUpdates=0;
   c.render=()=>{buttonDisabled=c.manualSyncing;renders.push(c.manualSyncing);};
+  c.refreshMainSidebar=()=>{sidebarUpdates++;};
   c.api.client=async()=>{readStarted.resolve();await finishRead.promise;return structuredClone(incoming);};
   const operation=c.performSync(manual,true);await readStarted.promise;
   assert.equal(c.syncing,true);assert.equal(buttonDisabled,manual);assert.deepEqual(renders,manual?[true]:[]);
   finishRead.resolve();await operation;
   assert.equal(c.syncing,false);assert.equal(buttonDisabled,false);assert.deepEqual(renders,manual?[true,false]:[]);
+  assert.equal(sidebarUpdates,manual?0:1,'background sync can update the sidebar without repainting the focused field');
   assert.equal(c.client.receivedAt,incoming.receivedAt);
  }
 });

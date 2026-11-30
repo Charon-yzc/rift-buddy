@@ -9,7 +9,7 @@ import {preparationEquipment} from '../src/core/complete-gear.mjs';
 import {createPreparationStore,recallPreparation} from '../src/core/preparation.mjs';
 import {createSlots,recommend} from '../src/core/recommend.mjs';
 import {companionView,companionPlanView,readOnlyConfigurationAction} from '../src/companion-view.mjs';
-import {clientPreparationPlan,clientPreparationKey} from '../src/client-preparation-view.mjs';
+import {clientPreparationControls,clientPreparationPlan,clientPreparationKey} from '../src/client-preparation-view.mjs';
 import {preparationProgressView} from '../src/preparation-progress-view.mjs';
 import {captureCreativePlan,creativeMemberCombo,creativeComboContext} from '../src/core/creative-plan.mjs';
 const data=JSON.parse(await fs.readFile('tests/fixtures/snapshot-16.20/game.json'));
@@ -227,20 +227,36 @@ test('configuration shows current plus two whole alternatives before optional de
  assert.ok(warned.indexOf('原选择不可用 &lt;mock&gt;')>warned.indexOf('来源与版本'));assert.match(warned,/旧版参考/);
 });
 
-test('configuration keeps the actual receipt without recommendation controls and comparison hides only a successful receipt',()=>{
+test('rift champ select docks one preparation receipt across tabs, including during comparison',()=>{
  const prepared={selection:base,build:build(base),own:{id:base.id,role:base.role,positionKnown:true}};
  const client={connected:true,phase:'ChampSelect',mode:{id:'rift'},session:{gameId:'73001',localPlayerCellId:0,myTeam:[{cellId:0,championId:hero(base.id).key}],actions:[]}};
  const key=clientPreparationKey(client,clientPreparationPlan(data,prepared)),steps=Object.fromEntries(['hover','runes','spells','items'].map(step=>[step,{status:'done'}]));
  const statuses=new Map([[key,{complete:true,steps}]]),taskControls=preparationProgressView({data,client,plan:prepared,statuses,available:true,compact:true});
- const props={data,client,slots:createSlots(),unassigned:[],scope:'solo',soloRole:'top',style:'fun',results:[],preparation:prepared,taskPlan:prepared,taskControls};
+ const configurationStatus=plan=>({clientControls:clientPreparationControls({data,client,plan,statuses,view:'companion',available:true})});
+ const props={data,client,slots:createSlots(),unassigned:[],scope:'solo',soloRole:'top',style:'fun',results:[],preparation:prepared,taskPlan:prepared,taskControls,configurationStatus:configurationStatus(prepared)};
  const plan=companionView({...props,tab:'plan'}),persistent=plan.slice(plan.indexOf('<div class="companion-persistent"'),plan.indexOf('<main class="companion-content"'));
- assert.equal((persistent.match(/data-preparation-step=/g)||[]).length,0,'Configuration starts with the actual build, not a duplicate hero/receipt card');assert.doesNotMatch(persistent,/data-action="draft-style"|data-action="draft-scope"/);
+ assert.equal((persistent.match(/data-preparation-step=/g)||[]).length,0);assert.doesNotMatch(persistent,/data-action="draft-style"|data-action="draft-scope"/);
  const unknown=companionView({...props,tab:'plan',soloRole:'',preparation:{...prepared,own:{...prepared.own,positionKnown:false}}});assert.match(unknown,/<select id="configuration-role"/);assert.doesNotMatch(unknown,/<select id="configuration-role"[^>]*disabled/);
- assert.equal((companionView({...props,tab:'recommend',taskComparing:true}).match(/data-preparation-step=/g)||[]).length,0);
- assert.equal((companionView({...props,tab:'recommend',taskComparing:false}).match(/data-preparation-step=/g)||[]).length,0,'Selection keeps receipts in My Configuration');
+ for(const [tab,taskComparing] of [['recommend',true],['recommend',false],['plan',false],['room',false],['team',false],['rankings',false]]){
+  const html=companionView({...props,tab,taskComparing});
+  const dock=html.indexOf('<aside class="companion-preparation-dock"'),footer=html.indexOf('<footer class="companion-footer"');
+  assert.ok(html.indexOf('</main>')<dock&&dock<footer);
+  assert.equal((html.match(/data-preparation-step=/g)||[]).length,4);
+  assert.ok(html.slice(dock,footer).includes(taskControls),'The dock carries the original receipt and its actions');
+ }
+ assert.doesNotMatch(plan,/class="configuration-receipt"/);
+ assert.match(plan,/进游戏后在商店装备集选择“开黑搭子”/);
+ const previewSelection={...base,id:'Graves',role:'jungle'},preview={selection:previewSelection,build:build(previewSelection),preview:true};
+ statuses.set(clientPreparationKey(client,clientPreparationPlan(data,preview)),{complete:true,steps});
+ const other=companionView({...props,tab:'plan',plan:preview,configurationStatus:configurationStatus(preview)});
+ assert.match(other.slice(other.indexOf('<main'),other.indexOf('</main>')),/class="configuration-receipt"/);
  statuses.set(key,{complete:false,steps:{...steps,runes:{status:'failed',message:'符文写入未完成 <mock>'}}});
- const failureControls=preparationProgressView({data,client,plan:prepared,statuses,available:true,compact:true}),failure=companionView({...props,tab:'recommend',taskComparing:true,taskControls:failureControls});
- assert.equal((failure.match(/data-preparation-step=/g)||[]).length,0);assert.doesNotMatch(failure,/data-action="client-prepare"/);assert.match(failure,/data-tab="plan"/);
+ const failureControls=preparationProgressView({data,client,plan:prepared,statuses,available:true,compact:true}),failure=companionView({...props,tab:'plan',taskControls:failureControls,configurationStatus:configurationStatus(prepared)});
+ assert.equal((failure.match(/data-preparation-step=/g)||[]).length,4);
+ const dock=failure.slice(failure.indexOf('<aside class="companion-preparation-dock"'),failure.indexOf('<footer class="companion-footer"'));
+ assert.ok(dock.includes(failureControls));assert.match(dock,/data-preparation-step="runes" data-step-status="failed"/);
+ assert.match(dock,/符文写入未完成 &lt;mock&gt;/);assert.match(dock,/data-action="client-prepare"[^>]*data-plan="Volibear:top:rift"/);assert.match(dock,/重新执行整套/);
+ assert.doesNotMatch(companionView({...props,tab:'recommend',client:{...client,phase:'Lobby'}}),/companion-preparation-dock/);
 });
 
 test('roster badges distinguish assistant arrangements from public hover, selection and lock',()=>{

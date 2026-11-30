@@ -3,7 +3,7 @@ import {ROLES} from './core/rules.mjs';
 import {partyRoleConflicts} from './core/party-range.mjs';
 import {buildSourceLabel} from './core/build-source.mjs';
 
-export function pregameControls({scope='party',style='balanced',ownRole='',slots=[],room=null,party=null,partyRangeMode='auto',compact=false,moreContent='',preselection=null,preselectionHero='',includePreselected=false,busy=false,ranked=false}={}){
+export function pregameControls({scope='party',style='balanced',ownRole='',slots=[],room=null,party=null,partyRangeMode='auto',compact=false,moreContent='',moreLabel='更多',preselection=null,preselectionHero='',includePreselected=false,busy=false,ranked=false}={}){
  const selectedStyle=['balanced','fun','wild'].includes(style)?style:'balanced';
  const styleHints={balanced:'常规位置，优先容易执行的配合',fun:'优先明确的技能联动',wild:'优先非常规路线与特殊搭配'};
  const conflicts=partyRoleConflicts(party);
@@ -23,7 +23,7 @@ export function pregameControls({scope='party',style='balanced',ownRole='',slots
    <div class="pregame-styles" role="group" aria-label="推荐风格">${[['balanced','稳妥'],['fun','娱乐'],['wild','花活']].map(([id,label])=>choice('draft-style','style',id,label,selectedStyle===id,`title="${styleHints[id]}"`)).join('')}</div>
    <label class="pregame-style-select"><select id="companion-style" class="select" aria-label="推荐风格" title="${styleHints[selectedStyle]}">${[['balanced','稳妥'],['fun','娱乐'],['wild','花活']].map(([id,label])=>`<option value="${id}" ${selectedStyle===id?'selected':''}>${label}</option>`).join('')}</select></label>
    ${ranked?'':`<label class="pregame-intent-toggle" title="开启后，客户端已选但尚未锁定的英雄也参与搭配；锁定英雄始终参与"><input id="include-preselected" type="checkbox" role="switch" ${includePreselected?'checked':''} /><span>参考预选</span></label>`}
-   <details class="pregame-more" data-companion-disclosure="pregame-options"><summary>更多</summary><div class="pregame-more-content"><div class="pregame-scopes" role="group" aria-label="开黑推荐范围">${[['party','自动参考范围'],['context','参考全队']].map(([id,label])=>choice('draft-scope','scope',id,label,scope===id)).join('')}</div>${button('task-members','调整开黑成员','','pregame-members',`aria-label="成员与开黑位置${partyCount?`，已标记 ${partyCount} 个位置`:''}" title="${unlocatedSelf?'未读取到组队大厅，请选择预选位置；开黑成员可手动标记':(lobbyCount?`游戏组队 ${lobbyCount} 人；`:'')+'点击调整推荐范围'}"`)}${button('draft-filters','英雄池与偏好','','pregame-preferences')}${compact?'':button('room-focus',roomLabel,'',`pregame-room${joined?' is-connected':''}`)}${moreContent}</div></details>
+   <details class="pregame-more" data-companion-disclosure="pregame-options"><summary>${e(moreLabel)}</summary><div class="pregame-more-content"><div class="pregame-scopes" role="group" aria-label="开黑推荐范围">${[['party','自动参考范围'],['context','参考全队']].map(([id,label])=>choice('draft-scope','scope',id,label,scope===id)).join('')}</div>${button('task-members','调整开黑成员','','pregame-members',`aria-label="成员与开黑位置${partyCount?`，已标记 ${partyCount} 个位置`:''}" title="${unlocatedSelf?'未读取到组队大厅，请选择预选位置；开黑成员可手动标记':(lobbyCount?`游戏组队 ${lobbyCount} 人；`:'')+'点击调整推荐范围'}"`)}${button('draft-filters','英雄池与偏好','','pregame-preferences')}${compact?'':button('room-focus',roomLabel,'',`pregame-room${joined?' is-connected':''}`)}${moreContent}</div></details>
   </div>
  ${conflicts.length?`<p class="pregame-conflict" role="status">${conflicts.map(id=>ROLES.find(role=>role.id===id).name).join('、')}意向重复，请协商分路</p>`:''}</section>`;
 }

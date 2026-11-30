@@ -99,7 +99,7 @@ async function run(){
  const beforeThemeWrites=writes,modules=await js(side,'window.buddy.bootstrap().then(b=>b.state.preferences.presentation.guideModules)');
  const beforeThemeDraft=await js(side,'window.buddy.bootstrap().then(b=>b.state.draft)');
  await js(side,'window.buddy.presentation({field:"textScale",value:1.1})');
- await click(side,'.companion-navigation-more>summary');await click(side,'.companion-navigation-more [data-action=theme-open]');
+ await click(side,'.companion-header-menu>summary');await click(side,'.companion-header-menu [data-action=theme-open]');
  const rgb=color=>'rgb('+color.slice(1).match(/../g).map(n=>parseInt(n,16)).join(', ')+')';
  for(const theme of THEMES){
   if(theme.group==='other'&&!await js(side,'document.querySelector(".theme-other").open'))await click(side,'.theme-other>summary');

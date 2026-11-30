@@ -30,6 +30,14 @@ const icons={
  download:'<path d="M12 3v12m-5-5 5 5 5-5M5 17v4h14v-4"/>',
  upload:'<path d="M12 17V5m-5 5 5-5 5 5M5 17v4h14v-4"/>',
  panel:'<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16M6 12h6m-3-3 3 3-3 3"/>',
+ live:'<circle cx="12" cy="12" r="2.6"/><path d="M8 8a5.7 5.7 0 0 0 0 8M16 8a5.7 5.7 0 0 1 0 8M5 5a10 10 0 0 0 0 14M19 5a10 10 0 0 1 0 14"/>',
+ history:'<path d="M3.5 12a8.5 8.5 0 1 0 2.6-6.1L3.5 8.5"/><path d="M3.5 3.5v5h5M12 7.5V12l3 2"/>',
+ rune:'<circle cx="12" cy="12" r="8.5"/><path d="M12 5.5v13M8 9.5l4 3 4-3M8.5 15h7"/>',
+ podium:'<path d="M9 21v-8h6v8M3 21v-5h6M15 21v-3h6v3M2 21h20"/><path d="m12 3 1.2 2.4 2.6.4-1.9 1.8.5 2.6-2.4-1.3-2.4 1.3.5-2.6-1.9-1.8 2.6-.4L12 3Z"/>',
+ patch:'<path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5M9.5 13h5M12 10.5v5M9.5 18h5"/>',
+ database:'<ellipse cx="12" cy="5.5" rx="7.5" ry="2.8"/><path d="M4.5 5.5v13c0 1.5 3.4 2.8 7.5 2.8s7.5-1.3 7.5-2.8v-13M4.5 12c0 1.5 3.4 2.8 7.5 2.8s7.5-1.3 7.5-2.8"/>',
+ collapse:'<path d="m11 17-5-5 5-5M18 17l-5-5 5-5"/>',
+ uncollapse:'<path d="m13 17 5-5-5-5M6 17l5-5-5-5"/>',
 };
 export const icon=(name,cls='')=>`<svg class="icon ${cls}" viewBox="0 0 24 24" aria-hidden="true">${icons[name]||icons.spark}</svg>`;
 // Client role geometry from CommunityDragon 16.20, rcp-fe-lol-champ-select/svg.

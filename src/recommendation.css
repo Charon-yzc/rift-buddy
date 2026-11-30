@@ -145,7 +145,6 @@ body:has(.recommendation-ui,.recommendation-app) #overlay-root :is(button,input,
 .recommendation-ui .companion-footer {border-color:var(--rb-line);background:var(--rb-panel);color:var(--rb-muted);padding:2px 12px}
 .recommendation-ui .companion-footer-line {min-height:24px}
 .recommendation-ui .companion-client-state {display:flex;align-items:center;gap:3px}
-.recommendation-ui .companion-footer-menu>summary {min-height:24px;padding:2px 5px}
 .client-connection-control {display:inline-flex;align-items:center;gap:3px;white-space:nowrap}
 .recommendation-ui .client-connection-indicator {display:inline-grid;place-items:center;flex:none;width:24px;height:24px;min-width:24px;min-height:24px;padding:0;border:0;border-radius:50%;background:transparent;color:#79dbc0}
 .client-connection-indicator.disconnected {color:#f18288}
@@ -154,9 +153,7 @@ body:has(.recommendation-ui,.recommendation-app) #overlay-root :is(button,input,
 .client-connection-indicator:hover {background:color-mix(in srgb,currentColor 12%,transparent)}
 .client-connection-indicator:disabled {opacity:1}
 .recommendation-ui .companion-footer-line,
-.recommendation-ui .companion-client-state,
-.recommendation-ui .companion-footer-menu>summary {color:var(--rb-muted);font-size:calc(12px * var(--text-scale))}
-.recommendation-ui .companion-footer-menu>div {background:var(--rb-panel);border-color:var(--rb-line)}
+.recommendation-ui .companion-client-state {color:var(--rb-muted);font-size:calc(12px * var(--text-scale))}
 .recommendation-ui .room-ballot-row {border-color:var(--rb-line);background:var(--rb-panel)}
 .recommendation-ui .companion-incoming-wrap {border-color:var(--rb-line)}
 .recommendation-ui .room-ballot-board>header h3 {color:var(--rb-ink);font-size:var(--ui-text);font-weight:650}
@@ -211,17 +208,9 @@ body:has(.recommendation-ui,.recommendation-app) #overlay-root :is(button,input,
 .recommendation-app .brand-mark {width:32px;height:32px;flex-shrink:0;background:none;transform:none;border-radius:0}
 .recommendation-app .brand-name {font-size:17px;letter-spacing:.4px}
 .recommendation-app .brand-en {font-size:10px;letter-spacing:1.6px;color:var(--rb-subtle);margin-top:2px}
-.recommendation-app .nav-item {min-height:40px;padding:9px 10px;gap:10px;margin:3px 0;border-radius:5px;font-size:var(--ui-small);color:var(--rb-muted);background:transparent}
-.recommendation-app .nav-item:hover {color:var(--rb-ink);background:var(--rb-panel)}
-.recommendation-app .nav-item.active {background:var(--rb-tint);color:var(--rb-accent);box-shadow:inset 2px 0 var(--rb-accent)}
-.recommendation-app .nav-item.active svg {color:var(--rb-accent)}
-.recommendation-app .nav-item .badge {margin-left:auto;background:var(--rb-panel);color:var(--rb-muted);font-size:11px}
-.navigation-secondary {border-top:1px solid var(--rb-line);padding-top:10px;margin-top:12px}
-.recommendation-app .sidebar>.brand,.recommendation-app .sidebar-bottom {flex-shrink:0}
+.recommendation-app .sidebar-bottom {flex-shrink:0}
 .recommendation-app .sidebar>nav {flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain}
 .recommendation-app :is(.room-workspace-heading,.draft-compare-header).actions-only {justify-content:flex-end}
-.recommendation-app .sidebar-footer {color:var(--rb-subtle);font-size:calc(11px * var(--text-scale));padding:10px 7px 0;flex-wrap:wrap;line-height:1.5}
-.recommendation-app .status-dot.connected {background:var(--rb-success);box-shadow:none}
 .recommendation-app .topbar {height:48px;flex-shrink:0;padding:0 24px;background:var(--rb-bg);border-color:var(--rb-line);justify-content:flex-end}
 .recommendation-app .topbar .btn {min-height:32px;font-size:calc(12px * var(--text-scale));color:var(--rb-muted);background:transparent;border-color:transparent}
 .recommendation-app .topbar [data-action=companion-attach] {border-color:var(--rb-line);background:var(--rb-panel);color:var(--rb-ink)}

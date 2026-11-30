@@ -464,7 +464,7 @@ async function run(){
   const before=structuredClone((await state()).draft),writeCount=writes.length;
   side=windows.find(window=>!window.isDestroyed()&&window.webContents.getURL().includes('surface=companion'));
   await click(side,'[data-action=companion-tab][data-tab=recommend]');
-  for(const [window,menu,other] of [[main,'.window-tools','.pregame-more'],[side,'.companion-navigation-more','.pregame-more']]){
+  for(const [window,menu,other] of [[main,'.window-tools','.pregame-more'],[side,'.companion-header-menu','.pregame-more']]){
    await js(window,`document.querySelector('${menu}>summary').click()`);await delay(60);
    await js(window,`document.querySelector('${other}>summary').click()`);await delay(60);
    assert.equal(await js(window,`document.querySelector('${menu}').open`),false,'Opening a second menu left the previous popup open');

@@ -75,8 +75,7 @@
 .companion-eligibility{margin:4px 0}.companion-eligibility .pick-eligibility{margin:4px 0;font-size:calc(12px * var(--text-scale))}
 .companion-content>.pick-eligibility{margin:0 0 8px;padding:7px;font-size:calc(12px * var(--text-scale));line-height:1.5}
 .companion-chosen{border:0;border-top:1px solid #293443;border-radius:0;padding:4px 0;background:transparent;margin:4px 0}.companion-chosen .companion-members{margin-top:8px}
-.companion-footer-line{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.companion-footer-line>.companion-ready{flex:1}.companion-footer-menu>summary{cursor:pointer;font-size:calc(11px * var(--text-scale));color:#aebfd0;padding:4px 0}
-.companion-footer-menu>div{position:absolute;bottom:100%;right:10px;display:grid;gap:5px;min-width:170px;padding:10px;border:1px solid #425b50;background:#15241f;border-radius:6px;box-shadow:0 4px 18px #0007;z-index:4}
+.companion-footer-line{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.companion-footer-line>.companion-ready{flex:1}
 .companion-incoming{border-left:2px solid #8ec8ad;padding-left:8px;margin:0 0 8px;overflow-wrap:anywhere}.companion-incoming-head{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:calc(12px * var(--text-scale))}.companion-incoming-head>b{min-width:0}.companion-incoming-head .btn{flex-shrink:0;padding:5px 7px}
 .companion-incoming-champs{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:5px;margin:5px 0}.companion-incoming-champs .room-champ{display:flex;flex-direction:column;align-items:center;gap:3px;padding:2px;background:transparent;color:#dce8e3;min-width:0;font-size:calc(10px * var(--text-scale));line-height:1.45;overflow-wrap:anywhere}.companion-incoming-champs .portrait{width:26px;height:26px}.companion-incoming>small{font-size:calc(10px * var(--text-scale));line-height:1.5;color:#9eb4c6;display:block}
 .companion-roster-hero,.companion-incoming-champs button{transition:background-color .12s ease}.companion-incoming-champs button:hover{background:#21372d}.companion-incoming-champs button:focus-visible{outline:2px solid #b2edcb}
@@ -204,8 +203,7 @@
 .sidebar-focused .companion-footer{flex:none;padding:5px 12px;border-top:1px solid #2e4739;background:#122119}
 .sidebar-focused .companion-footer-line{gap:8px;flex-wrap:nowrap;min-height:32px}
 .sidebar-focused .companion-client-state{flex:1;min-width:0;font-size:calc(13px * var(--text-scale,1));line-height:1.4;color:#a5bfae}
-.sidebar-focused .companion-footer .btn,.sidebar-focused .companion-footer-menu>summary{min-height:32px;padding:5px 7px;font-size:calc(13px * var(--text-scale,1))}
-.sidebar-focused .companion-footer-menu>div{z-index:30;gap:5px}
+.sidebar-focused .companion-footer .btn{min-height:32px;padding:5px 7px;font-size:calc(13px * var(--text-scale,1))}
 @media(max-height:650px){.sidebar-focused .companion-persistent{flex:0 1 auto;max-height:calc(100dvh - 275px)}.sidebar-focused .companion-content{min-height:min(150px,35dvh)}.sidebar-focused .companion-header{min-height:38px}.sidebar-focused .companion-team-compact .companion-roster-hero{min-height:74px}}
 
 .sidebar-focused .companion-roster-hero{position:relative}
