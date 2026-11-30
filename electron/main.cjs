@@ -239,9 +239,13 @@ async function boot(){
   canActivate:()=>feedIdle&&!updating&&!applyingRunes&&!importingItemSet&&!catalogStore.isMutating(),
   prepare:(value,current,{historicalRift=false}={})=>{const staged=catalogStore.prepareCommunity(value?.catalog||null,value?.patch,current,{signedReceipt:true,historicalRift});return ()=>{staged.commit();current.catalog=staged.catalog;current.catalogInfo=staged.info;current.communityHexRoutes=value?.hexRoutes||null;communityChanged=true;};},onChange:publishCommunity});
  publishCommunity(communityFeed.summary());
+ const {createHexRankingsCache}=await import('../services/hex-rankings-feed.mjs');
+ const hexRankingsCache=createHexRankingsCache({root:path.join(storeRoot,'data'),getData:()=>data,onUpdate:()=>publishData(['hexRankings','hexRankingsSource'])});
+ const {createPairsFeedSync}=await import('../services/pairs-feed.mjs');
+ const pairsFeedSync=createPairsFeedSync({root:path.join(storeRoot,'data'),getData:()=>data,onUpdate:()=>publishData(['pairStatistics'])});
  const checkStructuredStatistics=async options=>{const info=await generation.check(options);return !generation.hasAccepted()&&info.phase==='offline'&&legacyFeed?legacyFeed.check(options):info;};
  const dataFeed={summary:()=>!generation.hasAccepted()&&['idle','offline'].includes(generation.summary().phase)?legacyFeed?.summary()||generation.summary():generation.summary(),
-  check:async options=>{const [info]=await Promise.all([checkStructuredStatistics(options),communityFeed.check(options)]);return info;},
+  check:async options=>{const [info]=await Promise.all([checkStructuredStatistics(options),communityFeed.check(options),hexRankingsCache.check(options).catch(()=>null),pairsFeedSync.check(options).catch(()=>null)]);return info;},
   activate:async()=>{await generation.activate();if(!generation.hasAccepted()&&generation.summary().phase!=='pending')legacyFeed?.activate();communityFeed.activate();}};
  data.dataFeed=dataFeed.summary();
  for(const [key,value] of Object.entries(data))sharedDataFields.set(key,value);
@@ -517,7 +521,11 @@ async function boot(){
   guideRefresh.set(key,{pending:true,attemptedAt:Date.now()});guide.publish();
   refreshBuild(s.id,role).then(()=>guideRefresh.set(key,{pending:false,attemptedAt:Date.now()})).catch(error=>guideRefresh.set(key,{pending:false,attemptedAt:Date.now(),error:error.message})).finally(()=>guide.publish());
  };
- afterBaseChange=refreshPreparedBuild;
+ afterBaseChange=()=>{
+  refreshPreparedBuild();
+  hexRankingsCache.check({force:true}).catch(()=>null);
+  pairsFeedSync.check({force:true}).catch(()=>null);
+ };
  const resetHexGuideRound=(current,expected)=>{
   const record=hexGuideRecord(current?.selection);if(!record)return;
   if(expected?.context!==record.context||expected?.revision!==record.revision)throw Error('本局强化记录已变化，请按当前页面重试');
@@ -1354,7 +1362,7 @@ async function boot(){
    // base replacement. Revalidate only the accepted overlay while updating is
    // still set; a newer pending snapshot keeps its normal activation gate.
    data=prepared.data;data.gameBaseIdentity=generationBaseIdentity(data);generation.noteManual(data,token,{notify:false});data.dataFeed=dataFeed.summary();communityFeed.reconcile({restore:true,notify:false});data.communityFeed=communityFeed.summary();communityChanged=false;catalogCore.configureCatalog(data.catalog);publishedBase=data;
-   publishData(Object.keys(data),true);guide.publish();refreshPreparedBuild();return {data,imageCache:prepared.imageCache,dataRevision};
+   publishData(Object.keys(data),true);guide.publish();typeof afterBaseChange==='function'?afterBaseChange():refreshPreparedBuild();return {data,imageCache:prepared.imageCache,dataRevision};
   }finally{await fs.unlink(pendingSnapshot).catch(()=>{});updating=false;}
  });
  guard('check-data-feed',async()=>dataResult(await dataFeed.check({force:true})));

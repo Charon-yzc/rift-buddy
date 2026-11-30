@@ -16,7 +16,7 @@ const protocolStatus=manifest=>({protocol:manifest?.schema??null,coverage:manife
 // prepare performs all awaited derivation without mutating active data.
 // replace is a synchronous, non-throwing reference assignment by the owner.
 export function preserveGameContext(getData,data=getData()){
- const semantic=key=>!['dataFeed','communityFeed'].includes(key),entries=Object.entries(data).filter(([key])=>semantic(key)),base=generationBaseIdentity(data),catalog=JSON.stringify(data.catalog);
+ const semantic=key=>!['dataFeed','communityFeed','hexRankings','hexRankingsSource'].includes(key),entries=Object.entries(data).filter(([key])=>semantic(key)),base=generationBaseIdentity(data),catalog=JSON.stringify(data.catalog);
  return ()=>getData()===data&&Object.keys(data).filter(semantic).length===entries.length&&entries.every(([key,value])=>data[key]===value)&&JSON.stringify(data.catalog)===catalog&&generationBaseIdentity(data)===base;
 }
 export async function createDataGenerationCache({root,getData,prepare,replace,getContext=()=>null,canActivate=()=>false,manualBase=null,onChange=()=>{},restoreAtStartup=true,download=downloadDataGeneration,keys=DATA_FEED_KEYS,clock=()=>Date.now(),write=atomicJSON,promote=renameSync}){
@@ -84,7 +84,7 @@ export async function createDataGenerationCache({root,getData,prepare,replace,ge
    try{
     for(let attempt=0;;attempt++)try{
      let protocol=3,bytes;
-     try{bytes=await download('/v3/latest.json',{limit:GENERATION_MAX_MANIFEST});}
+     try{bytes=await download('/v3/latest.json',{limit:GENERATION_MAX_MANIFEST});if(!Buffer.isBuffer(bytes)&&!(bytes instanceof Uint8Array))throw Object.assign(Error('unavailable v3'),{status:404});}
      catch(error){if(download===downloadDataGeneration&&![404,410].includes(error?.status))throw error;protocol=2;bytes=await download('/v2/latest.json',{limit:GENERATION_MAX_MANIFEST});}
      if(bytes.length>GENERATION_MAX_MANIFEST)throw Error('整套资料清单过大');
      const envelope=JSON.parse(bytes),manifest=verifyGenerationEnvelope(envelope,{keys});future(manifest);currentVersion(manifest);

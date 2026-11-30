@@ -16,6 +16,8 @@ import {buildSourceKey,preferBuildReference,selectBuildSource} from '../src/core
 import {validateCatalog} from '../src/core/catalog.mjs';
 import {mergeHexPoolEvidence} from '../src/core/hex-pool-evidence.mjs';
 import {preferredPatchNotes} from '../src/core/patch-notes.mjs';
+import {loadCachedHexRankings} from './hex-rankings-feed.mjs';
+import {deriveLocalHexRankings} from '../src/core/hex-rankings.mjs';
 
 export async function readManualBase(root){
  try{const bytes=await fs.readFile(path.join(root,'game.json'));const game=JSON.parse(bytes);if(!validSnapshot(game))return null;return {token:feedHash(bytes),version:game.version,baseHash:generationBaseIdentity(game)};}catch{return null;}
@@ -59,6 +61,13 @@ export async function createGameDataPreparer({bundleRoot,localRoot,catalogSummar
   next.imageOverrides={...Object.fromEntries(entries.filter(([key])=>!bundledKeys.has(key))),...cached.overrides};
   const summary=catalogSummary(next);next.catalog=validateCatalog(summary.catalog);next.catalogInfo=summary.info;
   next.communityHexRoutes=current.patch===next.patch?current.communityHexRoutes||null:null;
+  const signedHexRankings=await loadCachedHexRankings(localRoot,next);
+  const derivedHexRankings=signedHexRankings?null:deriveLocalHexRankings(next);
+  if(derivedHexRankings){
+   const {localDerived,...payload}=derivedHexRankings;
+   next.hexRankings=payload;
+  }else next.hexRankings=signedHexRankings;
+  next.hexRankingsSource=signedHexRankings?'signed':derivedHexRankings?'local':null;
   return {data:next,imageCache:{saved:cached.saved,failed:cached.failed}};
  };
 }

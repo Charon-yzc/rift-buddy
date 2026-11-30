@@ -4,7 +4,7 @@ import {DATA_FEED_ORIGIN} from './data-feed.mjs';
 // A domain-specific network failure may use the other fixed name; returned
 // bytes are still authenticated by the owning cache, without signature retries.
 export const SIGNED_FEED_ORIGINS=Object.freeze([DATA_FEED_ORIGIN,'https://rift-buddy-data.3-27-57-181.sslip.io']);
-const allowed=/^\/(?:v[23]\/(?:latest\.json|assets\/[a-f0-9]{64}\.json\.gz)|v1\/(?:patches\/[1-9]\d{0,2}\.[1-9]\d{0,2}\/latest\.json|assets\/[a-f0-9]{64}\.json\.gz)|community\/v1\/(?:latest\.json|assets\/[a-f0-9]{64}\.json\.gz)|national\/v1\/latest\.json)$/;
+const allowed=/^\/(?:v[23]\/(?:latest\.json|assets\/[a-f0-9]{64}\.json\.gz)|v1\/(?:patches\/[1-9]\d{0,2}\.[1-9]\d{0,2}\/latest\.json|assets\/[a-f0-9]{64}\.json\.gz)|community\/v1\/(?:latest\.json|assets\/[a-f0-9]{64}\.json\.gz)|national\/v1\/latest\.json|hex-rankings\/v1\/latest\.json|pairs\/v1\/(?:latest\.json|assets\/[a-f0-9]{64}\.json\.gz))$/;
 let preferred=null;
 const timeoutError=()=>Object.assign(Error('资料下载超时，继续使用本地资料'),{name:'TimeoutError'});
 const cancelBody=body=>{try{body?.cancel().catch(()=>{});}catch{}};
