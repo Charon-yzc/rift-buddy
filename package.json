@@ -23,6 +23,7 @@
     "community:discover": "node scripts/community-intake.mjs --discover",
     "community:intake": "node scripts/community-intake.mjs",
     "community:video": "node scripts/extract-video-playstyles.mjs",
+    "community:auto-sync": "node scripts/sync-community-videos.mjs",
     "package": "node scripts/package.mjs",
     "catalog:audit": "node scripts/audit-catalog.mjs",
     "catalog:validate": "node scripts/validate-catalog.mjs",

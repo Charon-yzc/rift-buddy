@@ -82,6 +82,10 @@ test('rejects skin shop videos even when tagged with Hex ARAM and a champion', (
   assert.equal(extractCommunityEntities({ title, tags: ['海克斯大乱斗', '烬'] }, index), null);
 });
 
+test('rejects unrelated games that mention Hex ARAM', () => {
+  assert.equal(isTftOrNoise('我看洛克王国迟早要迎来自己的海克斯大乱斗'), true);
+});
+
 test('matches short ASCII champion aliases only at word boundaries', () => {
   for (const title of ['confirm', 'freeze', 'json', 'xmf', 'mfx', 'xjs', 'jsx']) {
     const { hero, heroes } = extractCommunityEntities({ title }, index);

@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { extractPatchMention, isTftOrNoise } from '../src/core/community-extractor.mjs';
@@ -13,7 +13,7 @@ import {
 const MAX_TRANSCRIPT_CHARS = 12_000;
 const MAX_OUTPUT_BYTES = 128_000;
 const MAX_PLAYS = 12;
-const RUNNER_TIMEOUT_MS = 90_000;
+const RUNNER_TIMEOUT_MS = 120_000;
 const MODES = ['hex', 'rift', 'mixed', 'unknown'];
 const ROLES = ['top', 'jungle', 'mid', 'bottom', 'support'];
 const STAT_CLAIM = /[%％]|百分之|胜率|登场率|选取率|禁用率|样本量|\b(?:win|pick|play|ban)[\s-]*rate\b|\d\s*(?:局|场|games\b|wins\b)/iu;
@@ -271,29 +271,51 @@ function codexExecutable() {
       path.join(packageDir, 'node_modules', '@openai', `codex-win32-${process.arch}`, vendor),
       path.join(directory, 'node_modules', '@openai', `codex-win32-${process.arch}`, vendor),
     ];
-    const executable = candidates.find(existsSync);
+    const executable = candidates.find(fs.existsSync);
     if (executable) return executable;
   }
   throw Error('Codex executable was not found');
 }
 
-function runCodex(prompt) {
+function executeCodex(executable, args, options, prompt) {
   return new Promise((resolve, reject) => {
-    const args = [
-      'exec', '--sandbox', 'read-only', '--ephemeral', '--skip-git-repo-check', '--color', 'never',
-      '-c', 'approval_policy="never"', '-c', 'web_search="disabled"', '-c', 'mcp_servers={}',
-      '--disable', 'shell_tool', '--disable', 'hooks', '--disable', 'plugins',
-      '--disable', 'apps', '--disable', 'browser_use', '--disable', 'multi_agent_v2', '-',
-    ];
-    const child = execFile(codexExecutable(), args, {
-      cwd: tmpdir(), windowsHide: true, timeout: RUNNER_TIMEOUT_MS, maxBuffer: MAX_OUTPUT_BYTES,
-    }, (error, stdout) => {
+    const child = execFile(executable, args, options, (error, stdout) => {
       if (error) reject(Error('Codex adapter request failed'));
-      else resolve(stdout);
+      else resolve({ stdout });
     });
     child.stdin.on('error', () => {});
     child.stdin.end(prompt, 'utf8');
   });
+}
+
+export async function runCodex(prompt, { execute = executeCodex, executable = codexExecutable(), env = process.env } = {}) {
+  const directory = fs.mkdtempSync(path.join(tmpdir(), 'rift-codex-llm-'));
+  try {
+    const outFile = path.join(directory, 'last-message.json');
+    const model = env.RIFT_BUDDY_LLM_MODEL || 'gpt-6.2-sol';
+    const effort = env.RIFT_BUDDY_LLM_EFFORT || 'medium';
+    const args = [
+      'exec', '--sandbox', 'read-only', '--ephemeral', '--skip-git-repo-check', '--color', 'never',
+      '-m', model, '-c', `model_reasoning_effort=${JSON.stringify(effort)}`,
+      '--output-last-message', outFile,
+      '-c', 'approval_policy="never"', '-c', 'web_search="disabled"', '-c', 'mcp_servers={}',
+      '--disable', 'shell_tool', '--disable', 'hooks', '--disable', 'plugins',
+      '--disable', 'apps', '--disable', 'browser_use', '--disable', 'multi_agent', '--disable', 'multi_agent_v2', '-',
+    ];
+    const { stdout } = await execute(executable, args, {
+      cwd: directory, windowsHide: true, timeout: RUNNER_TIMEOUT_MS, maxBuffer: MAX_OUTPUT_BYTES,
+    }, prompt);
+    try {
+      const stat = await fs.promises.stat(outFile);
+      if (!stat.isFile() || stat.size > MAX_OUTPUT_BYTES) throw Error('Invalid Codex output file');
+      return await fs.promises.readFile(outFile, 'utf8');
+    } catch (error) {
+      if (error.code === 'ENOENT') return stdout;
+      throw error;
+    }
+  } finally {
+    await fs.promises.rm(directory, { recursive: true, force: true, maxRetries: 3 });
+  }
 }
 
 export async function extractPlaystylesWithLlm({ runner, ...options }) {

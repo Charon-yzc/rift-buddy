@@ -71,7 +71,7 @@ const AUGMENT_KEY_PHRASES = new Map([
   ['giftofthedrowned', 'gift of the drowned'],
 ]);
 
-const NOISE = /云顶(?:之弈)?|金铲铲|手游|神话商店|皮肤(?:横评|测评|推荐|特效|鉴赏|手感|排行)|炫彩皮肤|至臻皮肤|皮肤半价|\b(?:tft|teamfight[\s-]*tactics|wild[\s-]*rift|lol\s+mobile|league\s+of\s+legends\s+mobile)\b/iu;
+const NOISE = /云顶(?:之弈)?|金铲铲|手游|洛克王国|王者荣耀|和平精英|永劫无间|原神|崩坏|绝区零|鸣潮|无畏契约|瓦罗兰特|神话商店|皮肤(?:横评|测评|推荐|特效|鉴赏|手感|排行)|炫彩皮肤|至臻皮肤|皮肤半价|\b(?:tft|teamfight[\s-]*tactics|wild[\s-]*rift|lol\s+mobile|league\s+of\s+legends\s+mobile)\b/iu;
 const HEX_MODE = /海克斯|大乱斗|海斗|\b(?:hex|aram|mayhem)\b/iu;
 const TIER_LIST = /强度榜|榜单|排行|排名|梯度|评级|\b(?:tier[\s-]*list|rankings?)\b/iu;
 const COMBO = /套路|连招|联动|组合|搭配|流派|\b(?:combos?|synerg(?:y|ies))\b/iu;
