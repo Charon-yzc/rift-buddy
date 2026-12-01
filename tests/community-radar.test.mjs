@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { prepareCuratedCommunityCandidates } from '../scripts/collect-server-community-radar.mjs';
 import {
   buildCommunityRadar,
   generateStatisticalHexPlays,
@@ -96,6 +97,7 @@ test('rejects HTTP, arbitrary hosts, credentials and whitespace', () => {
 test('verifies a same-patch combo as stat-backed with exact stats', () => {
   const play = verifyCommunityCandidate(candidate(), data, { now });
   assert.equal(play?.evidenceTier, 'stat-backed');
+  assert.equal(play.summary, '本版本有此强化组合的统计。');
   assert.deepEqual(play.stats, {
     source: 'Mayhem:Meta', kind: 'combo', winRate: 57, delta: 5, pickRate: 4, games: null,
   });
@@ -104,14 +106,16 @@ test('verifies a same-patch combo as stat-backed with exact stats', () => {
 test('verifies a positive-delta augment as stat-backed with exact stats', () => {
   const play = verifyCommunityCandidate(candidate({ augmentIds: [1045] }), data, { now });
   assert.equal(play?.evidenceTier, 'stat-backed');
+  assert.equal(play.summary, '本版本有其中一项强化的统计。');
   assert.deepEqual(play.stats, {
     source: 'Mayhem:Meta', kind: 'augment', augmentId: 1045, winRate: 53.75, delta: 2.25, pickRate: 12, games: 120,
   });
 });
 
 test('warns about an ultimate augment conflict even with positive combo stats', () => {
-  const play = verifyCommunityCandidate(candidate({ augmentIds: [1004, 1011] }), data, { now });
+  const play = verifyCommunityCandidate(candidate({ augmentIds: [1004, 1011], summary: '用大招进场。' }), data, { now });
   assert.equal(play?.evidenceTier, 'conflict-warning');
+  assert.equal(play.summary, '回归基本功会禁用终极技能，与所列终极强化冲突。');
   assert.deepEqual(play.stats, {
     source: 'Mayhem:Meta', kind: 'combo', winRate: 60, delta: 8, pickRate: 5, games: null,
   });
@@ -120,7 +124,24 @@ test('warns about an ultimate augment conflict even with positive combo stats', 
 test('marks a recent post without matching stats as community-trending', () => {
   const play = verifyCommunityCandidate(candidate({ augmentIds: [1088] }), data, { now });
   assert.equal(play?.evidenceTier, 'community-trending');
+  assert.equal(play.summary, '社区分享，尚无符合当前统计标准的支持。');
   assert.equal(play.stats, null);
+});
+
+test('keeps the verification label and only clean gameplay sentences', () => {
+  const note = '先用控制技能留人，再接队友的伤害。';
+  const base = '本版本有此强化组合的统计。';
+  for (const claim of ['90%胜率。', '这套能打到90.5％！', 'The pick-rate is high. ', '胜率90%\n', '胜率90%.']) {
+    const { summary } = verifyCommunityCandidate(candidate({ summary: claim + note }), data, { now });
+    assert.equal(summary, base + ' ' + note);
+  }
+  for (const summary of [' ', '90%胜率。', candidate().title]) {
+    assert.equal(verifyCommunityCandidate(candidate({ summary }), data, { now }).summary, base);
+  }
+  const longNote = '留住控制技能'.repeat(30);
+  const bounded = verifyCommunityCandidate(candidate({ summary: longNote }), data, { now }).summary;
+  assert.equal(bounded, base + ' ' + longNote.slice(0, 140));
+  assert.ok(bounded.length <= 240);
 });
 
 for (const [reason, overrides] of [
@@ -151,36 +172,65 @@ test('applies separate per-hero and total statistical play limits', () => {
 });
 
 function buildRadar() {
-  const guide = { source: 'expcarry', url: guideUrl, augmentIds: [1088] };
+  const guide = { source: 'expcarry', url: guideUrl, augmentIds: [1088, 1011] };
   return buildCommunityRadar({
     data, publishedAt, now,
     candidates: [
       candidate({ ...guide, id: 'guide-ahri' }),
       candidate({ ...guide, id: 'guide-amumu', hero: 'Amumu' }),
       candidate({ ...guide, id: 'guide-ahri-alt', augmentIds: [1048] }),
-      candidate({ ...guide, id: 'guide-duplicate' }),
-      candidate({ id: 'video' }),
-      candidate({ id: 'video-duplicate', url: `${videoUrl}/`, hero: 'Amumu', augmentIds: [1088] }),
+      candidate({ ...guide, id: 'guide-duplicate', augmentIds: [1011, 1088] }),
+      candidate({ id: 'video-scrape', url: `${videoUrl}/` }),
+      candidate({ id: 'video', itemIds: coreItems }),
     ],
   });
 }
 
-test('keeps distinct builds from one guide and deduplicates canonical video URLs', () => {
+test('keeps distinct guide builds and the richer same-hero video entry', () => {
   const radar = buildRadar();
   assert.deepEqual(radar.plays.filter(({ source }) => source === 'expcarry').map(({ id }) => id), [
     'guide-ahri', 'guide-amumu', 'guide-ahri-alt',
   ]);
-  assert.deepEqual(radar.plays.filter(({ source }) => source === 'bilibili').map(({ id }) => id), ['video']);
+  const videos = radar.plays.filter(({ source }) => source === 'bilibili');
+  assert.deepEqual(videos.map(({ id }) => id), ['video']);
+  assert.deepEqual(videos[0].itemIds, coreItems);
   assert.deepEqual(radar.sourceCounts, { bilibili: 1, 'mayhem-meta': 3, expcarry: 3 });
   assert.equal(validateCommunityRadar(radar, data), radar);
 });
 
+test('prefers current-patch evidence when duplicate video builds have equally many entities', () => {
+  const backed = candidate({ id: 'backed', augmentIds: [1045] });
+  const trending = candidate({ id: 'trending', augmentIds: [1088] });
+  for (const candidates of [[backed, trending], [trending, backed]]) {
+    const radar = buildCommunityRadar({ data, publishedAt, now, candidates });
+    assert.deepEqual(radar.plays.filter(play => play.source === 'bilibili').map(play => play.id), ['backed']);
+  }
+});
+
+test('keeps each curated champion build and its note from a multi-build video', () => {
+  const title = '盘点海斗超模海克斯组合';
+  const posts = [
+    candidate({ hero: 'Ahri', title, transcriptSource: 'local-asr', augmentIds: [1045], itemIds: [3089], summary: '留好魅惑。' }),
+    candidate({ hero: 'Amumu', title, transcriptSource: 'local-asr', augmentIds: [1088], itemIds: [3116], summary: '等队友跟上再进场。90%胜率。' }),
+  ];
+  const curated = prepareCuratedCommunityCandidates(posts, data, { now });
+  const scrape = candidate({ title, url: `${videoUrl}/`, augmentIds: [1045, 1088], itemIds: [3089, 3116] });
+  const radar = buildCommunityRadar({ data, publishedAt, now, candidates: [...curated, scrape] });
+  assert.deepEqual(radar.plays.filter(play => play.source === 'bilibili')
+    .map(({ hero, augmentIds, itemIds, summary }) => [hero, augmentIds, itemIds, summary]), [
+    ['Ahri', [1045], [3089], '本版本有其中一项强化的统计。 留好魅惑。'],
+    ['Amumu', [1088], [3116], '社区分享，尚无符合当前统计标准的支持。 等队友跟上再进场。'],
+  ]);
+  assert.equal(radar.sourceCounts.bilibili, 2);
+  assert.equal(validateCommunityRadar(radar, data), radar);
+});
+
 test('applies the same deduplication rules to the other guide and video sources', () => {
-  for (const [source, url, secondUrl, expectedCount] of [
-    ['deeparam', 'https://deeparam.com/kitchen', 'https://deeparam.com/kitchen/', 2],
-    ['manual', guideUrl, guideUrl, 2],
-    ['youtube', 'https://www.youtube.com/watch?v=AbCdEf123_-', 'https://www.youtube.com/watch?v=AbCdEf123_-', 1],
-    ['douyin', 'https://v.douyin.com/abc123', 'https://v.douyin.com/abc123/', 1],
+  for (const [source, url, secondUrl] of [
+    ['deeparam', 'https://deeparam.com/kitchen', 'https://deeparam.com/kitchen/'],
+    ['manual', guideUrl, guideUrl],
+    ['youtube', 'https://www.youtube.com/watch?v=AbCdEf123_-', 'https://www.youtube.com/watch?v=AbCdEf123_-'],
+    ['douyin', 'https://v.douyin.com/abc123', 'https://v.douyin.com/abc123/'],
   ]) {
     const radar = buildCommunityRadar({
       data, publishedAt, now,
@@ -190,7 +240,7 @@ test('applies the same deduplication rules to the other guide and video sources'
         candidate({ source, url: secondUrl }),
       ],
     });
-    assert.equal(radar.sourceCounts[source], expectedCount, source);
+    assert.deepEqual(radar.plays.filter(play => play.source === source).map(play => play.hero), ['Ahri', 'Amumu'], source);
   }
 });
 

@@ -25,6 +25,7 @@ export function prepareCuratedCommunityCandidates(posts,data,options){
   // Keep explicit old-patch evidence from either the transcript or metadata.
   const patchMention=[post.patchMention,entities.patchMention].find(mention=>
    mention?.normalized&&mention.normalized!==data.patch)??post.patchMention??entities.patchMention;
+  // Carry post.summary through for the radar to clean after verifying the build.
   const candidate={
    ...post,...entities,mode:'hex',hero:post.hero,kind:post.kind??entities.kind,patchMention,
    augmentIds:[...new Set([...spokenAugments,...entities.augmentIds])].slice(0,6),
@@ -68,6 +69,7 @@ async function main(){
   const {candidates,stats:collectStats}=await collectCommunityCandidates({data,sources,intervalMs:1800});
   const now=Date.now(),publishedAt=new Date(now).toISOString();
   const curated=prepareCuratedCommunityCandidates(posts,data,{now});
+  // Put curated builds first so equal evidence for the same video and hero keeps intake order.
   const radar=buildCommunityRadar({data,candidates:[...curated,...candidates],hexItemStats,now,publishedAt});
   const result=await publishCommunityRadarFeed({radar,data,publicRoot,keyFile:values.key});
   console.log(JSON.stringify({

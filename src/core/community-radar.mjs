@@ -4,11 +4,21 @@ import { validHexAugmentStats } from './hex-pool-evidence.mjs';
 export const COMMUNITY_RADAR_SOURCES = Object.freeze(['mayhem-meta', 'bilibili', 'youtube', 'expcarry', 'deeparam', 'douyin', 'manual']);
 
 const GUIDE_SOURCES = new Set(['expcarry', 'deeparam', 'manual']);
+const VIDEO_SOURCES = new Set(['bilibili', 'youtube', 'douyin']);
+const TRANSCRIPT_SOURCES = new Set(['local-asr', 'subtitle', 'local-transcript']);
 const COMMUNITY_LIMIT = 120;
 const STATISTICAL_LIMIT = 160;
 const ENTITY_LIMIT = 6;
 const DAY_MS = 86_400_000;
 const STAT_SOURCE = 'Mayhem:Meta';
+const STAT_CLAIM = /[%％]|百分之|胜率|登场率|选取率|禁用率|样本量|\b(?:win|pick|play|ban)[\s-]*rate\b/iu;
+const VERIFICATION_SUMMARIES = {
+  'conflict-warning': '回归基本功会禁用终极技能，与所列终极强化冲突。',
+  combo: '本版本有此强化组合的统计。',
+  augment: '本版本有其中一项强化的统计。',
+  'community-trending': '社区分享，尚无符合当前统计标准的支持。',
+};
+const VERIFICATION_LABELS = new Set(Object.values(VERIFICATION_SUMMARIES));
 // Keep in sync with the conflict rule in hex-augment-tiers.mjs.
 const ULTIMATE_AUGMENT_IDS = new Set([1011, 1088, 1112, 1194, 1211, 1344]);
 const URL_PATTERNS = [
@@ -64,6 +74,17 @@ function matchedStats(record, augmentIds) {
   return best ? { source: STAT_SOURCE, kind: 'augment', ...best, delta: round2(best.delta) } : null;
 }
 
+function gameplayNote(value, title) {
+  const note = trimmed(value);
+  if (!note || note === title) return '';
+  // Keep decimal points inside sentences, so a claim like 90.5% is removed in full.
+  const clean = note.split(/(?<=[。！？!?；;\r\n])(?=[^。！？!?；;\r\n])|(?<=\.)(?=\s|\p{Script=Han})/u)
+    .filter(sentence => !STAT_CLAIM.test(sentence) && !VERIFICATION_LABELS.has(sentence.trim()))
+    .join('').trim();
+  if (clean === title || STAT_CLAIM.test(clean)) return '';
+  return clean.slice(0, 140).replace(/[\uD800-\uDBFF]$/u, '').trimEnd();
+}
+
 function verifyCandidate(candidate, data, cutoff, roster, catalog) {
   if (candidate?.mode !== 'hex' || !COMMUNITY_RADAR_SOURCES.includes(candidate.source) ||
       !isAllowedCommunityUrl(candidate.url) || !roster.has(candidate.hero)) return null;
@@ -80,9 +101,9 @@ function verifyCandidate(candidate, data, cutoff, roster, catalog) {
 
   const stats = matchedStats(validHexAugmentStats(data.hexBuilds?.[hero]?.augmentStats, hero, data.patch), augmentIds);
   const tier = evidenceTier(augmentIds, stats);
-  const summary = tier === 'conflict-warning' ? '回归基本功会禁用终极技能，与所列终极强化冲突。'
-    : tier === 'stat-backed' ? (stats.kind === 'combo' ? '本版本有此强化组合的统计。' : '本版本有其中一项强化的统计。')
-      : '社区分享，尚无符合当前统计标准的支持。';
+  const baseSummary = VERIFICATION_SUMMARIES[tier === 'stat-backed' ? stats.kind : tier];
+  const note = tier === 'conflict-warning' ? '' : gameplayNote(candidate.summary, title);
+  const summary = note ? `${baseSummary} ${note}` : baseSummary;
 
   return {
     id: trimmed(candidate.id) || (isId(candidate.id) ? String(candidate.id) : url),
@@ -136,19 +157,33 @@ function countSources(plays) {
   return counts;
 }
 
+function compareVideoEvidence(a, b) {
+  const entityCount = ({ play }) => play.augmentIds.length + play.itemIds.length;
+  return Number(a.fromTranscript) - Number(b.fromTranscript)
+    || entityCount(a) - entityCount(b)
+    || Number(a.play.evidenceTier === 'stat-backed') - Number(b.play.evidenceTier === 'stat-backed');
+}
+
 export function buildCommunityRadar({ data, hexItemStats = null, candidates = [], publishedAt, sequence = 1, maxAgeDays = 35, now = Date.now() }) {
   const roster = championIds(data), catalog = enabledAugments(data);
   const cutoff = now - maxAgeDays * DAY_MS;
-  const seen = new Set();
-  const backed = [], trending = [], warnings = [];
+  const playsByKey = new Map();
 
   for (const candidate of list(candidates)) {
     const play = verifyCandidate(candidate, data, cutoff, roster, catalog);
     if (!play) continue;
     const url = play.url.replace(/\/$/u, '');
-    const key = GUIDE_SOURCES.has(play.source) ? `${url}#${play.hero}:${play.augmentIds.join(',')}` : url;
-    if (seen.has(key)) continue;
-    seen.add(key);
+    const isVideo = VIDEO_SOURCES.has(play.source);
+    const heroKey = `${url}#${play.hero}`;
+    const key = isVideo ? heroKey : GUIDE_SOURCES.has(play.source)
+      ? `${heroKey}:${[...play.augmentIds].sort((a, b) => a - b).join(',')}` : url;
+    const previous = playsByKey.get(key);
+    const entry = { play, fromTranscript: TRANSCRIPT_SOURCES.has(candidate.transcriptSource) };
+    if (!previous || (isVideo && compareVideoEvidence(entry, previous) > 0)) playsByKey.set(key, entry);
+  }
+
+  const backed = [], trending = [], warnings = [];
+  for (const { play } of playsByKey.values()) {
     if (play.evidenceTier === 'stat-backed') backed.push(play);
     else if (play.evidenceTier === 'conflict-warning') warnings.push(play);
     else trending.push(play);

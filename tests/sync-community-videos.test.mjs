@@ -311,6 +311,21 @@ test('an undated copy cannot hide the date of a known stale video', () => {
   assert.deepEqual(posts.map(post => post.url), [undated.url]);
 });
 
+test('filters Rift entertainment unless metadata includes a strategy signal and keeps playful Hex videos', () => {
+  const playfulHex = video(22, { title: '海斗整活老牛' });
+  const teaching = video(23, { title: '下路双排组合上分教学' });
+  const taggedTeaching = video(24, { title: '双排饭堂', tags: ['连招'] });
+  const riftVideos = [
+    video(25, { title: '双排饭堂🤡' }),
+    video(26, { title: '369红温切片' }),
+    video(27, { description: '主播搞笑名场面' }),
+    playfulHex, teaching, taggedTeaching,
+  ];
+  const selected = selectRecentVideos({ hexVideos: [playfulHex], riftVideos, now });
+  assert.deepEqual(selected.filter(post => post.track === 'hex').map(post => post.url), [playfulHex.url]);
+  assert.deepEqual(selected.filter(post => post.track === 'rift').map(post => post.url), [teaching.url, taggedTeaching.url]);
+});
+
 test('ranks recent videos by views, guide signal, publication time and canonical URL', () => {
   const rawVod = video(14, { title: '海克斯大乱斗7', publishedAt: date(1 / 24), views: 0 });
   const guide = video(15, { title: '海斗4.0人马套路教学', publishedAt: date(3), views: 18_000 });
@@ -329,7 +344,7 @@ test('ranks recent videos by views, guide signal, publication time and canonical
   ]);
 });
 
-test('defaults to 50 videos with 30 Hex slots and fills unused slots from either track', () => {
+test('defaults to 50 videos with 45 Hex slots and fills unused slots from either track', () => {
   const hexVideos = Array.from({ length: 50 }, (_, index) => video(100 + index));
   const riftVideos = Array.from({ length: 50 }, (_, index) => video(200 + index));
   const counts = options => {
@@ -337,9 +352,9 @@ test('defaults to 50 videos with 30 Hex slots and fills unused slots from either
     return ['hex', 'rift'].map(track => selected.filter(post => post.track === track).length);
   };
 
-  assert.deepEqual(counts({ hexVideos, riftVideos }), [30, 20]);
+  assert.deepEqual(counts({ hexVideos, riftVideos }), [45, 5]);
   assert.deepEqual(counts({ hexVideos: hexVideos.slice(0, 10), riftVideos }), [10, 40]);
-  assert.deepEqual(counts({ hexVideos, riftVideos: riftVideos.slice(0, 10) }), [40, 10]);
+  assert.deepEqual(counts({ hexVideos, riftVideos: riftVideos.slice(0, 2) }), [48, 2]);
 });
 
 const sshHost = 'rift-buddy-data';
@@ -359,7 +374,8 @@ function runPaths(root) {
 function mockDiscovery({ hex = [], rift = [] } = {}, calls = []) {
   const search = (site, keywords) => {
     calls.push([site, keywords]);
-    return { posts: (keywords ? rift : hex).filter(post => post.source === site), blocked: null };
+    const posts = keywords?.[0] === '海克斯大乱斗 套路' ? hex : rift;
+    return { posts: posts.filter(post => post.source === site), blocked: null };
   };
   return {
     fetchBilibiliHexVideos: async ({ keywords } = {}) => search('bilibili', keywords),
@@ -458,10 +474,13 @@ test('sync discovers both tracks, refines transcribed plays, revalidates stores,
     },
   });
   assert.deepEqual(discoverCalls.filter(([site]) => site === 'bilibili').map(([, keywords]) => keywords), [
-    undefined, ['英雄联盟 双排 套路 组合', '英雄联盟 下路组合 上分', 'LOL 中野联动 配合'],
+    ['海克斯大乱斗 套路', '海克斯大乱斗 玩法', '海克斯大乱斗 强化 搭配', '海克斯大乱斗 出装',
+      '海斗4.0 套路', '海克斯大乱斗 符文 组合', '海克斯大乱斗 黑科技'],
+    ['英雄联盟 双排 套路 组合', '英雄联盟 下路组合 上分', 'LOL 中野联动 配合'],
   ]);
   assert.deepEqual(discoverCalls.filter(([site]) => site === 'youtube').map(([, keywords]) => keywords), [
-    undefined, ['League of Legends duo combo synergy'],
+    ['海克斯大乱斗 套路', '海克斯大乱斗 出装 玩法', 'ARAM Mayhem builds augments'],
+    ['League of Legends duo combo synergy'],
   ]);
   assert.deepEqual(transcriptCalls, [hex.url, unavailable.url, rift.url]);
   assert.deepEqual(modelCalls, [hex.url, rift.url]);

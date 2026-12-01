@@ -20,10 +20,15 @@ import {
 import { prepareCuratedCommunityCandidates } from './collect-server-community-radar.mjs';
 
 const defaults = {
-  limit: 50, hexQuota: 30, maxAgeDays: 14, includeCached: false, llm: 'codex', asrModel: 'small',
+  limit: 50, hexQuota: 45, maxAgeDays: 14, includeCached: false, llm: 'codex', asrModel: 'small',
   noAsr: false, noUpload: false, sshHost: 'rift-buddy-data', cacheDir: '.local/subtitle-cache',
   snapshotDir: '.local/live-server-snapshot', hexIntake: '.local/community-intake.json',
   riftStore: '.local/rift-combos.json', logDir: '.local/community-sync-logs',
+};
+const hexKeywords = {
+  bilibili: ['海克斯大乱斗 套路', '海克斯大乱斗 玩法', '海克斯大乱斗 强化 搭配', '海克斯大乱斗 出装',
+    '海斗4.0 套路', '海克斯大乱斗 符文 组合', '海克斯大乱斗 黑科技'],
+  youtube: ['海克斯大乱斗 套路', '海克斯大乱斗 出装 玩法', 'ARAM Mayhem builds augments'],
 };
 const riftKeywords = {
   bilibili: ['英雄联盟 双排 套路 组合', '英雄联盟 下路组合 上分', 'LOL 中野联动 配合'],
@@ -31,6 +36,8 @@ const riftKeywords = {
 };
 const DAY = 86_400_000;
 const guideSignal = /套路|玩法|攻略|教学|组合|联动|配合|强化|出装|上分|解析|测评|双排|三排|\b(?:guide|build|combo|synergy|augments?)\b/iu;
+const riftEntertainment = /饭堂|切片|搞笑|整活|陪玩|红温|破防|互串|下饭|名场面/u;
+const riftStrategy = /教学|攻略|上分|连招|出装|符文|思路|组合|联动/u;
 const olderFallback = 'Bundled snapshot is older than the saved playstyles';
 const executeFile = promisify(execFile);
 const runLogName = /^run-\d{8}-\d{6}\.json$/u;
@@ -66,6 +73,7 @@ export function selectRecentVideos({
         excluded.add(url);
         continue;
       }
+      if (track === 'rift' && riftEntertainment.test(metadataText) && !riftStrategy.test(metadataText)) continue;
       rows.push({ ...post, url, track, timestamp, hasGuideSignal: guideSignal.test(metadataText) });
     }
   }
@@ -137,8 +145,8 @@ export async function uploadIntakeToServer(hexIntakePath, sshHost = defaults.ssh
 
 async function discover(options, deps, now, report) {
   const searches = [
-    ['hex', 'bilibili', deps.fetchBilibiliHexVideos, { maxPerKeyword: 40 }],
-    ['hex', 'youtube', deps.fetchYouTubeHexVideos, { now }],
+    ['hex', 'bilibili', deps.fetchBilibiliHexVideos, { keywords: hexKeywords.bilibili, maxPerKeyword: 40 }],
+    ['hex', 'youtube', deps.fetchYouTubeHexVideos, { keywords: hexKeywords.youtube, now }],
     ['rift', 'bilibili', deps.fetchBilibiliHexVideos, { keywords: riftKeywords.bilibili, maxPerKeyword: 40 }],
     ['rift', 'youtube', deps.fetchYouTubeHexVideos, { keywords: riftKeywords.youtube, now }],
   ];
