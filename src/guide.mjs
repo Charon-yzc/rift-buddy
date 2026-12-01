@@ -8,7 +8,7 @@ import {createGuideModel,selectGuide} from './core/guide.mjs';
 import {holdRenderDuringPointer} from './pointer-render.mjs';
 import {guideRenderContext} from './guide-render-context.mjs';
 const root=document.getElementById('guide-root'),isPreview=!window.guide;
-let snapshot,referenceContext=null,messageTimer,hoverHeader=false;
+let snapshot,referenceContext=null,lastMarkup='',messageTimer,hoverHeader=false;
 const api=window.guide||{
  reference:async(kind,id,mode)=>gameReference(window.previewGuideData,kind,id,mode),
  bootstrap:async()=>{
@@ -36,16 +36,20 @@ const tooltips=createGameTooltips({document,observeRoots:[root],getMode:()=>snap
 const interaction=holdRenderDuringPointer({document,root,render,selector:'button[data-action]'});
 function toast(message){clearTimeout(messageTimer);const el=document.getElementById('guide-toast');el.textContent=message;el.className='visible';messageTimer=setTimeout(()=>el.className='',4000);}
 function render(){
- const context=guideRenderContext(snapshot);
- if(referenceContext!==context)interaction.invalidate();else if(interaction.defer())return;
+ const context=guideRenderContext(snapshot),changedContext=referenceContext!==context;
+ if(changedContext){interaction.invalidate();lastMarkup='';tooltips.close();}else if(interaction.defer())return;
+ referenceContext=context;
  applyPresentation(snapshot?.presentation,{theme:false});
- const focused=root.contains(document.activeElement)&&referenceContext===context?document.activeElement:null;
+ if(document.body.className!=='guide-mode compact')document.body.className='guide-mode compact';
+ if(root.className)root.className='';
+ if(root.dataset.workspace!=='overview')root.dataset.workspace='overview';
+ const markup=renderGuide(snapshot,'overview',isPreview,image)+windowResizeGrip;
+ if(!changedContext&&markup===lastMarkup)return;
+ const focused=!changedContext&&root.contains(document.activeElement)?document.activeElement:null;
  const focus=focused?{action:focused.dataset.action,id:focused.dataset.id,reference:focused.dataset.referenceFocus}:null;
- if(referenceContext!==context)tooltips.close();referenceContext=context;
  const scroll=root.querySelector('main')?.scrollTop||0;
- document.body.className='guide-mode compact';root.className='';root.dataset.workspace='overview';
  tooltips.repaint(root,()=>{
-  root.innerHTML=renderGuide(snapshot,'overview',isPreview,image)+windowResizeGrip;
+  root.innerHTML=markup;lastMarkup=markup;
   for(const node of root.querySelectorAll('[data-game-tooltip-kind]')){const owner=node.closest('button,a,[tabindex]')||node;if(owner===node)node.tabIndex=0;owner.dataset.referenceFocus=node.dataset.gameTooltipKind+'/'+node.dataset.gameTooltipId;}
   const main=root.querySelector('main');if(main)main.scrollTop=scroll;
   if(focus&&(focus.action||focus.reference)){

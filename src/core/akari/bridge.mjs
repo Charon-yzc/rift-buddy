@@ -279,9 +279,9 @@ export function analyzeAkariTeam(playerAnalyses){
 
 /** Historical pairwise minimum co-occurrence inference. Caller owns region/source scoping. */
 export function inferHistoricalGroups(games,visiblePuuids,threshold=5){
-  const visible=[...new Set(Array.from(visiblePuuids||[]).filter(validPuuid))];
-  if(visible.length<2)return [];
-  if(visible.length>16)throw Error('Historical group inference is limited to 16 visible players');
+  const visibleSet=new Set(Array.from(visiblePuuids||[]).filter(validPuuid));
+  if(visibleSet.size<2)return [];
+  if(visibleSet.size>16)throw Error('Historical group inference is limited to 16 visible players');
   if(!Number.isSafeInteger(threshold)||threshold<1)throw Error('Invalid historical group threshold');
   const seen=new Set(),matches=[];
   for(const game of Array.isArray(games)?games:[]){
@@ -291,10 +291,10 @@ export function inferHistoricalGroups(games,visiblePuuids,threshold=5){
     if(seen.has(scope))continue;seen.add(scope);
     const groups=new Map();
     for(const p of game.participants){
-      if(!validPuuid(p.puuid)||!visible.includes(p.puuid))continue;
+      if(!validPuuid(p.puuid)||!visibleSet.has(p.puuid))continue;
       const members=groups.get(p.team)||new Set();members.add(p.puuid);groups.set(p.team,members);
     }
     for(const members of groups.values())if(members.size>1)matches.push({id:scope,players:[...members]});
   }
-  return calculateTogetherTimes(matches,visible,threshold);
+  return calculateTogetherTimes(matches,[...visibleSet],threshold);
 }

@@ -1,6 +1,6 @@
 <template>
  <div v-if="rows.length" class="favorite-list">
-  <article v-for="f in rows" :key="f.id" class="favorite-card" :data-favorite-id="f.id">
+  <article v-for="f in rows" :key="f.rowKey" class="favorite-card" :data-favorite-id="f.id">
    <div style="display:flex;justify-content:space-between">
     <span :class="'badge '+(f.type==='hex'?'purple':'green')">{{ f.type==='hex'?'海克斯灵感':f.type==='build'?'英雄配置':'开黑组合' }}</span>
     <button class="favorite-button" data-action="delete-favorite" :data-index="f.index" :aria-label="'删除收藏'+f.title">
@@ -17,11 +17,11 @@
    </div>
    <div v-if="f.buildSummary" v-html="f.buildSummary"></div>
    <div v-if="f.teamSummary" v-html="f.teamSummary"></div>
-   <details v-if="f.type==='team'&&f.configurations?.length" class="favorite-team-configurations ui-disclosure">
+   <details v-if="f.type==='team'&&f.configurations?.length" class="favorite-team-configurations ui-disclosure" @toggle="onToggle(f.rowKey, $event)">
     <summary>已保存 {{ f.configurations.length }} 位成员配置</summary>
     <section v-for="(selection, member) in f.configurations" :key="member">
      <h4>{{ hero(selection.id)?.name||selection.id }} · {{ roleName(selection.role) }}</h4>
-     <div v-html="f.memberSummaries[member]"></div>
+     <div v-if="isExpanded(f.rowKey)" v-html="memberSummary(f, selection)"></div>
      <button type="button" class="btn small" data-action="open-team-build" :data-index="f.index" :data-member="member">
       <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-6-6 6 6-6 6"/></svg>查看配置
      </button>
@@ -53,13 +53,60 @@ import {favoriteBuildSummary, favoriteTeamSummary} from '../favorites-view.mjs';
 import {clientChampion} from '../core/client-dictionary.mjs';
 import {ROLES} from '../core/rules.mjs';
 import {hexFavoriteIsCurrent} from '../core/hex-acquisition.mjs';
+
+// Legacy favorites may share both the saved ID and the creation date. Keep an
+// identity for each surviving record so deleting a duplicate cannot reuse its key.
+const duplicateRows=new WeakMap();
+let nextDuplicateKey=0;
+function favoriteRowKeys(favorites){
+ const counts=new Map(),used=new Set();
+ const keys=favorites.map(f=>{
+  const key=JSON.stringify([f.id,f.createdAt]);
+  counts.set(key,(counts.get(key)||0)+1);
+  return key;
+ });
+ return keys.map((key,index)=>{
+  const f=favorites[index];
+  if(counts.get(key)>1&&!duplicateRows.has(f))duplicateRows.set(f,++nextDuplicateKey);
+  const duplicate=duplicateRows.get(f);
+  if(duplicate===undefined)return key;
+  const rowKey=key+':'+duplicate;
+  if(used.has(rowKey))return rowKey+':'+index;
+  used.add(rowKey);
+  return rowKey;
+ });
+}
 export default {
  props: { favorites: {type: Array, default: () => []}, data: Object },
+ data() { return {expandedIds: Object.create(null)}; },
  computed: {
   dataVersion() { return this.data?.version || ''; },
-  rows() { return this.favorites.flatMap((f,i)=>hexFavoriteIsCurrent(this.data,f)?[{...f,index:i,buildSummary:favoriteBuildSummary(this.data,f),teamSummary:favoriteTeamSummary(this.data,f,i,{includeConfigurations:false}),memberSummaries:f.type==='team'?(f.configurations||[]).map(selection=>favoriteBuildSummary(this.data,{...selection,type:'build',champion:selection.id,version:f.version})):[]}]:[]); },
+  rows() {
+   const keys=favoriteRowKeys(this.favorites);
+   return this.favorites.flatMap((f,index)=>hexFavoriteIsCurrent(this.data,f)?[{
+    ...f,index,rowKey:keys[index],buildSummary:f.type==='build'?favoriteBuildSummary(this.data,f):'',
+    teamSummary:f.type==='team'?favoriteTeamSummary(this.data,f,index,{includeConfigurations:false}):'',
+   }]:[]);
+  },
+ },
+ watch: {
+  favorites: {
+   deep: 1,
+   handler(favorites) {
+    const expanded=Object.keys(this.expandedIds);
+    if(!expanded.length)return;
+    const keys=new Set(favoriteRowKeys(favorites));
+    for(const key of expanded)if(!keys.has(key))delete this.expandedIds[key];
+   },
+  },
  },
  methods: {
+  isExpanded(rowKey) { return this.expandedIds[rowKey]===true; },
+  onToggle(rowKey,event) {
+   if(event.currentTarget.open)this.expandedIds[rowKey]=true;
+   else delete this.expandedIds[rowKey];
+  },
+  memberSummary(f,selection) { return favoriteBuildSummary(this.data,{...selection,type:'build',champion:selection.id,version:f.version}); },
   heroIds(f) { return (f.type==='team'?(f.slots||[]).filter(s=>s.party).map(s=>s.champion):[f.champion]).filter(Boolean).slice(0,5); },
   hero(id) { return clientChampion(this.data,id); },
   roleName(id) { return ROLES.find(role=>role.id===id)?.name||''; },

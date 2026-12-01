@@ -135,7 +135,7 @@ while ($true) {
 
 export function createPersistentOcrWorker(){
  let proc=null,dir=null,frameSeq=0,readyPromise=null,pending=null,disposed=false;
- let generation=0,requestQueue=Promise.resolve();
+ let generation=0,requestQueue=Promise.resolve(),finishStartup=null;
 
  function failPending(err){
   if(!pending)return;
@@ -159,8 +159,12 @@ export function createPersistentOcrWorker(){
   }
   const scriptPath=path.join(dir,'worker.ps1');
   readyPromise=new Promise((resolve)=>{
-   let settled=false;
-   const done=ok=>{if(!settled){settled=true;resolve(ok);}};
+   const done=ok=>{
+    if(finishStartup!==done)return;
+    finishStartup=null;
+    clearTimeout(startTimer);
+    resolve(ok);
+   };
    const child=spawn('powershell.exe',['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',scriptPath],{windowsHide:true,stdio:['pipe','pipe','ignore']});
    proc=child;
    let buffer='';
@@ -171,6 +175,10 @@ export function createPersistentOcrWorker(){
     }
     done(false);
    },5000);
+   finishStartup=done;
+   startTimer.unref?.();
+   // A child exiting during a write can emit an asynchronous pipe error.
+   child.stdin.on('error',()=>{});
    child.stdout.setEncoding('utf8');
    child.stdout.on('data',chunk=>{
     if(proc!==child)return;
@@ -180,7 +188,7 @@ export function createPersistentOcrWorker(){
      const line=buffer.slice(0,idx).trim();
      buffer=buffer.slice(idx+1);
      if(!line)continue;
-     if(line==='READY'){clearTimeout(startTimer);done(true);continue;}
+     if(line==='READY'){done(true);continue;}
      if(pending){
       const {resolve:res,timer}=pending;pending=null;clearTimeout(timer);
       try{
@@ -191,14 +199,14 @@ export function createPersistentOcrWorker(){
     }
    });
    child.once('exit',()=>{
-    clearTimeout(startTimer);done(false);
+    done(false);
     if(proc===child){
      proc=null;readyPromise=null;
      failPending(Error('OCR worker exited'));
     }
    });
    child.once('error',()=>{
-    clearTimeout(startTimer);done(false);
+    done(false);
     if(proc===child){
      proc=null;readyPromise=null;
      failPending(Error('OCR worker spawn error'));
@@ -247,17 +255,28 @@ export function createPersistentOcrWorker(){
 
  async function stop(){
   generation++;
-  const target=proc;
+  const target=proc,starting=!!finishStartup;
+  finishStartup?.(false);
   proc=null;readyPromise=null;
   failPending(Error('OCR worker stopped'));
-  if(target&&!target.killed){
+  if(target){
    try{target.stdin.write('EXIT\n');}catch{}
-   setTimeout(()=>{try{target.kill();}catch{}},250).unref?.();
+   try{target.stdin?.end?.();}catch{}
+   target.stdin?.unref?.();
+   target.stdout?.unref?.();
+   target.unref?.();
+   if(target.killed)return;
+   const kill=()=>{try{target.kill();}catch{}};
+   if(starting)kill();
+   else{
+    const timer=setTimeout(kill,250);
+    timer.unref?.();
+    target.once('exit',()=>clearTimeout(timer));
+   }
   }
  }
 
  async function destroy(){
-  generation++;
   disposed=true;
   await stop();
   if(dir){const d=dir;dir=null;await fs.rm(d,{recursive:true,force:true}).catch(()=>{});}

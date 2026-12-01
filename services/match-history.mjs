@@ -31,6 +31,7 @@ const OPERATION_DEADLINE_MS=8000;
 // A short-lived page cache keeps navigation instant; an explicit refresh, or
 // a session change, bypasses and drops it.
 const LIST_CACHE_MS=60000,LIST_CACHE_MAX=12;
+const USAGE_DISCOVERY_MS=60_000;
 export function createMatchHistoryService({discover=discoverClient,request=lcuRequest,sgp=sgpRequest,aliases=riotAliasRequest,installPath=()=>'',now=Date.now,operationDeadlineMs=OPERATION_DEADLINE_MS}={}){
  let connection='',epoch=0,running=0,clearGeneration=0,sessionId=crypto.randomBytes(16).toString('hex'),rosterCache=null,gsmCache=null,discovery=null,discoveredAt=0,usageScan=null,usageReplay=null,usageRevision=0,foreground=0;const waiting=[],lowWaiting=[],idleWaiters=[],handles=new Map(),cache=new Map(),cacheBytes=new Map(),tokens=new Map(),listCache=new Map();let totalCacheBytes=0;
  const preferredSource=new Map(),failedSource=new Map();
@@ -55,31 +56,34 @@ export function createMatchHistoryService({discover=discoverClient,request=lcuRe
   });
  }
  function releaseForeground(){if(--foreground>0)return;for(const waiter of idleWaiters.splice(0))waiter.resolve();}
- async function context(generation,fresh=false){
+ async function context(generation,fresh=false,verifyUsage=false){
   const startedEpoch=epoch,assertCurrent=()=>{if(generation!==clearGeneration)fail('战绩会话已变化，请重新查询');};
   // Discovery queries the client process through PowerShell (about 0.6 s), so
   // a known connection is reused while the client still answers on it. A
   // failed identity read re-discovers once; a failed discovery is not kept.
+  // Periodically check whether a different client was launched while an older
+  // client still answers. Explicit identity probes can check immediately.
+  const rediscover=fresh||(verifyUsage&&now()-discoveredAt>=USAGE_DISCOVERY_MS);
   const lookup=async force=>{
    let auth;try{if(force||!discovery||now()<discoveredAt){discoveredAt=now();discovery=discover(typeof installPath==='function'?installPath():installPath,{includeRegion:true});}auth=await discovery;}catch{assertCurrent();if(startedEpoch===epoch){discovery=null;resetSession();}fail('暂时无法读取客户端连接');}assertCurrent();
    if(!auth?.port){if(startedEpoch===epoch){discovery=null;resetSession();}fail(auth?.unreadable?'需要先确认 Windows 权限，再读取战绩':'请先登录并连接英雄联盟客户端');}
    return auth;
   };
-  const reused=!fresh&&!!discovery&&now()>=discoveredAt,used=discovery;
-  let auth=await lookup(fresh),own,read=false;
+  const reused=!rediscover&&!!discovery&&now()>=discoveredAt,used=discovery;
+  let auth=await lookup(rediscover),own,read=false;
   try{own=await request(auth,'/lol-summoner/v1/current-summoner');read=true;}catch{assertCurrent();}
   // Concurrent reads that held the same stale connection share one re-discovery.
   if(!read&&reused){auth=await lookup(discovery===used);try{own=await request(auth,'/lol-summoner/v1/current-summoner');read=true;}catch{assertCurrent();}}
   if(!read){if(startedEpoch===epoch){discovery=null;resetSession();}fail('无法确认当前账号，请重新连接客户端');}
   assertCurrent();
   if(!validPuuid(own?.puuid)){if(startedEpoch===epoch)resetSession();fail('客户端尚未返回当前账号，请等待登录完成后重试');}
-  let locale={};if(!auth.region)try{locale=await request(auth,'/riotclient/region-locale');}catch{if(fresh){assertCurrent();if(startedEpoch===epoch)resetSession();fail('无法确认当前大区，请重新连接客户端');}}assertCurrent();
+  let locale={};if(!auth.region)try{locale=await request(auth,'/riotclient/region-locale');}catch{if(fresh||verifyUsage){assertCurrent();if(startedEpoch===epoch)resetSession();fail('无法确认当前大区，请重新连接客户端');}}assertCurrent();
   const localServer=sgpServerId(auth,locale),key=crypto.createHash('sha256').update(JSON.stringify([auth.port,auth.password,own.puuid,localServer])).digest('hex');
   if(connection!==key){if(startedEpoch!==epoch)fail('客户端会话已变化，请重新查询');resetSession();connection=key;}
   return {auth,own,localServer,key,epoch};
  }
  async function check(c){if(c.epoch!==epoch||connection!==c.key)fail('账号或客户端会话已变化，请重新加载战绩');let own;try{own=await request(c.auth,'/lol-summoner/v1/current-summoner');}catch{if(c.epoch===epoch)clear();fail('客户端会话已变化，请重新加载战绩');}if(own?.puuid!==c.own.puuid||c.epoch!==epoch||connection!==c.key){if(c.epoch===epoch)clear();fail('账号或客户端会话已变化，请重新加载战绩');}}
- async function checkUsage(c){if(c.epoch!==epoch||connection!==c.key)fail('英雄统计会话已变化，请重新读取');const fresh=await context(clearGeneration,true);if(c.epoch!==fresh.epoch||c.key!==fresh.key)fail('英雄统计会话已变化，请重新读取');}
+ async function checkUsage(c){if(c.epoch!==epoch||connection!==c.key)fail('英雄统计会话已变化，请重新读取');const verified=await context(clearGeneration,true,true);if(c.epoch!==verified.epoch||c.key!==verified.key)fail('英雄统计会话已变化，请重新读取');}
  function put(key,value){const current=cache.get(key);const merged=current?.origin===value.origin?{...current,...value}:value;totalCacheBytes-=cacheBytes.get(key)||0;cache.delete(key);cacheBytes.delete(key);const bytes=JSON.stringify(merged).length*2;if(bytes<=48_000_000){cache.set(key,merged);cacheBytes.set(key,bytes);totalCacheBytes+=bytes;}while(cache.size>128||totalCacheBytes>48_000_000){const oldest=cache.keys().next().value;totalCacheBytes-=cacheBytes.get(oldest)||0;cache.delete(oldest);cacheBytes.delete(oldest);}return merged;}
  function assertSession(c){if(c.epoch!==epoch||c.key!==connection)fail('账号或客户端会话已变化，请重新加载战绩');}
  const completedKey=(c,id)=>`lcu-game:${c.localServer}:${id}`;
@@ -162,11 +166,11 @@ export function createMatchHistoryService({discover=discoverClient,request=lcuRe
  // Recommendation counts deliberately bypass page(): its missing-team completion
  // fetches individual games. This scan reads at most500 summary records only.
  async function ownSummaryPage(c,p){
-  if(Object.keys(p).some(key=>!['cursor','source','session'].includes(key))||p.source!==undefined&&!['auto','lcu','sgp'].includes(p.source))fail('英雄统计参数不正确');
+  if(Object.keys(p).some(key=>!['cursor','source','session','fresh'].includes(key))||p.source!==undefined&&!['auto','lcu','sgp'].includes(p.source)||p.fresh!==undefined&&typeof p.fresh!=='boolean')fail('英雄统计参数不正确');
   if(p.session!==undefined&&p.session!==sessionId)fail('英雄统计会话已变化，请重新读取');
   // A helper response can be lost after commit. Replaying the one previous
   // request returns its immutable cumulative result; it never reads/advances.
-  if(typeof p.cursor==='string'&&usageReplay?.cursor===p.cursor){const replay=usageReplay.scan;await checkUsage(c);return usageResult(replay);}
+  if(typeof p.cursor==='string'&&usageReplay?.cursor===p.cursor){const replay=usageReplay.scan;await checkUsage(c);assertSession(c);return usageResult(replay);}
   if(p.cursor!==undefined&&(typeof p.cursor!=='string'||!usageScan||p.cursor!==usageScan.cursor||usageScan.epoch!==c.epoch))fail('英雄统计会话已变化，请重新读取');
   const scan=p.cursor?usageScan:{cursor:crypto.randomBytes(16).toString('hex'),epoch:c.epoch,scanned:0,identified:0,counts:{},seen:new Set(),source:p.source==='lcu'||!SGP_SERVERS[c.localServer]?'lcu':'sgp',complete:false};
   const revision=++usageRevision;
@@ -310,9 +314,12 @@ export function createMatchHistoryService({discover=discoverClient,request=lcuRe
   try{
    const work=async()=>{
     if(generation!==clearGeneration)fail('战绩会话已变化，请重新查询');
-   const c=await context(generation,operation==='own-summary-context');
+   // The collector opts into cached discovery. Explicit identity probes keep
+   // the immediate process lookup used for refresh and import.
+   const summaryContext=operation==='own-summary-context',reuseDiscovery=payload.fresh===false;
+   const c=await context(generation,summaryContext&&!reuseDiscovery,summaryContext||background);
    if(generation!==clearGeneration)fail('战绩会话已变化，请重新查询');
-   if(operation==='own-summary-context')return {session:sessionId,server:c.localServer,cacheKey:SGP_SERVERS[c.localServer]?crypto.createHash('sha256').update(JSON.stringify(['own-champion-usage-v1',c.localServer,c.own.puuid])).digest('hex'):''};
+   if(operation==='own-summary-context'){assertSession(c);return {session:sessionId,server:c.localServer,cacheKey:SGP_SERVERS[c.localServer]?crypto.createHash('sha256').update(JSON.stringify(['own-champion-usage-v1',c.localServer,c.own.puuid])).digest('hex'):''};}
    if(operation==='own-summary-page')return await ownSummaryPage(c,payload);
    if(operation==='roster')return await roster(c,payload);
   if(operation==='search'){

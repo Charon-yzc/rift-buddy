@@ -14,7 +14,7 @@ function setup(preferences={}){
  let state={selection:{mode:'hex'},hexWindows:{}},active=true,cursor={x:0,y:0},height=()=>Promise.resolve(70),saves=0,write=async next=>{state=next;};
  const value={referenceRevision:1,model:{mode:'hex',champion:{id:'Yasuo',name:'亚索'},matchId:'5',equipment:{available:true,ally:{players:[{id:'Yasuo',name:'亚索',known:true,value:300}]},enemy:{players:[]}},hexMicroRoutes:[]}};
  class Window extends EventEmitter{
-  constructor(options){super();this.options=options;this.bounds={x:options.x||0,y:options.y||0,width:options.width,height:options.height};this.visible=false;this.shows=0;this.sent=[];this.webContents=new EventEmitter();this.webContents.id=windows.length+1;this.webContents.mainFrame={};this.webContents.send=(...args)=>this.sent.push(args);this.webContents.setWindowOpenHandler=()=>{};this.webContents.executeJavaScript=()=>height();windows.push(this);}
+  constructor(options){super();this.options=options;this.bounds={x:options.x||0,y:options.y||0,width:options.width,height:options.height};this.visible=false;this.shows=0;this.sent=[];this.webContents=new EventEmitter();this.webContents.id=windows.length+1;this.webContents.mainFrame={};this.webContents.send=(...args)=>this.sent.push(args);this.webContents.setWindowOpenHandler=()=>{};this.webContents.executeJavaScript=code=>{const nodes={b:{},p:{}};vm.runInNewContext(code,{document:{querySelector:selector=>nodes[selector],body:{getBoundingClientRect:()=>({height:70})}}});this.tooltipText=[nodes.b.textContent,nodes.p.textContent].join('\n');return height();};windows.push(this);}
   getBounds(){return this.bounds;}setBounds(b){this.bounds=b;this.emit('move');}isDestroyed(){return this.destroyed===true;}isVisible(){return this.visible;}showInactive(){this.visible=true;this.shows++;}hide(){assert(!this.isDestroyed(),'must not touch a destroyed window');this.visible=false;}setAlwaysOnTop(value){this.top=value;}isAlwaysOnTop(){return !!this.top;}setIgnoreMouseEvents(value){this.ignore=value;}loadFile(){}async loadURL(url){this.url=url;}destroy(){this.destroyed=true;this.emit('closed');}
  }
  const electron={BrowserWindow:Window,ipcMain:{handle:(name,fn)=>{handlers[name]=fn;}},screen:{getCursorScreenPoint:()=>cursor}},timing={setInterval:fn=>{intervals.push(fn);return {unref(){}};},clearInterval(){},setTimeout:fn=>{timers.set(++nextTimer,fn);return nextTimer;},clearTimeout:id=>timers.delete(id)};
@@ -87,7 +87,7 @@ test('expanded pin order and bounded input regions survive refresh but reset wit
 test('narrow upgrade hovers distinguish suggested, prepared and held equipment before clipping the description',async()=>{
  for(const [equipmentState,expected]of [['suggested','若购买，'],['prepared','方案装备，非已购确认。'],['held','已装备，仍需触发。']]){
   const s=setup();s.value.model.hexMicroRoutes=[{id:'upgrade',kind:'item-synergy',patch:'16.21',equipmentState,augments:[{id:1318,name:'升级：中娅',core:true,owned:true,brief:'长说明'.repeat(100)}],items:[{id:3157,name:'中娅沙漏',core:true,brief:'长说明'.repeat(100)}]}];s.micro.show();s.ready();const payload=s.call('routes','hex-micro-bootstrap');
-  for(const [kind,id]of [['augment',1318],['item',3157]]){assert.equal(await s.call('routes','hex-micro-hover',{kind,id,route:'upgrade',context:payload.context,rect:{x:3,y:10,width:32,height:32}}),true);const html=decodeURIComponent(s.windows[2].url.split(',').slice(1).join(','));assert(html.includes(expected));if(equipmentState==='suggested')assert(!html.includes('方案装备未视作已购'));}
+  for(const [kind,id]of [['augment',1318],['item',3157]]){assert.equal(await s.call('routes','hex-micro-hover',{kind,id,route:'upgrade',context:payload.context,rect:{x:3,y:10,width:32,height:32}}),true);const text=s.windows[2].tooltipText;assert(text.includes(expected));if(equipmentState==='suggested')assert(!text.includes('方案装备未视作已购'));}
   s.micro.destroy();
  }
 });
@@ -134,7 +134,7 @@ test('economy hover resolves the player in the selected side and slot when champ
   s.micro.show();s.ready();const {context}=s.call('economy','hex-micro-bootstrap');
   for(const [side,index,cost] of [['ally',0,300],['ally',1,900],['enemy',0,650]]){
    assert.equal(await s.call('economy','hex-micro-hover',{...hover,side,index,context}),true);
-   assert.match(decodeURIComponent(s.windows.at(-1).url),new RegExp(`${cost} 金`));
+   assert.match(s.windows.at(-1).tooltipText,new RegExp(`${cost} 金`));
   }
   for(const index of [-1,2,5])assert.equal(await s.call('economy','hex-micro-hover',{...hover,index,context}),false);
  }finally{s.micro.destroy();}

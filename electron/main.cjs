@@ -42,6 +42,45 @@ let synchronizeSavedState=()=>{},observeRoomPreferences=()=>{};
 function mergeSavedFields(current,previous,next,message){
  const merged={...current};for(const field of new Set([...Object.keys(previous),...Object.keys(next)])){if(isDeepStrictEqual(next[field],previous[field]))continue;if(!isDeepStrictEqual(current[field],previous[field])&&!isDeepStrictEqual(current[field],next[field]))throw Error(message);if(next[field]===undefined)delete merged[field];else merged[field]=next[field];}return merged;
 }
+function mergeSavedPreparations(before,next,current,{preparationIdentity,validatePreparation,PREPARATION_LIMIT}){
+ const firstById=values=>{
+  const index=new Map();
+  for(const value of values){
+   const identity=preparationIdentity(value);
+   if(!index.has(identity))index.set(identity,value);
+  }
+  return index;
+ };
+ const beforeById=firstById(before),nextById=firstById(next),currentById=new Map();
+ const positionsById=new Map(),entries=new Map();
+ let position=0,modified=false;
+ for(const value of current){
+  const identity=preparationIdentity(value);
+  if(!currentById.has(identity))currentById.set(identity,value);
+  if(!positionsById.has(identity))positionsById.set(identity,[]);
+  positionsById.get(identity).push(position);
+  entries.set(position++,value);
+ }
+ // Advance one cursor across the original entries and appended changes.
+ const oldest=entries.keys(),message='这位英雄的配置同时发生变化，请刷新后重新保存',same=isDeepStrictEqual;
+ for(const identity of new Set([...beforeById.keys(),...nextById.keys()])){
+  const previous=beforeById.get(identity),changed=nextById.get(identity);
+  if(same(previous,changed))continue;
+  const accepted=currentById.get(identity);
+  if((!changed||!accepted)&&!same(accepted,previous)&&!same(accepted,changed))throw Error(message);
+  const value=changed&&validatePreparation(accepted?mergeSavedFields(accepted,previous||{},changed,message):changed);
+  const key=value?preparationIdentity(value):identity;
+  for(const index of positionsById.get(key)||[])entries.delete(index);
+  positionsById.delete(key);
+  if(value){
+   positionsById.set(key,[position]);
+   entries.set(position++,value);
+   while(entries.size>PREPARATION_LIMIT)entries.delete(oldest.next().value);
+  }
+  modified=true;
+ }
+ return modified?[...entries.values()]:current;
+}
 function saveCurrentState(update,exclude,onCommitted){
  saveTask=saveTask.catch(()=>{}).then(async()=>{const snapshot=structuredClone(update?update(structuredClone(state)):state);await storage.saveState(storeRoot,snapshot);const previous=state.preferences;state=snapshot;observeRoomPreferences(previous,state.preferences);if(onCommitted)onCommitted(state);synchronizeSavedState(previous);publishWindows('state-update',{state,revision:++stateRevision},exclude);return state;});return saveTask;
 }
@@ -227,7 +266,8 @@ async function boot(){
  const {feedHash}=await import('../services/data-feed.mjs');
  const {createDataGenerationCache,preserveGameContext}=await import('../services/data-generation-cache.mjs');
  const prepareBaseData=await createGameDataPreparer({bundleRoot:path.join(root,'data'),localRoot:path.join(storeRoot,'data'),catalogSummary:next=>catalogStore.summary(next),buildSource:()=>state.preferences.buildSource,progress:message=>publishWindows('data-progress',message)});
- data=(await prepareBaseData(data,{restore:true})).data;
+ const [startupData,manualBase]=await Promise.all([prepareBaseData(data,{restore:true}),readManualBase(path.join(storeRoot,'data'))]);
+ data=startupData.data;
  data.gameBaseIdentity=generationBaseIdentity(data);
  const {createDataFeedCache}=await import('../services/data-feed-cache.mjs');
  const {createDataFeedActivationGate}=await import('../services/data-feed.mjs');
@@ -235,11 +275,11 @@ async function boot(){
  // base-data refresh retains its existing initial-offline phase policy.
  const observeFeedPhase=createDataFeedActivationGate(),observeSignedFeedPhase=createDataFeedActivationGate({requireIdleConfirmation:true});let feedIdle=false;
  let publishedBase=data,afterBaseChange=()=>{},communityFeed=null,communityChanged=false;
- const generation=await createDataGenerationCache({root:path.join(storeRoot,'data'),getData:()=>data,getContext:()=>catalogStore.revision(),manualBase:await readManualBase(path.join(storeRoot,'data')),
+ const generation=await createDataGenerationCache({root:path.join(storeRoot,'data'),getData:()=>data,getContext:()=>catalogStore.revision(),manualBase,
   prepare:async(bundle,manifest,context)=>(await prepareBaseData(bundle.game,{...context,bundle,manifest})).data,
   replace:next=>{data=next;data.gameBaseIdentity=generationBaseIdentity(data);},canActivate:()=>feedIdle&&!updating&&!applyingRunes&&!importingItemSet&&!catalogStore.isMutating(),
-  onChange:info=>{data.dataFeed=info;if(data!==publishedBase){communityFeed?.reconcile({notify:false});if(communityFeed)data.communityFeed=communityFeed.summary();communityChanged=false;catalogCore.configureCatalog(data.catalog);publishedBase=data;publishData(Object.keys(data),true);guide?.publish();afterBaseChange();}else publishData(['dataFeed']);}});
- publishedBase=data;catalogCore.configureCatalog(data.catalog);
+  onChange:info=>{data.dataFeed=info;if(data!==publishedBase){communityFeed?.reconcile({notify:false});if(communityFeed)data.communityFeed=communityFeed.summary();communityChanged=false;catalogCore.installValidatedCatalog?catalogCore.installValidatedCatalog(data.catalog):catalogCore.configureCatalog(data.catalog);publishedBase=data;publishData(Object.keys(data),true);guide?.publish();afterBaseChange();}else publishData(['dataFeed']);}});
+ publishedBase=data;catalogCore.installValidatedCatalog?catalogCore.installValidatedCatalog(data.catalog):catalogCore.configureCatalog(data.catalog);
  // Do not discard a new hero's saved guide using the old bundled hero table.
  if(state.guide&&!data.champions.some(c=>c.id===state.guide.selection?.id)){state.guide=null;if(state.recovery?.backedUp!==false)await saveCurrentState();}
  const legacyFeed=generation.hasAccepted()?null:await createDataFeedCache({root:path.join(storeRoot,'data'),getData:()=>data,restoreAtStartup:true,
@@ -281,7 +321,6 @@ async function boot(){
  const appUpdateBase={currentVersion:app.getVersion(),installDir:app.isPackaged?path.dirname(process.execPath):'',tempDir:process.env.RIFT_BUDDY_UPDATE_TEMPDIR||(process.env.RIFT_BUDDY_USER_DATA?path.join(storeRoot,'update-tmp'):path.join(app.getPath('temp'),'rift-buddy-update')),storeFile:path.join(storeRoot,'app-update.json'),...(process.env.RIFT_BUDDY_UPDATE_FEED?{feedUrl:process.env.RIFT_BUDDY_UPDATE_FEED,insecureHosts:['127.0.0.1','::1','localhost']}:{}),dryRun:process.env.RIFT_BUDDY_UPDATE_DRY_RUN==='1'};
  const updater=()=>createAppUpdateService({...appUpdateBase,mirrorBase:state.preferences.updateMirror});
  const appUpdater=updater();
- await appUpdater.sweep().catch(()=>{});
  // A freshly installed app can start just before the installer releases its
  // executable. Retry after that handoff, never during an active transfer.
  const appUpdateCleanupTimer=setTimeout(()=>{
@@ -290,6 +329,25 @@ async function boot(){
  },15000);
  appUpdateCleanupTimer.unref?.();
  let appUpdateStatus={phase:'idle'},appUpdateFlight=null,appUpdateAbort=null,appUpdateInstallFlight=null,appUpdateStop=null;
+ let appUpdateStartupSweep=null;
+ globalThis.setImmediate?.(()=>{
+  if(quitting||appUpdateFlight||appUpdateInstallFlight||appUpdateAbort)return;
+  const sweepStartedAt=Date.now();
+  appUpdateFlight=Promise.resolve().then(()=>appUpdater.sweep()).catch(()=>{}).finally(()=>{
+   appUpdateFlight=null;
+   if(!quitting&&Date.now()-sweepStartedAt>=15000){
+    // A slow startup sweep can keep the regular cleanup timer from running.
+    const retry=setTimeout(()=>{
+     if(quitting||appUpdateFlight||appUpdateInstallFlight||appUpdateAbort)return;
+     appUpdateFlight=Promise.resolve().then(()=>appUpdater.sweep()).catch(()=>{}).finally(()=>{appUpdateFlight=null;});
+    },15000);
+    retry.unref?.();
+   }
+  });
+  appUpdateStartupSweep=appUpdateFlight;
+  appUpdateStartupSweep.then(()=>{appUpdateStartupSweep=null;});
+ })?.unref?.();
+ const pendingStartupSweep=()=>appUpdateFlight===appUpdateStartupSweep?appUpdateStartupSweep:null;
  const publishAppUpdate=snapshot=>{appUpdateStatus=snapshot;publishWindows('app-update-progress',snapshot);};
  const {changePresentation}=await import('../src/core/presentation.mjs');
  const setPresentation=async change=>{await saveCurrentState(current=>({...current,preferences:{...current.preferences,presentation:changePresentation(current.preferences.presentation,change)}}));publishWindows('presentation-update',state.preferences.presentation);guide?.publish();return state.preferences.presentation;};
@@ -329,7 +387,7 @@ async function boot(){
  };
  const publishHexRound=()=>publishWindows('hex-round',hexRounds.snapshot());
  const {creativeComboContext}=await import('../src/core/creative-plan.mjs');
- const {mergeConfiguration,storedPreparation,upsertPreparation,preparationIdentity,preparationSnapshotCurrent,CONFIGURATION_FIELDS}=await import('../src/core/preparation.mjs');let guideRevision=0;
+ const {mergeConfiguration,storedPreparation,upsertPreparation,validatePreparation,preparationIdentity,preparationSnapshotCurrent,CONFIGURATION_FIELDS,PREPARATION_LIMIT}=await import('../src/core/preparation.mjs');let guideRevision=0;
  const {getBuild,isFreshBuildReference,rankedClientRoles}=await import('../src/core/builds.mjs');
  const {clientPreparationPlan}=await import('../src/client-preparation-view.mjs');
  const {createCurrentGameTracker}=await import('../src/core/game-context.mjs');const currentGame=createCurrentGameTracker({flashId:Number(data.spells.SummonerFlash.key)});
@@ -923,8 +981,11 @@ async function boot(){
  });
  guard('presentation',setPresentation);
  guard('bootstrap',async({surface})=>{
-  const paused=appUpdateStatus.phase==='idle'&&!appUpdateFlight?await updater().partial().catch(()=>null):null;
-  if(paused&&appUpdateStatus.phase==='idle'&&!appUpdateFlight)appUpdateStatus={phase:'paused',release:paused.release,received:paused.received,total:paused.total,kind:paused.kind,via:paused.via};
+  // The startup sweep preserves newer checkpoints, so reading one can overlap it.
+  const updateStatus=appUpdateStatus;
+  const canReadPaused=()=>appUpdateStatus===updateStatus&&updateStatus.phase==='idle'&&!appUpdateAbort&&!appUpdateInstallFlight&&(!appUpdateFlight||appUpdateFlight===appUpdateStartupSweep);
+  const paused=canReadPaused()?await updater().partial().catch(()=>null):null;
+  if(paused&&canReadPaused()&&compareAppVersion(paused.release.version,app.getVersion())>0)appUpdateStatus={phase:'paused',release:paused.release,received:paused.received,total:paused.total,kind:paused.kind,via:paused.via};
   return {data,state,stateRevision,dataRevision,preparationSnapshot:preparationLedger.snapshot(),hexRound:hexRounds.snapshot(),surface,client:forRenderer(latestClient),championUsage:usageCollector.snapshot(),windowLayout:companion.layout(surface),desktop:true,version:app.getVersion(),dataPath:storeRoot,hotkeyAvailable,guideHotkeyAvailable,appUpdate:appUpdateStatus,appUpdateDownloadDirectory:path.resolve(appUpdateBase.tempDir)};
  },true);
  guard('data-snapshot',()=>({data,revision:dataRevision}));
@@ -987,7 +1048,8 @@ async function boot(){
   }
   // Invalidate an in-flight combination operation as soon as a competing
   // renderer save enters the queue, not only after its disk write completes.
-  if(!same(next.draft?.catalogChoice,before.draft?.catalogChoice)||!same(next.draft?.creativePlan,before.draft?.creativePlan)||!same(next.preparations,before.preparations))selectionWriteRevision++;
+  const preparationsChanged=!same(next.preparations,before.preparations);
+  if(!same(next.draft?.catalogChoice,before.draft?.catalogChoice)||!same(next.draft?.creativePlan,before.draft?.creativePlan)||preparationsChanged)selectionWriteRevision++;
   // Enemy-role constraints belong to the main-owned edit operation. A stale
   // ordinary renderer save cannot resurrect a withdrawn/traded hero binding.
   if(next.draft)delete next.draft.enemyRoles;if(before.draft)delete before.draft.enemyRoles;
@@ -1003,11 +1065,7 @@ async function boot(){
     }if(!same(current[key],before[key])&&!same(current[key],next[key]))throw Error('配置同时发生变化，请刷新后重新保存');merged[key]=next[key];}
    // Remembering a guide changes preparation recency. Merge actual per-hero
    // changes so that reordering or another hero's update cannot block a save.
-   for(const identity of new Set([...before.preparations,...next.preparations].map(preparationIdentity))){
-    const previous=before.preparations.find(p=>preparationIdentity(p)===identity),changed=next.preparations.find(p=>preparationIdentity(p)===identity),accepted=current.preparations.find(p=>preparationIdentity(p)===identity);
-    if(same(previous,changed))continue;if(changed&&accepted){merged.preparations=upsertPreparation(merged.preparations,mergeSavedFields(accepted,previous||{},changed,'这位英雄的配置同时发生变化，请刷新后重新保存'));continue;}if(!same(accepted,previous)&&!same(accepted,changed))throw Error('这位英雄的配置同时发生变化，请刷新后重新保存');
-    merged.preparations=changed?upsertPreparation(merged.preparations,changed):merged.preparations.filter(p=>preparationIdentity(p)!==identity);
-   }
+   if(preparationsChanged)merged.preparations=mergeSavedPreparations(before.preparations,next.preparations,current.preparations,{preparationIdentity,validatePreparation,PREPARATION_LIMIT});
    // The sidebar preference is optional; restoring automatic mode removes it.
    for(const key of new Set([...Object.keys(next.preferences),'sidebarCollapsed'])){
     if(['presentation','mainBounds','companionBounds'].includes(key)||same(next.preferences[key],before.preferences[key]))continue;
@@ -1439,7 +1497,9 @@ async function boot(){
   return true;
  });
  guard('app-update-check',async(silent=false)=>{
-  if(appUpdateFlight||appUpdateAbort||appUpdateInstallFlight)return appUpdateStatus;
+  const startupSweep=pendingStartupSweep();
+  if(startupSweep)await startupSweep;
+  if(quitting||appUpdateFlight||appUpdateAbort||appUpdateInstallFlight)return appUpdateStatus;
   const prev=appUpdateStatus;
   appUpdateFlight=(async()=>{
    publishAppUpdate({phase:'checking'});
@@ -1466,6 +1526,9 @@ async function boot(){
   return appUpdateFlight;
  });
  guard('app-update-download',async()=>{
+  const startupSweep=pendingStartupSweep();
+  if(startupSweep)await startupSweep;
+  if(quitting)throw Error('程序正在退出');
   if(appUpdateFlight||appUpdateAbort||appUpdateInstallFlight)throw Error('软件更新正在处理，请等待本次完成');
   const release=appUpdateStatus.release;
   if(!['available','paused','error'].includes(appUpdateStatus.phase)||!release||release.manualOnly)throw Error('没有可下载的新版本，请先检查更新');
@@ -1505,6 +1568,9 @@ async function boot(){
   await appUpdateFlight;return true;
  });
  guard('app-update-cancel',async()=>{
+  const startupSweep=pendingStartupSweep();
+  if(startupSweep)await startupSweep;
+  if(quitting)return false;
   if(appUpdateAbort){appUpdateStop='cancel';publishAppUpdate({...appUpdateStatus,phase:'cancelling'});appUpdateAbort.abort('cancel');await appUpdateFlight;return true;}
   if(appUpdateStatus.phase!=='paused'||appUpdateFlight||appUpdateInstallFlight)return false;
   const release=appUpdateStatus.release;
@@ -1517,7 +1583,10 @@ async function boot(){
   return appUpdateFlight;
  });
  guard('app-update-install',async()=>{
+  const startupSweep=pendingStartupSweep();
+  if(startupSweep)await startupSweep;
   if(appUpdateInstallFlight)return appUpdateInstallFlight;
+  if(quitting)throw Error('程序正在退出');
   if(appUpdateFlight||appUpdateAbort||appUpdateStatus.phase!=='ready')throw Error('请等待安装包下载并校验完成');
   const prev=appUpdateStatus;
   appUpdateInstallFlight=Promise.resolve().then(async()=>{

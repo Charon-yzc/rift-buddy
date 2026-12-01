@@ -34,6 +34,22 @@ function ownedSet(content,name,champion){
   ['custom','global'].includes(value.type)&&['any',map===11?'SR':'HA'].includes(value.map)&&value.mode==='any'&&
   JSON.stringify(value.associatedChampions)===JSON.stringify([champion.key])&&JSON.stringify(value.associatedMaps)===JSON.stringify([map])&&Array.isArray(value.blocks)&&value.blocks.length>0;
 }
+// Only discovery overlaps. Yield in directory order so each unlink still
+// rechecks the replacement and candidate before the next deletion starts.
+async function* listRecommendedFolders(folders,selectedPath,io){
+ for(let offset=0;offset<folders.length;offset+=8){
+  const batch=folders.slice(offset,offset+8);
+  const listings=await Promise.all(batch.map(async entry=>{
+   try{
+    await directory(entry.folder,io);
+    const entries=await io.readdir(entry.folder,{withFileTypes:true});
+    const files=entries.filter(file=>file.isFile()&&!file.isSymbolicLink()&&ownedSetName.test(file.name)&&!samePath(path.join(entry.folder,file.name),selectedPath));
+    return {...entry,files};
+   }catch(error){return {...entry,error};}
+  }));
+  yield* listings;
+ }
+}
 async function removeOlderOwnedSets({game,selectedPath,selectedContent,data,io,beforeCommit,legacyPath,legacyContent}){
  const champions=new Map(data.champions.map(champion=>[String(champion.key),champion])),config=path.join(game,'Config'),root=path.join(config,'Champions');
  await directory(root,io);
@@ -44,11 +60,13 @@ async function removeOlderOwnedSets({game,selectedPath,selectedContent,data,io,b
  // The replacement is already verified. Check context once before the
  // filesystem-only sweep rather than pausing on a client read per old file.
  if(beforeCommit)await beforeCommit();
- for(const {name,folder} of folders){
-  let files;try{await directory(folder,io);files=await io.readdir(folder,{withFileTypes:true});}catch(error){if(error.code!=='ENOENT')incomplete=true;continue;}
+ for await(const {name,folder,files,error} of listRecommendedFolders(folders,selectedPath,io)){
+  if(error){if(error.code!=='ENOENT')incomplete=true;continue;}
+  if(!files.length)continue;
+  // A listed folder may have been replaced while an earlier folder was processed.
+  try{await directory(folder,io);}catch(error){if(error.code!=='ENOENT')incomplete=true;continue;}
   for(const file of files){
    const filename=path.join(folder,file.name);
-   if(!file.isFile()||file.isSymbolicLink()||!ownedSetName.test(file.name)||samePath(filename,selectedPath))continue;
    let content;
    try{const stat=await io.lstat(filename);if(!stat.isFile()||stat.isSymbolicLink()||stat.size>50000)continue;content=await io.readFile(filename);}
    catch(error){if(error.code!=='ENOENT')incomplete=true;continue;}

@@ -13,6 +13,7 @@ import {hexPoolView,hexPoolBadge} from '../src/hex-pool-view.mjs';
 import {hexAugmentReference} from '../src/core/hex-augment-reference.mjs';
 import {escape,asset,icon,button} from '../src/ui.mjs';
 import FavoriteList from '../src/generated/FavoriteList.mjs';
+import {createRenderer,h,nextTick,shallowReactive,shallowRef} from '../src/generated/vue.runtime.mjs';
 const data={...game,hexBuilds:builds.entries},source=await fs.readFile(new URL('../src/app.mjs',import.meta.url),'utf8');
 const line=name=>source.split('\n').find(s=>s.startsWith('function '+name+'(')||s.startsWith('async function '+name+'('));
 const active=hexManualAugments(data)[0],retired=data.augments.filter(a=>hexCatalogDisabled(data,a));
@@ -27,6 +28,47 @@ test('current source build favorites preserve original indices and hidden histor
  const favorites=[{id:'old',type:'hex',title:'old',version:'16.20.1',augments:[active.id]},{id:'rift',type:'build',title:'rift',mode:'rift',version:'16.20.1'},current,{id:'authored',type:'hex',title:'authored',version:data.version,augments:[active.id]}],before=structuredClone(favorites);
  const rows=FavoriteList.computed.rows.call({data,favorites});assert.deepEqual(rows.map(row=>[row.id,row.index]),[['rift',1],['current-source',2]]);
  assert(hexFavoriteIsCurrent(data,{...current,version:data.patch+'.99'}));assert.deepEqual(favorites,before);
+});
+test('legacy duplicate favorites expand independently and deleted favorite rows reopen collapsed',async t=>{
+ const favorite={id:'old-team',title:'旧收藏',type:'team',version:data.version,
+  configurations:[{id:'UnknownHero',role:'bottom',mode:'rift'}]};
+ const duplicate={...favorite,title:'另一份旧收藏'},other={...favorite,id:'another-team'};
+ const favorites=shallowRef([favorite,duplicate,other]);
+ let rendered;
+ // Observe the compiled VNodes with the real Vue prop/watch lifecycle.
+ const component={...FavoriteList,render(...args){rendered=FavoriteList.render(...args);return null;}};
+ const renderer=createRenderer({createComment:()=>({}),insert(node,parent){node.parent=parent;},
+  parentNode:node=>node.parent,nextSibling:()=>null,remove(){}});
+ const app=renderer.createApp({render:()=>h(component,{data,favorites:favorites.value})});
+ app.mount({});t.after(()=>app.unmount());
+ const cards=()=>rendered.children[0].children;
+ const panel=card=>card.children.find(child=>child.type==='details');
+ const setOpen=(index,open)=>panel(cards()[index]).props.onToggle({currentTarget:{open}});
+ const hasMemberSummary=node=>typeof node.props?.innerHTML==='string'||
+  (Array.isArray(node.children)&&node.children.some(hasMemberSummary));
+ const opened=()=>cards().map(card=>hasMemberSummary(panel(card)));
+ const initialKeys=cards().map(card=>card.key);
+ assert.equal(new Set(initialKeys).size,3);
+ setOpen(1,true);setOpen(2,true);await nextTick();
+ assert.deepEqual(opened(),[false,true,true]);
+ favorites.value=[duplicate,{...other}];await nextTick();
+ assert.deepEqual(cards().map(card=>card.key),initialKeys.slice(1));
+ assert.deepEqual(opened(),[true,true]);
+ favorites.value=[other];await nextTick();
+ assert.deepEqual(opened(),[true]);
+ favorites.value=[duplicate,other];await nextTick();
+ assert.deepEqual(opened(),[false,true]);
+ favorites.value=[duplicate];await nextTick();
+ favorites.value=[duplicate,{...other}];await nextTick();
+ assert.deepEqual(opened(),[false,false]);
+
+ favorites.value=shallowReactive([duplicate,other]);await nextTick();
+ setOpen(0,true);await nextTick();
+ assert.deepEqual(opened(),[true,false]);
+ favorites.value.splice(0,1);await nextTick();
+ assert.deepEqual(opened(),[false]);
+ favorites.value.splice(0,0,duplicate);await nextTick();
+ assert.deepEqual(opened(),[false,false]);
 });
 test('actual current handbook removes stale wishlist chips while keeping valid source entries visible',()=>{
  const context=vm.createContext({data,hexSelected:[retired[0].id,active.id,999999],hexCurrentAugmentIds,hexHandbookAugments,hexAugmentReference,isCurrentHexData,isReadableHexData,HEX_DATA_PENDING,hexHeroPool,hexPoolView,hexPoolBadge,hexHero:null,hexPoolRound:0,hexMechanism:'unknown',hexPoolFilter:'all',hexSelectedOnly:false,hexCategory:'all',hexRarity:'all',hexQuery:'',hexForHero:false,AUGMENT_CATEGORIES:[],rarityName:{},saved:{favorites:[]},hexFavoriteId:()=>'',renderHexTools:()=>'',augmentCategories:()=>[],e:escape,asset,button,icon});

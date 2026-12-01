@@ -15,7 +15,31 @@ export function createHistoryController({request,onChange=()=>{},analyze=null,se
  }
  const alive=(tab,ticket)=>state.tabs.includes(tab)&&tab.ticket===ticket;
  const recalculate=tab=>{if(analyze&&tab.page)tab.analysis=analyze(filterMatches(tab.page.games,tab.filter),{timelines:tab.timelines||{}});};
- const keepTimeline=(tab,id,timeline)=>{tab.timelines||={};const bytes=JSON.stringify(timeline).length*2;if(bytes>24_000_000)throw Error('单局时间线超出内存上限');const entries={...tab.timelines,[id]:timeline};let total=Object.values(entries).reduce((sum,value)=>sum+JSON.stringify(value).length*2,0);for(const key of Object.keys(entries)){if(total<=24_000_000)break;if(String(key)===String(id))continue;total-=JSON.stringify(entries[key]).length*2;delete entries[key];if(tab.details[key])delete tab.details[key].timeline;}tab.timelines=entries;};
+ const timelineSizes=new WeakMap(),entrySizes=new WeakMap(),timelineLimit=24_000_000;
+ const timelineSize=value=>{
+  if(value===null||typeof value!=='object')return JSON.stringify(value).length*2;
+  let bytes=timelineSizes.get(value);
+  if(bytes===undefined){bytes=JSON.stringify(value).length*2;timelineSizes.set(value,bytes);}
+  return bytes;
+ };
+ const keepTimeline=(tab,id,timeline)=>{
+  tab.timelines||={};
+  const bytes=timelineSize(timeline);
+  if(bytes>timelineLimit)throw Error('单局时间线超出内存上限');
+  const entries={...tab.timelines,[id]:timeline},inserted=String(id),previousSizes=entrySizes.get(tab.timelines),sizes=new Map();
+  let total=0;
+  for(const [key,value] of Object.entries(entries)){
+   const size=key===inserted?bytes:previousSizes?.get(key)??timelineSize(value);
+   sizes.set(key,size);total+=size;
+  }
+  for(const [key,size] of sizes){
+   if(total<=timelineLimit)break;
+   if(key===inserted)continue;
+   total-=size;sizes.delete(key);delete entries[key];if(tab.details[key])delete tab.details[key].timeline;
+  }
+  entrySizes.set(entries,sizes);
+  tab.timelines=entries;
+ };
  const message=error=>String(error?.message||'查询未完成').replace(/^Error invoking remote method '[^']+':(?: Error:)?\s*/,'');
  async function load(tab,change={},append=false){
    if(!state.tabs.includes(tab))return;cancelReplay(tab);const ticket=++tab.ticket;delete tab.options.fresh;tab.options={...tab.options,...change};tab.loading=true;tab.error='';tab.collecting=false;tab.analysisLoading=false;tab.challengesLoading=false;tab.collectionResult=null;onChange();

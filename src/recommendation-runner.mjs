@@ -6,6 +6,11 @@ export function createRecommendationRunner(createWorker,{setTimer=setTimeout,cle
  const cancelled=()=>Object.assign(Error('条件已变化'),{cancelled:true});
  function clearIdle(){if(idleTimer!==null)clearTimer(idleTimer);idleTimer=null;}
  function release(){clearIdle();const previous=worker;worker=null;factoryIdentity=null;factoryReferences=null;factoryRevision=null;conditionIdentity=null;search=null;unaccepted=null;if(previous){previous.onmessage=previous.onerror=previous.onmessageerror=null;previous.terminate();}}
+ function startIdle(current,id){
+  clearIdle();
+  const timer=setTimer(()=>{if(idleTimer===timer&&worker===current&&requestId===id&&!pending)release();},60_000);
+  idleTimer=timer;
+ }
  function dispose(){const task=pending;pending=null;release();task?.reject(cancelled());}
  function invalidate(){
   if(pending||unaccepted){dispose();return;}
@@ -24,18 +29,21 @@ export function createRecommendationRunner(createWorker,{setTimer=setTimeout,cle
   let resolve,reject;const promise=new Promise((done,fail)=>{resolve=done;reject=fail;});
   const task={requestId:++requestId,promise,resolve,reject,search:null,accept:()=>{
    if(unaccepted!==task)return false;
-   if(task.search){try{worker.postMessage({commit:{handle:task.search.handle,step:task.search.step}});search={handle:task.search.handle,step:task.search.step};}catch{release();return false;}}
-   else release();
-   unaccepted=null;return true;
+   if(!task.search){release();return true;}
+   try{
+    const current=worker,accepted={handle:task.search.handle,step:task.search.step};
+    current.postMessage({commit:accepted});search=accepted;unaccepted=null;
+    startIdle(current,task.requestId);
+    return true;
+   }catch{release();return false;}
   },cancel:()=>{if(pending===task||unaccepted===task)dispose();}};pending=task;
   try{
    const managed=Number.isSafeInteger(snapshotRevision)&&snapshotRevision>=0;
    const {factory,conditions}=splitRecommendationInput(input);
-   // Every new action compares full content, including same-version/in-place
-   // member edits. Only guarded slices of the same captured app input avoid
-   // repeating that large serialization; a counter alone never grants reuse.
+   // The renderer advances its revision when it replaces a factory snapshot.
+   // Unmanaged requests still compare content, including in-place edits.
    const sameCapturedFactory=managed&&snapshotRevision===factoryRevision&&factoryReferences&&RECOMMENDATION_FACTORY_FIELDS.every(field=>factory[field]===factoryReferences[field]);
-   const identity=sliceOnly&&search&&sameCapturedFactory?factoryIdentity:JSON.stringify(factory);
+   const identity=sameCapturedFactory?factoryIdentity:JSON.stringify(factory);
    const nextCondition=sliceOnly&&search?conditionIdentity:recommendationConditionsKey(input);
    const resume=!!(worker&&search&&identity===factoryIdentity&&nextCondition===conditionIdentity&&(sliceOnly||input.continueSearch));
    const initialize=identity!==factoryIdentity;if(initialize)factoryToken++;
@@ -47,10 +55,7 @@ export function createRecommendationRunner(createWorker,{setTimer=setTimeout,cle
     if(!Array.isArray(data.results)){fail(Error('搭配计算未完成，请重试'));return;}
     if(data.search&&(!data.search.handle||!Number.isSafeInteger(data.search.step)||data.search.step<1||typeof data.search.complete!=='boolean'||typeof data.search.exhausted!=='boolean')){fail(Error('推荐搜索状态不正确，请重试'));return;}
     pending=null;factoryIdentity=identity;factoryReferences=factory;factoryRevision=managed?snapshotRevision:null;conditionIdentity=nextCondition;task.search=data.search||null;unaccepted=task;
-    // Every draft has a bounded idle lifetime, even with unfinished sources.
-    // The renderer keeps only an ordering hint; an expired worker honestly
-    // restarts traversal instead of retaining a full draft indefinitely.
-    idleTimer=setTimer(()=>{if(worker===current&&!pending)release();},60_000);
+    startIdle(current,task.requestId);
     if(!manualAcceptance&&!task.accept()){reject(cancelled());return;}
     resolve(data.results);
    };

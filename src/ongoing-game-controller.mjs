@@ -4,6 +4,7 @@ import {ongoingRoster} from './core/ongoing-game.mjs';
 export function createOngoingGameController({request,analyze,teamAnalyze,infer,compact=timeline=>timeline,onChange=()=>{},settings={},setTimer=setInterval,clearTimer=clearInterval}){
  const state={roster:null,players:{},settings:normalizeOngoingSettings(settings),loading:false,error:'',draft:false,notes:{},met:{},groups:[],teamAnalysis:{}};
  let generation=0,rosterTicket=0,timer=null,active=false,rosterPending=false,timelineBytes=0,loadingPlayers=0,ranksPending=0,backgroundRunning=0,pagesRunning=0,sharedEpoch=-1,observedSession='',observedName='',paintedLoading=false;const visited=new Set(),flights=new Map(),playerQueue=[],backgroundQueue=[],sharedTimelines=new Map();
+ let gamesRevision=0,lastInferredRevision=-1,lastInferredScope='',lastInferredThreshold;
  const message=error=>String(error?.message||'读取未完成').replace(/^Error invoking remote method '[^']+':(?: Error:)?\s*/,'');
  // Everything a card shows from the roster itself; used to skip no-op repaints.
  // group drives the Arena subteam sections, role the position cells and level
@@ -53,11 +54,20 @@ export function createOngoingGameController({request,analyze,teamAnalyze,infer,c
   sharedTimelines.set(id,shared);return shared.flight;
  }
  function clearPersonal(){state.notes={};state.met={};visited.clear();}
+ function resetPlayers(){
+  state.players={};state.groups=[];state.teamAnalysis={};gamesRevision++;lastInferredScope='';drainPlayers();
+ }
  function recalculate(){
-  const roster=state.roster;if(!roster)return;const games=[];
-  for(const entry of Object.values(state.players))if(entry.page?.games)games.push(...entry.page.games);
-  state.groups=infer?Object.values(roster.teams).flatMap(keys=>{const visible=roster.players.filter(p=>keys.includes(p.key)&&p.puuid&&!p.hidden).map(p=>p.puuid);if(visible.length<=10)return infer(games,visible,state.settings.threshold);return visible.flatMap((id,index)=>visible.slice(index+1).flatMap(other=>infer(games,[id,other],state.settings.threshold)));}).map(group=>({...group,count:Number.isFinite(group.times)?group.times:group.count,inferred:true})):[];
-  state.teamAnalysis=Object.fromEntries(Object.entries(roster.teams).map(([team,keys])=>[team,teamAnalyze?teamAnalyze(keys.map(key=>state.players[key]?.analysis).filter(Boolean)):null]));
+  const roster=state.roster,threshold=state.settings.threshold;if(!roster)return;
+  const teams=Object.entries(roster.teams);
+  const rosterScope=JSON.stringify([teams,roster.players.map(p=>[p.key,p.puuid||'',!!p.hidden])]);
+  if(gamesRevision!==lastInferredRevision||rosterScope!==lastInferredScope||threshold!==lastInferredThreshold){
+   const games=[];
+   for(const entry of Object.values(state.players))if(entry.page?.games)games.push(...entry.page.games);
+   state.groups=infer?teams.flatMap(([,keys])=>{const visible=roster.players.filter(p=>keys.includes(p.key)&&p.puuid&&!p.hidden).map(p=>p.puuid);if(visible.length<=10)return infer(games,visible,threshold);return visible.flatMap((id,index)=>visible.slice(index+1).flatMap(other=>infer(games,[id,other],threshold)));}).map(group=>({...group,count:Number.isFinite(group.times)?group.times:group.count,inferred:true})):[];
+   lastInferredRevision=gamesRevision;lastInferredScope=rosterScope;lastInferredThreshold=threshold;
+  }
+  state.teamAnalysis=Object.fromEntries(teams.map(([team,keys])=>[team,teamAnalyze?teamAnalyze(keys.map(key=>state.players[key]?.analysis).filter(Boolean)):null]));
  }
  function remember(roster){
   if(roster.phase!=='in-game'||!roster.gameId)return;
@@ -70,7 +80,7 @@ export function createOngoingGameController({request,analyze,teamAnalyze,infer,c
   const roster=state.roster,epoch=generation,key=roster?.key;if(!key)return;
   const old=state.players[member.key];if(!force&&(old?.loading||old?.page&&!old?.cancelled))return flights.get(member.key);
   const entry={memberKey:member.key,page:force?null:old?.page||null,profile:force?null:old?.profile||null,analysis:force?null:old?.analysis||null,loading:true,error:'',notice:'',loadedDetails:0};
-  state.players[member.key]=entry;onChange();
+  state.players[member.key]=entry;gamesRevision++;onChange();
    const task=(async()=>{const acquired=await acquirePlayer(()=>current(epoch,key,entry));if(!acquired)return;let holding=true;const release=()=>{if(!holding)return;holding=false;loadingPlayers--;drainPlayers();};try{
    const limit=Math.min(state.settings.count,Math.max(1,Math.floor(2000/Math.max(1,roster.players.length)))),count=Math.min(20,limit);
    const base={puuid:member.puuid,source:state.settings.source,server:roster.server||'',...(state.draft?{}:{rosterKey:key}),...(state.settings.tag==='current'&&Number.isInteger(roster.queue)&&roster.queue>0?{queue:roster.queue}:{})};
@@ -79,7 +89,7 @@ export function createOngoingGameController({request,analyze,teamAnalyze,infer,c
    // several players at once; the client route serves them one at a time.
    let page=await request('page',{...base,count,start:0,batch:true});if(!current(epoch,key,entry))return;
    const scoped=(rows,server)=>inScope(rows).map(game=>({...game,server,historyKey:`${server}:${game.id}`}));
-   let games=scoped(page.games,page.server||roster.server||'');entry.page={...page,games};entry.notice=page.notice||'';entry.analysis=analyze(games);recalculate();onChange();
+   let games=scoped(page.games,page.server||roster.server||'');entry.page={...page,games};gamesRevision++;entry.notice=page.notice||'';entry.analysis=analyze(games);recalculate();onChange();
    const handle=page.handle,valid=()=>current(epoch,key,entry),note=text=>{if(text&&!entry.notice.includes(text))entry.notice+=(entry.notice?'；':'')+text;};
    ranksPending++;release();
    try{const profile=await request('profile',{handle});if(!valid())return;entry.profile=profile;}catch(error){if(!valid())return;note(message(error));}
@@ -101,7 +111,7 @@ export function createOngoingGameController({request,analyze,teamAnalyze,infer,c
    const deeper=(async()=>{
     for(let start=count;start<limit&&page.hasMore;){
      const size=Math.min(100,limit-start),next=await background(-1,valid,()=>request('page',{...base,handle,count:size,start,background:true}));if(!next||!valid())return;
-     page=next;start+=size;games=[...new Map([...games,...scoped(page.games,page.server||roster.server||'')].map(g=>[g.id,g])).values()].slice(0,limit);entry.page={...page,games};entry.analysis=analyze(games,{timelines});recalculate();onChange();
+     page=next;start+=size;games=[...new Map([...games,...scoped(page.games,page.server||roster.server||'')].map(g=>[g.id,g])).values()].slice(0,limit);entry.page={...page,games};gamesRevision++;entry.analysis=analyze(games,{timelines});recalculate();onChange();
     }
    })().catch(error=>{if(valid())note(message(error));});
    // Samples from the first page start at once; a short first page (other
@@ -125,7 +135,7 @@ export function createOngoingGameController({request,analyze,teamAnalyze,infer,c
   if(!quiet){state.loading=true;state.error='';paintedLoading=true;onChange();}
   try{const roster=await request('roster',{});if(ticket!==rosterTicket||epoch!==generation)return;
     if(observedSession&&roster.session&&observedSession!==roster.session)clearPersonal();if(roster.session)observedSession=roster.session;
-    if(roster.key!==state.roster?.key){generation++;state.players={};state.groups=[];state.teamAnalysis={};drainPlayers();}
+    if(roster.key!==state.roster?.key){generation++;resetPlayers();}
   state.roster=roster;remember(roster);state.loading=false;
     // A quiet tick must still repaint when the page is currently painted in the
     // loading state (a foreground refresh can be superseded by a tick) and must
@@ -134,16 +144,17 @@ export function createOngoingGameController({request,analyze,teamAnalyze,infer,c
     const recovered=!!state.error;if(recovered)state.error='';
     if(!quiet||recovered||paintedLoading||!previous||rosterIdentity(previous)!==rosterIdentity(roster)){paintedLoading=false;onChange();}
     if(roster.phase==='lobby'&&!state.settings.lobby)return;if(force)resetSamples();const work=loadMembers({force});if(background)work.catch(()=>{});else await work;
-   }catch(error){if(ticket===rosterTicket){state.error=message(error);state.loading=false;if(/账号|会话|登录|连接客户端/.test(state.error)){generation++;state.roster=null;state.players={};state.groups=[];state.teamAnalysis={};drainPlayers();}paintedLoading=false;onChange();}}
+   }catch(error){if(ticket===rosterTicket){state.error=message(error);state.loading=false;if(/账号|会话|登录|连接客户端/.test(state.error)){generation++;state.roster=null;resetPlayers();}paintedLoading=false;onChange();}}
  }
  function stop(){active=false;generation++;rosterTicket++;state.loading=false;for(const entry of Object.values(state.players)){entry.cancelled=entry.loading||entry.detailsLoading;entry.loading=false;entry.detailsLoading=false;}drainPlayers();if(timer!==null){clearTimer(timer);timer=null;}paintedLoading=false;onChange();}
  function start(){if(active)return;active=true;if(state.draft){loadMembers().catch(()=>{});return;}const poll=async()=>{if(rosterPending||state.draft||!active)return;rosterPending=true;try{await refresh({background:true});}finally{rosterPending=false;}};poll().catch(()=>{});timer=setTimer(()=>poll().catch(()=>{}),5000);}
- function clear(){generation++;rosterTicket++;state.roster=null;state.draft=false;state.players={};state.groups=[];state.teamAnalysis={};drainPlayers();paintedLoading=false;onChange();}
+ function clear(){generation++;rosterTicket++;state.roster=null;state.draft=false;resetPlayers();paintedLoading=false;onChange();}
  function observeClient(client){const name=client?.connected?client.playerName||'':'';if(name&&observedName&&name!==observedName){clearPersonal();clear();}if(name)observedName=name;}
  async function configure(change){const previous=state.settings;state.settings=normalizeOngoingSettings({...previous,...change});
+  if(previous.threshold!==state.settings.threshold)gamesRevision++;
   const reload=['enabled','count','details','source','tag','lobby'].some(key=>previous[key]!==state.settings[key]);
   if(!reload){drainPlayers();recalculate();onChange();return;}
-  if(!state.settings.enabled){stop();clear();state.draft=false;return;}if(state.draft&&state.roster){generation++;state.players={};state.groups=[];state.teamAnalysis={};drainPlayers();onChange();await loadMembers();return;}clear();if(active)await refresh();
+  if(!state.settings.enabled){stop();clear();state.draft=false;return;}if(state.draft&&state.roster){generation++;resetPlayers();onChange();await loadMembers();return;}clear();if(active)await refresh();
  }
  async function setDraft(game){stop();clear();state.draft=true;
   const own={puuid:game.self?.puuid||''},teamOne=game.participants.filter(p=>p.team==='TEAM-100'),teamTwo=game.participants.filter(p=>p.team!=='TEAM-100');

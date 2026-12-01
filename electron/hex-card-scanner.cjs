@@ -245,19 +245,31 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getG
   const game=getGameBounds();
   const display=screen.getDisplayMatching(game||screen.getPrimaryDisplay().bounds);
   const sf=display.scaleFactor||1;
-  const targetSize={width:Math.max(1,Math.round(display.bounds.width*sf)),height:Math.max(1,Math.round(display.bounds.height*sf))};
+  const {x:displayX,y:displayY,width:displayW,height:displayH}=display.bounds;
+  const rawW=Math.max(1,Math.round(displayW*sf)),rawH=Math.max(1,Math.round(displayH*sf));
+  let crop=null,cap=Math.min(1,1920/rawW,1080/rawH);
+  if(game){
+   const x=Math.max(displayX,game.x),y=Math.max(displayY,game.y);
+   const width=Math.min(displayX+displayW,game.x+game.width)-x;
+   const height=Math.min(displayY+displayH,game.y+game.height)-y;
+   if(width>=320&&height>=200){
+    crop={x:x-displayX,y:y-displayY,width,height};
+    const gameRawW=Math.max(1,Math.round(game.width*sf)),gameRawH=Math.max(1,Math.round(game.height*sf));
+    cap=Math.min(1,1920/gameRawW,1080/gameRawH,3840/rawW,2160/rawH);
+   }
+  }
+  const targetSize={width:Math.max(1,Math.round(rawW*cap)),height:Math.max(1,Math.round(rawH*cap))};
   const sources=await desktopCapturer.getSources({types:['screen'],thumbnailSize:targetSize});
   const source=sources.find(s=>String(s.display_id)===String(display.id))||sources[0];
   if(!source||source.thumbnail.isEmpty())throw Error('屏幕捕获失败，请确认游戏处于无边框或窗口模式');
   const full=source.thumbnail;
-  if(!game)return full;
+  if(!crop)return full;
   const fullSize=full.getSize();
-  const scaleX=fullSize.width/display.bounds.width,scaleY=fullSize.height/display.bounds.height;
-  const rx=Math.max(0,Math.round((game.x-display.bounds.x)*scaleX));
-  const ry=Math.max(0,Math.round((game.y-display.bounds.y)*scaleY));
-  const rw=Math.min(fullSize.width-rx,Math.round(game.width*scaleX));
-  const rh=Math.min(fullSize.height-ry,Math.round(game.height*scaleY));
-  if(rw<320||rh<200)return full;
+  const scaleX=fullSize.width/displayW,scaleY=fullSize.height/displayH;
+  const rx=Math.round(crop.x*scaleX),ry=Math.round(crop.y*scaleY);
+  const rw=Math.round((crop.x+crop.width)*scaleX)-rx;
+  const rh=Math.round((crop.y+crop.height)*scaleY)-ry;
+  if(rw<=0||rh<=0)throw Error('屏幕捕获失败，请确认游戏处于无边框或窗口模式');
   return full.crop({x:rx,y:ry,width:rw,height:rh});
  }
 

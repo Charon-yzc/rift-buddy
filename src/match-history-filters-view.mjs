@@ -15,30 +15,56 @@ const treeSelect=(path,field,label,values,current)=>`<label>${e(label)}<select $
 const treeInput=(path,field,label,value,extra='')=>`<label>${e(label)}<input ${treeAttrs(path,field)} aria-label="${e(label)}" value="${e(value)}" maxlength="160" ${extra}></label>`;
 const treeButton=(action,label,path,kind='')=>button(action,label,'','small quiet',`data-path="${e(path)}"${kind?` data-kind="${e(kind)}"`:''}`);
 const listValues=value=>Array.isArray(value)?value:value&&typeof value==='object'?Object.values(value):[];
+const EMPTY_DATA={},EMPTY_GAMES=[],RESOURCE_LIMIT=2048;
+const catalogResources=new WeakMap();
+const participantResources=[['item','items'],['rune','runes'],['augment','augments'],['spell','spells']];
+const renderOptions=list=>[...list].map(([value,name])=>`<option value="${e(value)}" label="${e(name)} · ${e(value)}">${e(name)}</option>`).join('');
 
 // Datalists use public bundled resource names and participants already loaded in this tab only.
-function resources(tab,data){
- const lists=new Map(),add=(field,value,label)=>{
-  if(value===null||value===undefined||value===''||String(value).length>160)return;
-  const list=lists.get(field)||new Map();if(list.size<2048||list.has(String(value)))list.set(String(value),String(label||value));lists.set(field,list);
- };
- for(const c of listValues(data.champions))add('champion',c.key??c.id,c.name);
- for(const [key,item] of Object.entries(data.items||{}))add('item',item.id??key,item.name);
- for(const style of listValues(data.runes)){
+function addResource(lists,field,value,label,limit=RESOURCE_LIMIT){
+ if(value===null||value===undefined||value==='')return;
+ const key=String(value);if(key.length>160||limit<=0)return;
+ let list=lists.get(field);
+ if(!list){list=new Map();lists.set(field,list);}
+ if(list.size<limit||list.has(key))list.set(key,String(label||value));
+}
+function baseResources(data){
+ const {champions,items,runes,augments,spells}=data,fields=[champions,items,runes,augments,spells],previous=catalogResources.get(data);
+ if(previous&&fields.every((field,index)=>field===previous.fields[index]))return previous;
+ const lists=new Map(),add=(field,value,label)=>addResource(lists,field,value,label);
+ for(const c of listValues(champions))add('champion',c.key??c.id,c.name);
+ for(const [key,item] of Object.entries(items||{}))add('item',item.id??key,item.name);
+ for(const style of listValues(runes)){
   add('style',style.id,style.name);
   for(const slot of listValues(style.slots))for(const rune of listValues(slot.runes))add('rune',rune.id,rune.name);
  }
- for(const augment of listValues(data.augments))add('augment',augment.id,augment.name);
- for(const [key,spell] of Object.entries(data.spells||{}))add('spell',spell.key??key,spell.name);
+ for(const augment of listValues(augments))add('augment',augment.id,augment.name);
+ for(const [key,spell] of Object.entries(spells||{}))add('spell',spell.key??key,spell.name);
  for(const [id,name] of Object.entries(QUEUES))add('queue',id,name);
- for(const game of (tab.page?.games||[]).slice(0,500))for(const p of (game.participants||[]).slice(0,30)){
-  if(p.puuid)add('player',p.puuid,p.name||p.puuid);
-  else if(p.name)add('player',p.name,p.name);
-  for(const [field,key] of [['item','items'],['rune','runes'],['augment','augments'],['spell','spells']])for(const id of p[key]||[])if(id>0&&!lists.get(field)?.has(String(id)))add(field,id,'历史 ID '+id);
+ const base={fields,lists,options:new Map([...lists].map(([field,list])=>[field,renderOptions(list)])),pages:new WeakMap()};
+ catalogResources.set(data,base);return base;
+}
+function resources(tab,data){
+ const base=baseResources(Object(data)),games=tab.page?.games||EMPTY_GAMES,tabId=tab.id,gameCount=games.length;
+ const cached=base.pages.get(games);
+ // Ongoing-game previews can prepend a match before its full detail arrives.
+ if(cached&&cached.tabId===tabId&&cached.gameCount===gameCount)return cached.lookup;
+ const lists=new Map();
+ for(const game of games.slice(0,500))for(const p of (game.participants||[]).slice(0,30)){
+  if(p.puuid)addResource(lists,'player',p.puuid,p.name||p.puuid);
+  else if(p.name)addResource(lists,'player',p.name,p.name);
+  for(const [field,key] of participantResources){
+   const known=base.lists.get(field),limit=RESOURCE_LIMIT-(known?.size||0);
+   for(const value of p[key]||[])if(value>0&&!known?.has(String(value))&&!lists.get(field)?.has(String(value)))addResource(lists,field,value,'历史 ID '+value,limit);
+  }
  }
- const prefix='history-filter-'+String(tab.id??'current').replace(/[^\w-]/g,'');
- const id=field=>lists.has(field)?prefix+'-'+field:'';
- return {id,html:[...lists].map(([field,list])=>`<datalist id="${id(field)}">${[...list].map(([value,name])=>`<option value="${e(value)}" label="${e(name)} · ${e(value)}">${e(name)}</option>`).join('')}</datalist>`).join('')};
+ const fields=new Set([...base.lists.keys(),...lists.keys()]);
+ const prefix='history-filter-'+String(tabId??'current').replace(/[^\w-]/g,'');
+ const id=field=>fields.has(field)?prefix+'-'+field:'';
+ const html=[...fields].map(field=>`<datalist id="${id(field)}">${base.options.get(field)||''}${lists.has(field)?renderOptions(lists.get(field)):''}</datalist>`).join('');
+ const lookup={id,html};
+ if(Array.isArray(games))base.pages.set(games,{tabId,gameCount,lookup});
+ return lookup;
 }
 function scopeFields(node,path,lookup,isScope){
  const aliases={any:'anyone',all:'everyone',allies:'ally',enemies:'enemy',player:'named'},scope=aliases[node.scope]||node.scope;
@@ -64,8 +90,8 @@ function jsonEditor(tree){
  return `<details data-disclosure-key="history-filter-tree"><summary>嵌套条件 JSON · 导入 / 导出</summary><p>在简单条件之外，额外满足此处的 AND / OR / NOT 条件。复制文本即可导出，粘贴后点击保存；留空并保存可清除嵌套条件。</p><label>嵌套筛选条件<textarea aria-label="嵌套筛选条件 JSON" data-history-tool="filter-tree" rows="12" cols="36" maxlength="32768" spellcheck="false">${e(tree)}</textarea></label>${button('history-filter-tree','保存嵌套条件','','small')}<small>最多 8 层、100 个节点，每组最多 20 个子条件。不会执行代码。</small><details data-disclosure-key="history-filter-example"><summary>示例与范围说明</summary><p>示例：本人至少 5 杀、单双排或灵活组排、死亡不超过 5 次，且同队有一位玩家同时持有两件多兰之刃并选择精密主系。</p><pre>${e(JSON.stringify(EXAMPLE,null,2))}</pre><p>type 为 and / or 时使用 children 数组，not 使用 child。scope 节点把 child 中的条件应用于同一位玩家；范围可选 self、anyone、everyone、ally、enemy、named。ally 包含本人；ally / enemy 默认相对当前玩家，添加 player 可指定参照玩家。named 必须添加 player（完整玩家标识或游戏 ID）。quantifier: "all" 表示范围中的所有玩家均满足，默认只需任一位满足。</p><p>装备、符文、符文系、强化和召唤师技能使用 = / != 比较 ID。minQuantity 为至少数量，默认 1；slot 为从 0 开始的实际记录槽位，-1 表示任意槽位。参团率、伤害 / 金币和各类占比填写百分数，例如 50 表示 50%。布尔字段填写 true / false；结果使用 win / loss / remake / abort。时间字段 created 使用开始时间的毫秒时间戳。</p></details></details>`;
 }
 /** Optional data is the current bundled champions/items/runes/augments/spells catalog. */
-export function advancedHistoryFilters(tab,data={}){
- const advanced=tab.filter?.advanced||{mode:'all',rules:[]},rules=Array.isArray(advanced.rules)?advanced.rules:[],lookup=resources(tab,data||{});
+export function advancedHistoryFilters(tab,data=EMPTY_DATA){
+ const advanced=tab.filter?.advanced||{mode:'all',rules:[]},rules=Array.isArray(advanced.rules)?advanced.rules:[],lookup=resources(tab,data||EMPTY_DATA);
  let tree=null,error='';try{tree=validateHistoryFilterTree(advanced.tree??null);}catch(cause){error=cause.message;}
  const simple=rules.map((rule,index)=>`<div class="history-rule">${simpleSelect(index,'scope',[['self','当前玩家'],['ally','同队任一玩家'],['enemy','对手任一玩家'],['any','任意玩家'],['everyone','所有玩家']],rule.scope||'self')}${simpleSelect(index,'field',Object.entries(RULE_FIELDS),rule.field)}${simpleSelect(index,'measure',MEASURES,rule.measure||'value')}${simpleSelect(index,'operator',OPERATORS,rule.operator)}<input aria-label="筛选数值" data-history-rule="${index}" data-rule-field="value" value="${e(rule.value)}" maxlength="160" ${lookup.id(rule.field)?`list="${lookup.id(rule.field)}"`:''}>${button('history-rule-remove','移除','','small quiet',`data-index="${index}"`)}</div>`).join('');
  const visual=error?`<p class="history-error" role="alert">${e(error)}</p>${treeButton('history-tree-remove','清除无效嵌套条件','')}`:tree?visualNode(tree,'',lookup):`<p class="muted">尚未添加嵌套条件。选择根节点后，可逐层添加 AND / OR / NOT 与同一玩家范围。</p><div class="history-rule">${HISTORY_FILTER_KINDS.map(([kind,name])=>treeButton('history-tree-add','创建 '+name,'',kind)).join('')}</div>`;

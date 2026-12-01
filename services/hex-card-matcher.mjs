@@ -3,15 +3,25 @@ import path from 'node:path';
 import {inflateSync} from 'node:zlib';
 
 const FEATURE_SIZE=16;
-const MASK_POINTS=[];
+const MASK_X=new Int8Array(FEATURE_SIZE*FEATURE_SIZE);
+const MASK_Y=new Int8Array(FEATURE_SIZE*FEATURE_SIZE);
+let maskLength=0;
 for(let y=0;y<FEATURE_SIZE;y++){
  for(let x=0;x<FEATURE_SIZE;x++){
   const u=(x+0.5)/FEATURE_SIZE-0.5,v=(y+0.5)/FEATURE_SIZE-0.5;
   // Circular inner mask ignores the Silver/Gold/Prismatic card border frame.
-  if(u*u+v*v<=0.36*0.36)MASK_POINTS.push([x,y]);
+  if(u*u+v*v<=0.36*0.36){
+   MASK_X[maskLength]=x;
+   MASK_Y[maskLength++]=y;
+  }
  }
 }
-export const FEATURE_LENGTH=MASK_POINTS.length;
+export const FEATURE_LENGTH=maskLength;
+const templateMatrices=new WeakMap();
+const PROJECTION_DIMENSIONS=8;
+const GRID_STEPS=[-0.032,-0.024,-0.016,-0.008,0,0.008,0.016,0.024,0.032];
+const GRID_ORDER=[0,1,2,3,4,5,6,7,8];
+const CENTER_FIRST_GRID_ORDER=[4,3,5,2,6,1,7,0,8];
 
 const paeth=(a,b,c)=>{const p=a+b-c,pa=Math.abs(p-a),pb=Math.abs(p-b),pc=Math.abs(p-c);return pa<=pb&&pa<=pc?a:pb<=pc?b:c;};
 
@@ -63,40 +73,80 @@ export function decodePng(buffer){
 // Extract mean-centered unit-norm circular luminance silhouette descriptor.
 // Luminance-only shape matching is invariant to Silver/Gold/Prismatic icon tinting.
 export function extractIconFeature(image,rect=null){
- const {width,height,data,format='rgba'}=image;
- const rx=rect?Math.max(0,rect.x):0,ry=rect?Math.max(0,rect.y):0;
- const rw=rect?Math.min(width-rx,rect.width):width,rh=rect?Math.min(height-ry,rect.height):height;
- if(rw<4||rh<4)return null;
- const bgra=format==='bgra',vec=new Float32Array(FEATURE_LENGTH);
- let sum=0;
- const n=MASK_POINTS.length;
+ const {x,y,width,height}=rect||{x:0,y:0,width:image.width,height:image.height};
+ const positions=new Float64Array(4*FEATURE_SIZE);
+ return prepareIconSamples(image,x,y,width,height,positions)
+  ? extractIconFeatureInto(image,positions,new Float32Array(FEATURE_LENGTH))
+  : null;
+}
+
+function pixelLuminance(data,index,red,blue){
+ return (0.299*data[index+red]+0.587*data[index+1]+0.114*data[index+blue])/255*(data[index+3]/255);
+}
+
+function prepareIconSamples(image,x,y,w,h,positions){
+ const {width,height}=image;
+ const rx=Math.max(0,x),ry=Math.max(0,y);
+ const rw=Math.min(width-rx,w),rh=Math.min(height-ry,h);
+ if(rw<4||rh<4)return false;
  const cellW=rw/FEATURE_SIZE,cellH=rh/FEATURE_SIZE;
- for(let i=0;i<n;i++){
-  const [gx,gy]=MASK_POINTS[i];
-  let lum=0;
-  for(const oy of [0.25,0.75]){
-   const sy=Math.max(0,Math.min(height-1,Math.floor(ry+(gy+oy)*cellH)));
-   for(const ox of [0.25,0.75]){
-    const sx=Math.max(0,Math.min(width-1,Math.floor(rx+(gx+ox)*cellW)));
-    const idx=(sy*width+sx)*4;
-    const r=bgra?data[idx+2]:data[idx],g=data[idx+1],b=bgra?data[idx]:data[idx+2],a=data[idx+3]/255;
-    lum+=(0.299*r+0.587*g+0.114*b)/255*a;
-   }
-  }
-  lum*=0.25;
+ for(let i=0;i<FEATURE_SIZE;i++){
+  positions[i]=Math.max(0,Math.min(width-1,Math.floor(rx+(i+0.25)*cellW)));
+  positions[FEATURE_SIZE+i]=Math.max(0,Math.min(width-1,Math.floor(rx+(i+0.75)*cellW)));
+  const y1=Math.max(0,Math.min(height-1,Math.floor(ry+(i+0.25)*cellH)));
+  const y2=Math.max(0,Math.min(height-1,Math.floor(ry+(i+0.75)*cellH)));
+  positions[2*FEATURE_SIZE+i]=y1*width;
+  positions[3*FEATURE_SIZE+i]=y2*width;
+ }
+ return true;
+}
+
+function extractIconFeatureInto(image,positions,vec){
+ const {data,format='rgba'}=image;
+ const red=format==='bgra'?2:0,blue=2-red;
+ let sum=0;
+ for(let i=0;i<FEATURE_LENGTH;i++){
+  const gx=MASK_X[i],gy=MASK_Y[i];
+  const x1=positions[gx],x2=positions[FEATURE_SIZE+gx];
+  const y1=positions[2*FEATURE_SIZE+gy],y2=positions[3*FEATURE_SIZE+gy];
+  const lum=(pixelLuminance(data,(y1+x1)*4,red,blue)+
+   pixelLuminance(data,(y1+x2)*4,red,blue)+
+   pixelLuminance(data,(y2+x1)*4,red,blue)+
+   pixelLuminance(data,(y2+x2)*4,red,blue))*0.25;
   vec[i]=lum;
   sum+=lum;
  }
- const mean=sum/n;
+ return normalizeIconFeature(vec,sum);
+}
+
+function extractRepeatedIconFeature({width,data,format='rgba'},x,y,w,vec,columns){
+ const red=format==='bgra'?2:0,blue=2-red;
+ const cellW=w/FEATURE_SIZE,row=y*width;
+ for(let gx=0;gx<FEATURE_SIZE;gx++){
+  const x1=Math.floor(x+(gx+0.25)*cellW),x2=Math.floor(x+(gx+0.75)*cellW);
+  const first=pixelLuminance(data,(row+x1)*4,red,blue),second=pixelLuminance(data,(row+x2)*4,red,blue);
+  columns[gx]=(first+second+first+second)*0.25;
+ }
+ let sum=0;
+ for(let i=0;i<FEATURE_LENGTH;i++){
+  const lum=columns[MASK_X[i]];
+  vec[i]=lum;
+  sum+=lum;
+ }
+ return normalizeIconFeature(vec,sum);
+}
+
+function normalizeIconFeature(vec,sum){
+ const mean=sum/FEATURE_LENGTH;
  let normSq=0;
- for(let i=0;i<n;i++){
+ for(let i=0;i<FEATURE_LENGTH;i++){
   const d=vec[i]-mean;
   vec[i]=d;
   normSq+=d*d;
  }
  if(normSq<1e-6)return null;
  const inv=1/Math.sqrt(normSq);
- for(let i=0;i<n;i++)vec[i]*=inv;
+ for(let i=0;i<FEATURE_LENGTH;i++)vec[i]*=inv;
  return vec;
 }
 
@@ -120,11 +170,11 @@ export async function loadAugmentTemplates({imageDir,augments=[],includeDisabled
    if(feature)templates.push({id:aug.id,name:aug.name,rarity:aug.rarity||null,feature});
   }catch{}
  }
+ getTemplateMatrix(templates);
  return templates;
 }
 
-export function matchIconFeature(feature,templates,topK=3){
- if(!feature||!templates?.length)return [];
+function referenceMatchIconFeature(feature,templates,topK){
  const scored=[];
  for(const t of templates){
   const score=cosineSimilarity(feature,t.feature);
@@ -132,6 +182,347 @@ export function matchIconFeature(feature,templates,topK=3){
  }
  scored.sort((a,b)=>b.score-a.score);
  return scored.slice(0,topK);
+}
+
+function matrixMatches(index,templates){
+ if(index.length!==templates.length)return false;
+ const {validTemplates,vectorRefs,sourceBytes,matrixBytes}=index;
+ for(let row=0;row<templates.length;row++){
+  const template=templates[row],feature=template?.feature;
+  if(template!==validTemplates[row]||feature!==vectorRefs[row]||feature.length!==FEATURE_LENGTH||
+   !sourceBytes[row].equals(matrixBytes[row]))return false;
+ }
+ return true;
+}
+
+function getTemplateMatrix(templates){
+ if(!Array.isArray(templates)||!templates.length)return null;
+ const cached=templateMatrices.get(templates);
+ if(cached&&matrixMatches(cached,templates))return cached;
+ const vectorRefs=new Array(templates.length);
+ for(let row=0;row<templates.length;row++){
+  const feature=templates[row]?.feature;
+  // Keep higher-precision and differently sized custom vectors on the scalar matcher.
+  if(!(feature instanceof Float32Array)||feature.length!==FEATURE_LENGTH||!feature.every(Number.isFinite))return null;
+  vectorRefs[row]=feature;
+ }
+ const validTemplates=templates.slice();
+ const flat=new Float32Array(validTemplates.length*FEATURE_LENGTH);
+ const sourceBytes=new Array(validTemplates.length),matrixBytes=new Array(validTemplates.length);
+ const byColumn=new Float64Array(validTemplates.length*FEATURE_SIZE);
+ let columnSafe=true;
+ for(let row=0;row<validTemplates.length;row++){
+  const feature=vectorRefs[row];
+  for(let i=0;i<FEATURE_LENGTH;i++){
+   const value=feature[i];
+   if(Math.abs(value)>2)columnSafe=false;
+   byColumn[row*FEATURE_SIZE+MASK_X[i]]+=value;
+  }
+  flat.set(feature,row*FEATURE_LENGTH);
+  sourceBytes[row]=Buffer.from(feature.buffer,feature.byteOffset,feature.byteLength);
+  matrixBytes[row]=Buffer.from(flat.buffer,row*FEATURE_LENGTH*Float32Array.BYTES_PER_ELEMENT,feature.byteLength);
+ }
+ const index={length:templates.length,validTemplates,flat,vectorRefs,sourceBytes,matrixBytes,
+  byColumn:columnSafe?byColumn:null,projection:columnSafe?buildProjection(vectorRefs):null};
+ templateMatrices.set(templates,index);
+ return index;
+}
+
+function dotVector(feature,matrix,offset=0){
+ let sum=0;
+ for(let i=0;i<FEATURE_LENGTH;i++)sum+=feature[i]*matrix[offset+i];
+ return sum;
+}
+
+function projectFeature(feature,directions,output,offset){
+ let residualEnergy=dotVector(feature,feature);
+ for(let axis=0;axis<PROJECTION_DIMENSIONS;axis++){
+  const component=dotVector(feature,directions[axis]);
+  output[offset+axis]=component;
+  residualEnergy-=component*component;
+ }
+ return Math.sqrt(Math.max(0,residualEnergy)+1e-10);
+}
+
+function buildProjection(features){
+ const count=features.length;
+ if(count<32)return null;
+ const residuals=features.map(feature=>Float64Array.from(feature));
+ const directions=[];
+ for(let axis=0;axis<PROJECTION_DIMENSIONS;axis++){
+  const seed=residuals[Math.floor(axis*count/PROJECTION_DIMENSIONS)];
+  const direction=new Float64Array(FEATURE_LENGTH);
+  for(const residual of residuals){
+   const weight=dotVector(seed,residual);
+   for(let i=0;i<FEATURE_LENGTH;i++)direction[i]+=weight*residual[i];
+  }
+  const norm=Math.sqrt(dotVector(direction,direction));
+  if(norm<1e-10)return null;
+  for(let i=0;i<FEATURE_LENGTH;i++)direction[i]/=norm;
+  directions.push(direction);
+  for(const residual of residuals){
+   const weight=dotVector(direction,residual);
+   for(let i=0;i<FEATURE_LENGTH;i++)residual[i]-=weight*direction[i];
+  }
+ }
+ // The largest absolute row sum of the Gram matrix bounds its largest eigenvalue.
+ // Scale down the directions so projecting cannot increase a vector's norm.
+ let frameBound=0;
+ for(const direction of directions){
+  let rowSum=0;
+  for(const other of directions)rowSum+=Math.abs(dotVector(direction,other));
+  frameBound=Math.max(frameBound,rowSum);
+ }
+ const scale=1/Math.sqrt(frameBound+1e-6);
+ for(const direction of directions){
+  for(let i=0;i<FEATURE_LENGTH;i++)direction[i]*=scale;
+ }
+ const components=new Float64Array(count*PROJECTION_DIMENSIONS);
+ const residualNorms=new Float64Array(count);
+ for(let row=0;row<count;row++){
+  residualNorms[row]=projectFeature(features[row],directions,components,row*PROJECTION_DIMENSIONS);
+ }
+ return {directions,components,residualNorms};
+}
+
+function scanProjectedIconFeature(feature,index,components,cutoff){
+ const {flat,length,projection}=index;
+ const {directions,components:templateComponents,residualNorms}=projection;
+ const residualNorm=projectFeature(feature,directions,components,0);
+ let best=-Infinity;
+ for(let row=0;row<length;row++){
+  let upper=residualNorm*residualNorms[row];
+  const offset=row*PROJECTION_DIMENSIONS;
+  for(let axis=0;axis<PROJECTION_DIMENSIONS;axis++){
+   upper+=components[axis]*templateComponents[offset+axis];
+  }
+  // For a contraction P, I - PᵀP is positive semidefinite. Cauchy–Schwarz
+  // bounds the remaining dot product in this metric. The padding covers
+  // double-precision rounding for vectors whose components are bounded by 2.
+  if(upper+1e-9<Math.max(best,cutoff-0.00005))continue;
+  const score=dotVector(feature,flat,row*FEATURE_LENGTH);
+  if(score>best)best=score;
+ }
+ const rounded=Math.round(best*10000)/10000;
+ return rounded>=cutoff?rounded:undefined;
+}
+
+function insertIconScore(score,row,topScores,topIndices){
+ let i=topScores.length-1;
+ if(score<=topScores[i])return;
+ while(i>0&&score>topScores[i-1]){
+  topScores[i]=topScores[i-1];
+  topIndices[i]=topIndices[i-1];
+  i--;
+ }
+ topScores[i]=score;
+ topIndices[i]=row;
+}
+
+function scanIconFeature(feature,index,topScores,topIndices){
+ const {flat,length}=index;
+ let best=-Infinity;
+ topScores?.fill(-Infinity);
+ topIndices?.fill(-1);
+ // Independent rows let the engine overlap arithmetic while summing each row in its original order.
+ let row=0,offset=0;
+ for(;row+3<length;row+=4,offset+=4*FEATURE_LENGTH){
+  let a=0,b=0,c=0,d=0;
+  for(let i=0;i<FEATURE_LENGTH;i++){
+   const value=feature[i],column=offset+i;
+   a+=value*flat[column];
+   b+=value*flat[column+FEATURE_LENGTH];
+   c+=value*flat[column+2*FEATURE_LENGTH];
+   d+=value*flat[column+3*FEATURE_LENGTH];
+  }
+  if(topScores){
+   insertIconScore(Math.round(a*10000)/10000,row,topScores,topIndices);
+   insertIconScore(Math.round(b*10000)/10000,row+1,topScores,topIndices);
+   insertIconScore(Math.round(c*10000)/10000,row+2,topScores,topIndices);
+   insertIconScore(Math.round(d*10000)/10000,row+3,topScores,topIndices);
+  }else{
+   best=Math.max(best,a,b,c,d);
+  }
+ }
+ for(;row<length;row++,offset+=FEATURE_LENGTH){
+  const value=dotVector(feature,flat,offset);
+  if(topScores)insertIconScore(Math.round(value*10000)/10000,row,topScores,topIndices);
+  else best=Math.max(best,value);
+ }
+ return Math.round(best*10000)/10000;
+}
+
+function scanRepeatedRows(feature,index,topScores,topIndices,columnFeature){
+ const {flat,length,byColumn}=index;
+ for(let i=0;i<FEATURE_LENGTH;i++){
+  const value=feature[i];
+  if(Math.abs(value)>2){
+   scanIconFeature(feature,index,topScores,topIndices);
+   return;
+  }
+  columnFeature[MASK_X[i]]=value;
+ }
+ topScores.fill(-Infinity);
+ topIndices.fill(-1);
+ const last=topScores.length-1;
+ for(let row=0;row<length;row++){
+  let sum=0;
+  const offset=row*FEATURE_SIZE;
+  for(let x=0;x<FEATURE_SIZE;x++)sum+=columnFeature[x]*byColumn[offset+x];
+  const scaled=sum*10000;
+  let units=Math.round(scaled);
+  // A projection can differ by at most one rounded unit. An earlier row wins ties.
+  if(units/10000<topScores[last])continue;
+  // For 112 products of inputs bounded by 2, grouping by column changes the
+  // double-precision sum by less than 1e-10. Restore the original order if
+  // the score could cross a rounding boundary or change the sign of zero.
+  if(Math.abs(scaled)<1e-6||Math.abs(scaled-units)>=0.5-1e-6){
+   sum=0;
+   const offset=row*FEATURE_LENGTH;
+   for(let i=0;i<FEATURE_LENGTH;i++)sum+=feature[i]*flat[offset+i];
+   units=Math.round(sum*10000);
+  }
+  insertIconScore(units/10000,row,topScores,topIndices);
+ }
+}
+
+function scanCustomFeature(feature,templates,topScores,topIndices){
+ topScores.fill(-Infinity);
+ topIndices.fill(-1);
+ for(let row=0;row<templates.length;row++){
+  const score=Math.round(cosineSimilarity(feature,templates[row].feature)*10000)/10000;
+  if(!Number.isFinite(score))return false;
+  insertIconScore(score,row,topScores,topIndices);
+ }
+ return true;
+}
+
+function materializeIconMatches(templates,topScores,topIndices){
+ const results=new Array(topScores.length);
+ for(let i=0;i<results.length;i++){
+  const {id,name,rarity}=templates[topIndices[i]];
+  results[i]={id,name,rarity,score:topScores[i]};
+ }
+ return results;
+}
+
+function matrixMatchesForFeature(feature,templates,index,k,columnFeature=null){
+ if(!k)return [];
+ const topScores=new Float64Array(k),topIndices=new Int32Array(k);
+ if(columnFeature)scanRepeatedRows(feature,index,topScores,topIndices,columnFeature);
+ else if(index)scanIconFeature(feature,index,topScores,topIndices);
+ else if(!scanCustomFeature(feature,templates,topScores,topIndices)){
+  return referenceMatchIconFeature(feature,templates,k);
+ }
+ return materializeIconMatches(templates,topScores,topIndices);
+}
+
+export function matchIconFeature(feature,templates,topK=3){
+ if(!feature||!templates?.length)return [];
+ if(!Array.isArray(templates))return referenceMatchIconFeature(feature,templates,topK);
+ let index=null;
+ if(feature instanceof Float32Array&&feature.length===FEATURE_LENGTH&&feature.every(Number.isFinite)){
+  index=getTemplateMatrix(templates);
+ }
+ const end=Math.trunc(+topK)||0;
+ const k=end<0?Math.max(0,templates.length+end):Math.min(end,templates.length);
+ return matrixMatchesForFeature(feature,templates,index,k);
+}
+
+function hasBytePixels({width,height,data}){
+ return (data instanceof Uint8Array||data instanceof Uint8ClampedArray)&&Number.isSafeInteger(width)&&width>0&&
+  Number.isSafeInteger(height)&&height>0&&data.length>=width*height*4;
+}
+
+function hasFiniteGridGeometry(slot){
+ if(!slot)return true;
+ const {x,y,width,height}=slot.iconRect;
+ const limit=Number.MAX_SAFE_INTEGER/4;
+ return width>0&&height>0&&[x,y,width,height].every(value=>Number.isFinite(value)&&Math.abs(value)<=limit);
+}
+
+function findRepeatedIconRows({width,height,data},slot){
+ if(!slot||!(data.buffer instanceof ArrayBuffer)||!Number.isSafeInteger(width*width))return null;
+ const {x,y,width:w,height:h}=slot.iconRect;
+ const padding=Math.ceil(height*0.036+4);
+ const left=Math.max(0,Math.floor(x-w/2-padding)),right=Math.min(width,Math.ceil(x+w*1.5+padding));
+ const top=Math.max(0,Math.floor(y-h/2-padding)),bottom=Math.min(height,Math.ceil(y+h*1.5+padding));
+ if(right<=left||bottom<=top)return null;
+ const rgba=Buffer.from(data.buffer,data.byteOffset,data.byteLength);
+ const rowBytes=4*(right-left);
+ const stride=width*4;
+ const firstOffset=(top*width+left)*4;
+ for(let row=top+1,offset=firstOffset+stride;row<bottom;row++,offset+=stride){
+  if(rgba.compare(rgba,firstOffset,firstOffset+rowBytes,offset,offset+rowBytes)!==0)return null;
+ }
+ return {left,right,top,bottom};
+}
+
+function createIconProbe(image,templates,slot){
+ const index=getTemplateMatrix(templates);
+ const feature=new Float32Array(FEATURE_LENGTH);
+ const positions=new Float64Array(4*FEATURE_SIZE);
+ const topScores=new Float64Array(1),topIndices=new Int32Array(1);
+ // Exact row equality lets a slot reuse scores for the same horizontal crop.
+ const finiteGridScores=Boolean(index&&hasBytePixels(image)&&hasFiniteGridGeometry(slot));
+ const repeatedRows=finiteGridScores&&index.byColumn?findRepeatedIconRows(image,slot):null;
+ const repeatedScores=repeatedRows?new Map():null;
+ const columnFeature=repeatedRows?new Float64Array(FEATURE_SIZE):null;
+ const projectedComponents=slot&&finiteGridScores&&index.projection&&!repeatedRows
+  ? new Float64Array(PROJECTION_DIMENSIONS) : null;
+ let fallbackId;
+ function isRepeatedCrop(x,y,w,h){
+  return repeatedRows&&w>=4&&h>=4&&x>=repeatedRows.left&&x+w<=repeatedRows.right&&
+   y>=repeatedRows.top&&y+h<=repeatedRows.bottom;
+ }
+ function scoreRect(x,y,w,h,cutoff){
+  if(!templates?.length||!prepareIconSamples(image,x,y,w,h,positions)||!extractIconFeatureInto(image,positions,feature))return undefined;
+  if(!index||!Number.isFinite(feature[0])){
+   if(Array.isArray(templates)&&scanCustomFeature(feature,templates,topScores,topIndices))return topScores[0];
+   const best=referenceMatchIconFeature(feature,templates,1)[0];
+   topIndices[0]=-1;
+   fallbackId=best?.id;
+   return best?.score;
+  }
+  // Grid crops only compare scores. Rounding is monotonic, so round just the maximum.
+  if(slot){
+   return projectedComponents&&cutoff>0.5
+    ? scanProjectedIconFeature(feature,index,projectedComponents,cutoff)
+    : scanIconFeature(feature,index,null,null);
+  }
+  scanIconFeature(feature,index,topScores,topIndices);
+  return topScores[0];
+ }
+ return {
+  finiteGridScores,
+  centerFirst:Boolean(projectedComponents),
+  scoreRect(x,y,w,h,cutoff){
+   if(!isRepeatedCrop(x,y,w,h))return scoreRect(x,y,w,h,cutoff);
+   const key=x+image.width*w;
+   if(repeatedScores.has(key))return repeatedScores.get(key);
+   let score;
+   if(extractRepeatedIconFeature(image,x,y,w,feature,columnFeature)){
+    scanRepeatedRows(feature,index,topScores,topIndices,columnFeature);
+    score=topScores[0];
+   }
+   repeatedScores.set(key,score);
+   return score;
+  },
+  bestId(){
+   return topIndices[0]>=0?templates[topIndices[0]].id:fallbackId;
+  },
+  candidates({x,y,w,h}){
+   if(isRepeatedCrop(x,y,w,h)){
+    extractRepeatedIconFeature(image,x,y,w,feature,columnFeature);
+    return matrixMatchesForFeature(feature,templates,index,Math.min(5,templates.length),columnFeature);
+   }
+   prepareIconSamples(image,x,y,w,h,positions);
+   extractIconFeatureInto(image,positions,feature);
+   return Array.isArray(templates)
+    ? matrixMatchesForFeature(feature,templates,Number.isFinite(feature[0])?index:null,Math.min(5,templates.length))
+    : referenceMatchIconFeature(feature,templates,5);
+  },
+ };
 }
 
 // Compute nominal 3-card icon & title ROIs relative to game window height (scales across 16:9, 16:10, 21:9).
@@ -159,6 +550,7 @@ export function defaultHexCardSlots(width,height){
 export function quickDetectHexCards(image,templates,{slots=null,minScore=0.68,minHits=2}={}){
  const resolvedSlots=slots||defaultHexCardSlots(image.width,image.height);
  const unit=image.height;
+ const probe=createIconProbe(image,templates);
  let hits=0,bestOverall=0;
  const slotScores=[];
  for(const slot of resolvedSlots){
@@ -169,10 +561,8 @@ export function quickDetectHexCards(image,templates,{slots=null,minScore=0.68,mi
    for(const dx of [-0.012,0,0.012]){
     const x=Math.max(0,Math.min(image.width-w,Math.round(baseCx+dx*unit-w/2)));
     const y=Math.max(0,Math.min(image.height-h,Math.round(baseCy+dy*unit-h/2)));
-    const feat=extractIconFeature(image,{x,y,width:w,height:h});
-    if(!feat)continue;
-    const top=matchIconFeature(feat,templates,1)[0];
-    if(top&&top.score>slotBest){slotBest=top.score;slotId=top.id;}
+    const score=probe.scoreRect(x,y,w,h);
+    if(score>slotBest){slotBest=score;slotId=probe.bestId();}
    }
   }
   if(slotBest>=minScore)hits++;
@@ -185,36 +575,52 @@ export function quickDetectHexCards(image,templates,{slots=null,minScore=0.68,mi
 
 export function matchSingleHexCardSlot(image,templates,slot,{searchGrid=true}={}){
  const unit=image.height;
- const scoreRect=(x,y,w,h)=>{
-  const feat=extractIconFeature(image,{x,y,width:w,height:h});
-  if(!feat)return null;
-  const candidates=matchIconFeature(feat,templates,5);
-  return candidates[0]?{x,y,w,h,best:candidates[0],candidates}:null;
- };
+ const probe=createIconProbe(image,templates,searchGrid?slot:null);
  const baseCx=slot.iconRect.x+slot.iconRect.width/2;
  const baseCy=slot.iconRect.y+slot.iconRect.height/2;
  let bestHit=null;
  if(!searchGrid){
-  bestHit=scoreRect(slot.iconRect.x,slot.iconRect.y,slot.iconRect.width,slot.iconRect.height);
+  const {x,y,width:w,height:h}=slot.iconRect;
+  const score=probe.scoreRect(x,y,w,h);
+  if(score!==undefined)bestHit={x,y,w,h,score};
  }else{
   const seeds=[];
-  const dSteps=[-0.032,-0.024,-0.016,-0.008,0,0.008,0.016,0.024,0.032];
+  const order=probe.centerFirst?CENTER_FIRST_GRID_ORDER:GRID_ORDER;
   for(const scale of [0.86,1.0,1.14]){
    const w=Math.max(12,Math.round(slot.iconRect.width*scale));
    const h=Math.max(12,Math.round(slot.iconRect.height*scale));
-   const perScale=[];
-   for(const dx of dSteps){
-    for(const dy of dSteps){
+   let first,second;
+   const perScale=probe.finiteGridScores?null:[];
+   for(const ix of order){
+    for(const iy of order){
+     const dx=GRID_STEPS[ix],dy=GRID_STEPS[iy];
      const x=Math.max(0,Math.min(image.width-w,Math.round(baseCx+dx*unit-w/2)));
      const y=Math.max(0,Math.min(image.height-h,Math.round(baseCy+dy*unit-h/2)));
-     const hit=scoreRect(x,y,w,h);
-     if(hit)perScale.push(hit);
+     const score=probe.scoreRect(x,y,w,h,second?.score);
+     if(score===undefined)continue;
+     if(perScale){
+      perScale.push({x,y,w,h,score});
+      continue;
+     }
+     // Equal scores retain their original x-major, then y-major, grid order.
+     const rank=ix*GRID_STEPS.length+iy;
+     if(!first||score>first.score||score===first.score&&rank<first.rank){
+      second=first;
+      first={x,y,w,h,score,rank};
+     }else if(!second||score>second.score||score===second.score&&rank<second.rank){
+      second={x,y,w,h,score,rank};
+     }
     }
    }
-   perScale.sort((a,b)=>b.best.score-a.best.score);
-   seeds.push(...perScale.slice(0,2));
+   if(perScale){
+    perScale.sort((a,b)=>b.score-a.score);
+    seeds.push(...perScale.slice(0,2));
+   }else{
+    if(first)seeds.push(first);
+    if(second)seeds.push(second);
+   }
   }
-  seeds.sort((a,b)=>b.best.score-a.best.score);
+  seeds.sort((a,b)=>b.score-a.score);
   bestHit=seeds[0]||null;
   const fineStep=Math.max(2,Math.round(unit*0.004));
   for(const seed of seeds){
@@ -225,14 +631,15 @@ export function matchSingleHexCardSlot(image,templates,slot,{searchGrid=true}={}
      for(const oy of [-fineStep,0,fineStep]){
       const x=Math.max(0,Math.min(image.width-w,Math.round(seedCx+ox-w/2)));
       const y=Math.max(0,Math.min(image.height-h,Math.round(seedCy+oy-h/2)));
-      const hit=scoreRect(x,y,w,h);
-      if(hit&&(!bestHit||hit.best.score>bestHit.best.score))bestHit=hit;
+      const score=probe.scoreRect(x,y,w,h,bestHit?.score);
+      if(score!==undefined&&(!bestHit||score>bestHit.score))bestHit={x,y,w,h,score};
      }
     }
    }
   }
  }
- const bestTop=bestHit?.best||null,bestCandidates=bestHit?.candidates||[];
+ const bestCandidates=bestHit?probe.candidates(bestHit):[];
+ const bestTop=bestCandidates[0]||null;
  const margin=bestCandidates.length>=2?Math.round((bestCandidates[0].score-bestCandidates[1].score)*10000)/10000:bestTop?.score||0;
  return {
   slot:slot.slot,

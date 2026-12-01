@@ -10,17 +10,17 @@ import {hexEconomyView,hexMicroRoutesView,hexMicroLineView} from '../src/hex-mic
 
 // Run the production render/update/click handlers. Replacing innerHTML detaches
 // the pressed node, just as Chromium does between native down and up.
-async function renderer(kind,initial){
+async function renderer(kind,initial,control=()=>true){
  const listeners=new Map(),timers=new Map(),calls=[],hoverCalls=[];let nextTimer=0,update,pointer,pointerTarget=null,html='',buttons=[];
  const matches=(node,selector)=>selector.split(',').some(part=>/\[data-action\]/.test(part)||part.includes(`[data-action="${node.dataset.action}"]`));
  const toolbar={dataset:{action:'fold'},isConnected:true,disabled:false,closest(selector){return matches(this,selector)?this:null;},setAttribute(){}};
  const root={className:'',dataset:{},style:{},addEventListener(name,fn){listen('root:'+name,fn);},contains:node=>buttons.includes(node),querySelector:()=>null,querySelectorAll:()=>[],
-  get innerHTML(){return html;},set innerHTML(value){html=value;for(const b of buttons)b.isConnected=false;buttons=[...value.matchAll(/<button\b([^>]*)>/g)].map(([,attrs])=>{const dataset=Object.fromEntries([...attrs.matchAll(/data-([\w-]+)="([^"]*)"/g)].map(([,key,value])=>[key.replace(/-([a-z])/g,(_,c)=>c.toUpperCase()),value]));return {dataset,isConnected:true,disabled:/\sdisabled(?:\s|$)/.test(attrs),closest(selector){return matches(this,selector)?this:null;},setAttribute(){}};});}
+  get innerHTML(){return html;},set innerHTML(value){html=value;for(const b of buttons)b.isConnected=false;buttons=[...value.matchAll(/<button\b([^>]*)>/g)].map(([,attrs])=>{const dataset=Object.fromEntries([...attrs.matchAll(/data-([\w-]+)="([^"]*)"/g)].map(([,key,value])=>[key.replace(/-([a-z])/g,(_,c)=>c.toUpperCase()),value]));return {dataset,title:/\btitle="([^"]*)"/.exec(attrs)?.[1]||'',isConnected:true,disabled:/\sdisabled(?:\s|$)/.test(attrs),closest(selector){return matches(this,selector)?this:null;},setAttribute(){}};});}
  };
  function listen(name,fn){const list=listeners.get(name)||[];list.push(fn);listeners.set(name,list);}
  const document={getElementById:()=>root,addEventListener:listen,elementFromPoint:()=>pointerTarget,activeElement:null,body:{className:''},documentElement:{style:{setProperty(){}},dataset:{}},querySelector:()=>toolbar,querySelectorAll:()=>[],defaultView:{addEventListener:listen}};
  const setTimer=fn=>{timers.set(++nextTimer,fn);return nextTimer;},clearTimer=id=>timers.delete(id);
- const api={bootstrap:async()=>initial,onUpdate:fn=>{update=fn;},control:async(...args)=>{calls.push(args);return true;},hover:async(...args)=>{hoverCalls.push(args);},regions:async()=>{},onMeasure(){},onPointer:fn=>{pointer=fn;}};
+ const api={bootstrap:async()=>initial,onUpdate:fn=>{update=fn;},control:async(...args)=>{calls.push(args);return control(...args);},hover:async(...args)=>{hoverCalls.push(args);},regions:async()=>{},onMeasure(){},onPointer:fn=>{pointer=fn;}};
  const source=(await fs.readFile(new URL(`../src/${kind}.mjs`,import.meta.url),'utf8')).replace(/^import .*;\r?\n/gm,'');
  const context={document,window:{guide:api,skillWidget:api,jungleWidget:api,hexMicro:api},setTimeout:setTimer,clearTimeout:clearTimer,URLSearchParams,location:{search:''},requestAnimationFrame(){},ResizeObserver:class{observe(){}},
   holdRenderDuringPointer:options=>holdRenderDuringPointer({...options,setTimer,clearTimer}),
@@ -36,6 +36,19 @@ async function renderer(kind,initial){
 const guideValue=(extra={})=>({referenceRevision:1,model:{champion:{id:'LeeSin'},selection:{id:'LeeSin',role:'jungle',mode:'rift'},mode:'rift',matchId:'100',source:'OP.GG',sourceUrl:'https://example.test/lee',fetchedAt:'2026-11-09',live:{gameTime:209},...extra}});
 const jungleValue=time=>{const value={...guideValue(),time,jungle:jungleGuidance({champion:'LeeSin',role:'jungle',mode:'rift',patch:'16.22',matchId:'100',live:{matched:true,gameTime:time,mapId:11,queueId:420,teamSide:'blue'}})};return {...value,interactionContext:guideRenderContext(value)};};
 const microValue=(extra={})=>({active:true,kind:'routes',layout:'full',expanded:true,context:'same',session:'same',view:1,routes:Array.from({length:4},(_,i)=>({id:'route-'+i,title:'route-'+i,augments:[],items:[]})),...extra});
+
+test('skill refresh restores the button title after a failed click on an unchanged model',async()=>{
+ const value=guideValue(),f=await renderer('skill',value,()=>{throw Error('control failed');});
+ const button=f.button('fold');
+ assert.equal(button.title,'暂时收起');
+ await f.emit('click',button);
+ assert.equal(button.title,'操作未完成，请从本局指引恢复');
+ f.update(value);
+ const restored=f.button('fold');
+ assert.equal(restored.title,'暂时收起');
+ f.update(value);
+ assert.equal(f.button('fold'),restored);
+});
 
 test('guide fallback queries synchronously answer every header/grip result and clear a header on body movement',async()=>{
  const f=await renderer('guide',guideValue()),body={closest:()=>null},header={closest:selector=>selector.includes('#guide-root>header')?header:null},grip={closest:selector=>selector.includes('[data-window-resize]')?grip:null};

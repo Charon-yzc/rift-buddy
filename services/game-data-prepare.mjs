@@ -34,9 +34,13 @@ export async function readManualBase(root,{includeData=false}={}){
 // All derived data and catalog issues are prepared without changing global
 // rules or current references. The owner performs the final phase/context gate.
 export async function createGameDataPreparer({bundleRoot,localRoot,catalogSummary,buildSource=()=>undefined,progress=()=>{},images=imageCache}){
- const bundled=JSON.parse(await fs.readFile(path.join(bundleRoot,'game.json'),'utf8')),bundledIdentity=generationBaseIdentity(bundled);
+ const [bundled,spells]=await Promise.all([
+  fs.readFile(path.join(bundleRoot,'game.json'),'utf8').then(JSON.parse),
+  fs.readFile(path.join(bundleRoot,'spells.json'),'utf8').then(JSON.parse).catch(()=>null),
+ ]);
+ const bundledIdentity=generationBaseIdentity(bundled);
  const bundledAbilities=await loadAbilities(bundleRoot,bundled),bundledImages=new Map(images.imageEntries({...bundled,abilityReference:bundledAbilities}));
- let spellbook={};try{const file=JSON.parse(await fs.readFile(path.join(bundleRoot,'spells.json'),'utf8'));if(file.version===bundled.version)spellbook=file.champions||{};}catch{}
+ const spellbook=spells&&spells.version===bundled.version?spells.champions||{}:{};
  return async function prepare(game,{current={},restore=false,bundle=null,manifest=null}={}){
   const next=pureGameSnapshot(game),heroes=new Map(next.champions.map(c=>[c.id,c]));if(!validSnapshot(next))throw Error('准备的基础资料不完整');
   const roots=[bundleRoot,localRoot];
@@ -69,15 +73,17 @@ export async function createGameDataPreparer({bundleRoot,localRoot,catalogSummar
   next.imageOverrides={...Object.fromEntries(entries.filter(([key])=>!bundledKeys.has(key))),...cached.overrides};
   const summary=catalogSummary(next);next.catalog=validateCatalog(summary.catalog);next.catalogInfo=summary.info;
   next.communityHexRoutes=current.patch===next.patch?current.communityHexRoutes||null:null;
-  const signedHexRankings=await loadCachedHexRankings(localRoot,next);
+  const [signedHexRankings,hexItemStats,communityRadar]=await Promise.all([
+   loadCachedHexRankings(localRoot,next),loadCachedHexItemsFeed(localRoot,next),loadCachedCommunityRadarFeed(localRoot,next),
+  ]);
   const derivedHexRankings=signedHexRankings?null:deriveLocalHexRankings(next);
   if(derivedHexRankings){
    const {localDerived,...payload}=derivedHexRankings;
    next.hexRankings=payload;
   }else next.hexRankings=signedHexRankings;
   next.hexRankingsSource=signedHexRankings?'signed':derivedHexRankings?'local':null;
-  next.hexItemStats=await loadCachedHexItemsFeed(localRoot,next);
-  next.communityRadar=await loadCachedCommunityRadarFeed(localRoot,next);
+  next.hexItemStats=hexItemStats;
+  next.communityRadar=communityRadar;
   return {data:next,imageCache:{saved:cached.saved,failed:cached.failed}};
  };
 }
