@@ -1,8 +1,9 @@
 // The scan renderer displays one note per recognized card. Prepare its text at the IPC
 // boundary so game-state consumers keep the original mechanical conflicts and synergies.
 export function hexOverlayState(result){
- const verdict=result?.verdict;
- if(!verdict?.cards?.length)return result;
+ if(!result)return result;
+ const state={...result,diagnosticOnly:!!result.diagnosticOnly},verdict=result.verdict;
+ if(!verdict?.cards?.length)return state;
  const cards=verdict.cards.map((card,index)=>{
   const match=card.radarMatch;
   const partial=verdict.incompleteOffers&&index===0;
@@ -23,5 +24,6 @@ export function hexOverlayState(result){
   const field=conflict?'conflicts':'synergies';
   return {...card,[field]:[notes.join(' · '),...card[field].slice(1)]};
  });
- return {...result,verdict:{...verdict,cards}};
+ state.verdict={...verdict,cards};
+ return state;
 }

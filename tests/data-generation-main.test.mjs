@@ -109,6 +109,10 @@ test('main publishes the signed radar and opens exact verified source URLs',asyn
  assert.deepEqual(f.traffic,[]);
  await f.main.dataFeed.check({force:true});
  assert.ok(f.traffic.includes(COMMUNITY_RADAR_FEED_PATH));
+ assert.equal(f.context.data.communityRadar,null);
+ await f.main.observe({connected:true,phase:'Lobby'});
+ assert.equal(f.context.data.communityRadar,null,'the newly activated base invalidates radar verified against its predecessor');
+ await f.main.dataFeed.check({force:true});
  assert.deepEqual(f.context.data.communityRadar,payload);
  assert.ok(f.publications.some(row=>!row.replace&&row.fields.length===1&&row.fields[0]==='communityRadar'));
 

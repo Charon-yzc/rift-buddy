@@ -101,10 +101,10 @@ export function lcuRequest(auth,route,method='GET',body,{signal}={}) {
    // The League client exposes a self-signed loopback certificate. This exception is scoped to this socket only.
    rejectUnauthorized:false,auth:`riot:${auth.password}`,timeout:4500,
    headers:{Accept:'application/json',...(payload?{'Content-Type':'application/json','Content-Length':Buffer.byteLength(payload)}:{})}},res=>{
-    let raw='',size=0;responseStatus=res.statusCode;
+    const chunks=[];let size=0;responseStatus=res.statusCode;
     res.on('error',()=>reject(cancelled()?signal.reason:readError('客户端读取已中断',true)));
-    res.on('data',chunk=>{if(cancelled()){reject(signal.reason);return;}size+=chunk.length;if(size>2_000_000){reject(readError('客户端响应过大'));request.destroy();return;}raw+=chunk;});
-    res.on('end',()=>{if(cancelled()){reject(signal.reason);return;}let value;try{value=raw?JSON.parse(raw):null;}catch{return reject(readError('客户端返回格式异常'));}
+    res.on('data',chunk=>{if(cancelled()){reject(signal.reason);return;}size+=chunk.length;if(size>2_000_000){reject(readError('客户端响应过大'));request.destroy();return;}chunks.push(chunk);});
+    res.on('end',()=>{if(cancelled()){reject(signal.reason);return;}const raw=Buffer.concat(chunks).toString('utf8');let value;try{value=raw?JSON.parse(raw):null;}catch{return reject(readError('客户端返回格式异常'));}
      if(res.statusCode>=400){const error=new Error(res.statusCode===404?'当前没有可读取的选人信息':res.statusCode===401?'客户端连接已变化，请重新连接':`客户端暂未接受操作（${res.statusCode}）`);error.status=res.statusCode;return reject(error);}
      resolve(value);
     });

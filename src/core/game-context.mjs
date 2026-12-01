@@ -20,8 +20,8 @@ export function createCurrentGameTracker({flashId=4}={}){
     const cell=client.session?.localPlayerCellId,player=client.session?.myTeam?.find(p=>p.cellId===cell);
     // The roster can drop the local row just before loading. Only a locked
     // pick tied to the same known game and cell can bridge that gap.
-    const conflictingPick=!player&&client.session?.actions?.some(action=>action.actorCellId===cell&&
-     action.type==='pick'&&action.championId>0&&action.championId!==own?.lockedChampion);
+    const conflictingPick=!player&&client.session?.actions?.flat().some(action=>action?.type==='pick'&&
+     action.actorCellId===cell&&action.championId>0&&action.championId!==own?.lockedChampion);
     const keepLocked=!player&&!!id&&own?.lockedGame===id&&own.lockedCell===cell&&!conflictingPick&&
      !client.game?.modeConflict&&(!client.mode?.id||client.mode.id===mode);
     if(!player&&!keepLocked)flashSlot=undefined;

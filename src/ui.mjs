@@ -1,6 +1,6 @@
 import {championIcon} from './core/client-dictionary.mjs';
 export const escape = v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-export const gameDescription=v=>String(v??'').replace(/<br\s*\/?>/gi,'\n').replace(/<[^>]+>/g,'').replace(/@[^@]+@/g,'〔动态数值〕');
+export const gameDescription=v=>String(v??'').replace(/<br\s*\/?>/gi,'\n').replace(/<\/?[a-zA-Z][\w:-]*(?:\s+[^<>]*)?>/g,'').replace(/@[^@]+@/g,'〔动态数值〕');
 const icons={
  user:'<circle cx="12" cy="8" r="3.5"/><path d="M5 21v-2a7 7 0 0 1 14 0v2"/>',
  folder:'<path d="M3 5h6l2 3h10v12H3V5Z"/>',

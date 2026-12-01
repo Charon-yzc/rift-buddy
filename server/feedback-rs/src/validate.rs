@@ -81,12 +81,17 @@ pub fn feedback_text(value: Option<&serde_json::Value>) -> Result<String, Feedba
 }
 
 fn is_version(text: &str) -> bool {
-    let parts: Vec<&str> = text.split('.').collect();
-    parts.len() == 3
-        && parts.iter().all(|part| {
-            let digits = part.as_bytes();
-            !digits.is_empty() && digits.len() <= 3 && digits.iter().all(u8::is_ascii_digit)
-        })
+    if !(5..=11).contains(&text.len()) {
+        return false;
+    }
+    let mut count = 0;
+    for part in text.split('.') {
+        count += 1;
+        if count > 3 || !(1..=3).contains(&part.len()) || !part.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+    }
+    count == 3
 }
 
 fn is_base64_shape(data: &str) -> bool {

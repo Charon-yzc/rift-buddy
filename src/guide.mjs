@@ -43,7 +43,7 @@ function render(){
  const focus=focused?{action:focused.dataset.action,id:focused.dataset.id,reference:focused.dataset.referenceFocus}:null;
  if(referenceContext!==context)tooltips.close();referenceContext=context;
  const scroll=root.querySelector('main')?.scrollTop||0;
- document.body.className='compact';root.className='';root.dataset.workspace='overview';
+ document.body.className='guide-mode compact';root.className='';root.dataset.workspace='overview';
  tooltips.repaint(root,()=>{
   root.innerHTML=renderGuide(snapshot,'overview',isPreview,image)+windowResizeGrip;
   for(const node of root.querySelectorAll('[data-game-tooltip-kind]')){const owner=node.closest('button,a,[tabindex]')||node;if(owner===node)node.tabIndex=0;owner.dataset.referenceFocus=node.dataset.gameTooltipKind+'/'+node.dataset.gameTooltipId;}

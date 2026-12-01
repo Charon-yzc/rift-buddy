@@ -10,7 +10,7 @@ import {loadCachedAbilitiesFeed} from './abilities-feed.mjs';
 import * as imageCache from './image-cache.mjs';
 import {applyFeedBundle,feedHash} from './data-feed.mjs';
 import {pureGameSnapshot,generationBaseIdentity} from './data-generation.mjs';
-import {validSnapshot} from './data.mjs';
+import {readValidatedSnapshot,validSnapshot} from './data.mjs';
 import {validReferenceForUse,validHexReference,compareBuildPatches} from '../src/core/builds.mjs';
 import {validRankingReference,newerRanking} from '../src/core/rankings.mjs';
 import {buildSourceKey,preferBuildReference,selectBuildSource} from '../src/core/build-source.mjs';
@@ -22,8 +22,13 @@ import {loadCachedHexItemsFeed} from './hex-items-feed.mjs';
 import {loadCachedCommunityRadarFeed} from './community-radar-feed.mjs';
 import {deriveLocalHexRankings} from '../src/core/hex-rankings.mjs';
 
-export async function readManualBase(root){
- try{const bytes=await fs.readFile(path.join(root,'game.json'));const game=JSON.parse(bytes);if(!validSnapshot(game))return null;return {token:feedHash(bytes),version:game.version,baseHash:generationBaseIdentity(game)};}catch{return null;}
+export async function readManualBase(root,{includeData=false}={}){
+ try{
+  const snapshot=await readValidatedSnapshot(root);
+  if(!snapshot)return null;
+  const {bytes,data:game}=snapshot;
+  return {token:feedHash(bytes),version:game.version,baseHash:generationBaseIdentity(game),...(includeData?{data:game}:{})};
+ }catch{return null;}
 }
 
 // All derived data and catalog issues are prepared without changing global

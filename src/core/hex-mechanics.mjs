@@ -16,6 +16,7 @@ const ultimateRules={
  2118:['SkipTheBasics',/仅作用于终极/,'技能急速只作用于终极技能，不同时缩短基础技能冷却。'],
  2134:['SurgeField',/施放终极技能时.*地带.*技能急速/s,'施放终极技能时才生成力场，需要利用地带，不能当作常驻急速或移速。'],
 };
+export const ULTIMATE_AUGMENT_IDS=Object.freeze(Object.keys(ultimateRules).map(Number));
 const rules={
  ...ultimateRules,
  1002:['ARAM_ApexInventor',/装备急速/],1004:['ARAM_BacktoBasics',/不能使用.*终极/],

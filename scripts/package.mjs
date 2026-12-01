@@ -5,6 +5,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import {buildConnectionLauncher} from './build-connection-launcher.mjs';
+import {excludedServicePattern,isExcludedServiceFile} from './inspect-package.mjs';
 import {buildWindowObserver} from '../services/window-observer.mjs';
 const root=path.resolve('.'),stamp=new Date().toISOString().replace(/[:.]/g,'-');
 const manifest=JSON.parse(await fs.readFile(path.join(root,'package.json'),'utf8'));
@@ -19,7 +20,7 @@ const paths=await packager({
  dir:root,out,platform:'win32',arch:'x64',name:'开黑搭子',executableName:'开黑搭子',
  appVersion:manifest.version,buildVersion:manifest.version,electronVersion:'44.5.1',icon:path.join(root,'assets/icon.ico'),
  asar:true,prune:false,overwrite:false,download:{checksums:electronChecksums,mirrorOptions:{mirror:process.env.ELECTRON_MIRROR}},
- ignore:[/^\/(?:README\.md|CONTRIBUTING\.md|docs|relay|deploy|server|\.github)(?:\/|$)/,/^\/NVIDIA Corporation(?:\/|$)/,/^\/services\/server-data-[^/]+\.mjs$/,/^\/开黑搭子(?:\/|$)/,/^\/node_modules(?:\/|$)/,/^\/release(?:\/|$)/,/^\/\.local(?:\/|$)/,/^\/tests(?:\/|$)/,/^\/scripts(?:\/|$)/,/^\/test-results(?:\/|$)/,/^\/output(?:\/|$)/,/^\/\.playwright-mcp(?:\/|$)/,/^\/\.playwright-cli(?:\/|$)/,/^\/\.git(?:\/|$)/,/^\/AGENTS\.md$/,/^\/pnpm.*$/,/^\/\.git(?:ignore|attributes)$/],
+ ignore:[/^\/(?:README\.md|CONTRIBUTING\.md|docs|relay|deploy|server|\.github)(?:\/|$)/,/^\/NVIDIA Corporation(?:\/|$)/,excludedServicePattern,/^\/开黑搭子(?:\/|$)/,/^\/node_modules(?:\/|$)/,/^\/release(?:\/|$)/,/^\/\.local(?:\/|$)/,/^\/tests(?:\/|$)/,/^\/scripts(?:\/|$)/,/^\/test-results(?:\/|$)/,/^\/output(?:\/|$)/,/^\/\.playwright-mcp(?:\/|$)/,/^\/\.playwright-cli(?:\/|$)/,/^\/\.git(?:\/|$)/,/^\/AGENTS\.md$/,/^\/pnpm.*$/,/^\/\.git(?:ignore|attributes)$/],
  win32metadata:{CompanyName:'个人开黑工具',FileDescription:'开黑搭子 — 选阵容、准备配置与局内参考',ProductName:'开黑搭子',InternalName:'RiftBuddy',OriginalFilename:'开黑搭子.exe'},
  });
 const directory=paths[0];
@@ -38,7 +39,7 @@ const observer=path.join(directory,'resources/window-observer.exe');await fs.cop
 const helperRoot=path.join(directory,'resources/connection');
 await fs.mkdir(helperRoot,{recursive:true});
 await fs.copyFile(process.execPath,path.join(helperRoot,'node.exe'));
-for(const folder of ['services','src/core'])await fs.cp(path.join(root,folder),path.join(helperRoot,folder),{recursive:true,filter:source=>!/^server-data-.+\.mjs$/.test(path.basename(source))});
+for(const folder of ['services','src/core'])await fs.cp(path.join(root,folder),path.join(helperRoot,folder),{recursive:true,filter:source=>!isExcludedServiceFile(path.relative(root,source))});
 await fs.mkdir(path.join(helperRoot,'electron'),{recursive:true});
 await fs.copyFile(path.join(root,'electron/client-helper-entry.mjs'),path.join(helperRoot,'electron/client-helper-entry.mjs'));
 await fs.mkdir(path.join(helperRoot,'data'),{recursive:true});
@@ -50,7 +51,7 @@ await fs.copyFile(path.join(root,'使用说明.txt'),path.join(directory,'使用
 await fs.copyFile(path.join(root,'组合库维护说明.txt'),path.join(directory,'组合库维护说明.txt'));
 const exe=path.join(directory,'开黑搭子.exe');
 const digest=crypto.createHash('sha256').update(await fs.readFile(exe)).digest('hex');
-const record={createdAt:new Date().toISOString(),directory,executable:exe,sha256:digest,archiveSha256:crypto.createHash('sha256').update(await fs.readFile(path.join(directory,'resources/app.asar'))).digest('hex'),helperRuntime:process.version,helperSha256:crypto.createHash('sha256').update(await fs.readFile(path.join(helperRoot,'node.exe'))).digest('hex'),launcherSha256:crypto.createHash('sha256').update(await fs.readFile(launcher)).digest('hex'),localesKept,localesRemoved,localeBytesRemoved};
+const record={version:manifest.version,createdAt:new Date().toISOString(),directory,executable:exe,sha256:digest,archiveSha256:crypto.createHash('sha256').update(await fs.readFile(path.join(directory,'resources/app.asar'))).digest('hex'),helperRuntime:process.version,helperSha256:crypto.createHash('sha256').update(await fs.readFile(path.join(helperRoot,'node.exe'))).digest('hex'),launcherSha256:crypto.createHash('sha256').update(await fs.readFile(launcher)).digest('hex'),localesKept,localesRemoved,localeBytesRemoved};
 record.observerSha256=crypto.createHash('sha256').update(await fs.readFile(observer)).digest('hex');
 record.observerSourceSha256=crypto.createHash('sha256').update(await fs.readFile('electron/window-observer.cs')).digest('hex');
 await fs.writeFile(path.join(root,'release/latest.json'),JSON.stringify(record,null,2));

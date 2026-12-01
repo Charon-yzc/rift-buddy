@@ -34,6 +34,24 @@ export function createHexRoundStore({newToken=()=>crypto.randomUUID()}={}){
    record.context=newToken();record.revision++;record.options=[];record.owned=[];revision++;
    return structuredClone(record);
   },
+  replaceOptions(hero,augmentIds,data){
+   if(!validHero(hero,data))throw Error('当前资料没有这位英雄');
+   if(!Array.isArray(augmentIds))throw Error('强化操作不正确');
+   if(!isCurrentHexData(data)&&!isReadableHexData(data))throw Error(HEX_DATA_PENDING);
+   const options=[...new Set(augmentIds)];
+   if(options.length>3)throw Error('最多比较 3 个实际选项，请先移出一个');
+   for(const id of options){
+    const augment=data.augments.find(a=>a.id===id);
+    if(!Number.isSafeInteger(id)||id<1||!augment)throw Error('当前资料没有这项强化');
+    // Detected cards use the same acquisition constraint as manually compared offers.
+    if(!hexAugmentAcquisition(data,augment).manualOption)throw Error('该特殊强化暂不能作为普通选项录入，请在图鉴查看来源。');
+   }
+   const current=[live,manual].find(row=>row?.hero===hero);
+   const record=current||make(hero);
+   record.options=options;record.revision++;
+   if(!current)manual=record;
+   revision++;return snapshot();
+  },
   change(value,data){
    const record=[live,manual].find(row=>row&&row.context===value?.context);
    if(!record||record.revision!==value?.revision)throw Error('本局强化记录已变化，请按当前页面重试');

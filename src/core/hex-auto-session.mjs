@@ -52,7 +52,10 @@ export function createHexAutoSession({pickWindowMs=4500,closeConfirmFrames=3,aut
 
  function onDetection({visible,slots=[],foreground=true,now=Date.now()}={}){
   if(!foreground){
-   if(phase==='selecting'){phase='paused';missingFrames=0;return {action:'hide',reason:'background'};}
+   if(phase==='selecting'){
+    phase='paused';missingFrames=0;lastCardSlot=null;lastCardAt=0;
+    return {action:'hide',reason:'background'};
+   }
    return {action:'noop'};
   }
   if(visible){
@@ -73,6 +76,7 @@ export function createHexAutoSession({pickWindowMs=4500,closeConfirmFrames=3,aut
      if((prev[i]?.id||0)!==(slots[i]?.id||0))changedSlots.push(i);
     }
     activeSlots=slots;lastSig=sig;
+    lastCardSlot=null;lastCardAt=0;
     return {action:'update',slots:activeSlots,changedSlots};
    }
    return {action:'noop'};

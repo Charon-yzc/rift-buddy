@@ -15,8 +15,9 @@ export function adaptEquipment({items=[],boots=null,late=[],key,support,champion
  const replace=(id,title,reason)=>{
   if(!available(id)){adjustments.push({title,text:'当前资料未提供对应装备，请手动核对。'});return;}
   const all=[...core,...tail];
-  required.push(id);
-  if(all.includes(id)){adjustments.push({title,text:`路线已有${name(id)}。${reason}`});return;}
+  const alreadyRequired=required.includes(id);
+  if(!alreadyRequired)required.push(id);
+  if(alreadyRequired||all.includes(id)){adjustments.push({title,text:`路线已有${name(id)}。${reason}`});return;}
   // A family conflict takes priority over the normal third-item replacement.
   const conflict=all.find(old=>itemConflicts(id,[old]));
   let old=conflict;

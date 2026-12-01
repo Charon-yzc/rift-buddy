@@ -27,12 +27,14 @@ function renderItems(items = []) {
   return `<div class="postgame-items">${main.map(id => id > 0 ? `<img class="postgame-item-icon" src="../data/images/item/${id}.png" alt="">` : '<span class="postgame-empty-item"></span>').join('')}${trinket > 0 ? `<img class="postgame-item-icon trinket" src="../data/images/item/${trinket}.png" alt="">` : '<span class="postgame-empty-item trinket"></span>'}</div>`;
 }
 
-function renderPlayerRow(p, isWinTeam) {
+function renderPlayerRow(p, streamer) {
   const score = Number(p.score) || 3.0;
   const scoreClass = score >= 13.0 ? 'high' : score >= 10.0 ? 'mid' : 'low';
   const badges = (p.badges || []).slice(0, 3);
   const isSelf = !!p.isSelf;
   const avatarKey = p.championKey || p.championId;
+  const name = e(p.summonerName || p.championName || '玩家');
+  const displayName = isSelf ? streamer ? '你' : `你 (${name})` : name;
 
   return `<div class="postgame-player-row ${isSelf ? 'is-self' : ''}">
     <div class="postgame-avatar">
@@ -41,7 +43,7 @@ function renderPlayerRow(p, isWinTeam) {
     </div>
     <div class="postgame-player-info">
       <div class="postgame-player-name-row">
-        <span class="postgame-player-name" title="${e(p.summonerName || p.championName || '玩家')}">${isSelf ? '你 (' + e(p.summonerName || p.championName || '玩家') + ')' : e(p.summonerName || p.championName || '玩家')}</span>
+        <span class="postgame-player-name" title="${streamer ? displayName : name}">${displayName}</span>
         <span class="postgame-player-kda">${Number(p.kills) || 0} / <em>${Number(p.deaths) || 0}</em> / ${Number(p.assists) || 0} · 参团 ${pct(Number(p.killParticipation) || 0)}</span>
       </div>
       <div class="postgame-badge-cluster">
@@ -56,7 +58,7 @@ function renderPlayerRow(p, isWinTeam) {
   </div>`;
 }
 
-function renderTeamCard(team, isWinTeam) {
+function renderTeamCard(team, isWinTeam, streamer) {
   const teamClass = isWinTeam ? 'win-team' : 'loss-team';
   const teamTitleClass = isWinTeam ? 'win-text' : 'loss-text';
   const teamName = team.teamId === 100 ? '蓝色方' : '红色方';
@@ -70,7 +72,7 @@ function renderTeamCard(team, isWinTeam) {
       <span class="team-objectives">小龙 ${num(team.objectives?.dragon)} · 大龙 ${num(team.objectives?.baron)} · 塔 ${num(team.objectives?.tower)}</span>
     </div>
     <div class="postgame-player-list">
-      ${(team.players || []).map(p => renderPlayerRow(p, isWinTeam)).join('')}
+      ${(team.players || []).map(p => renderPlayerRow(p, streamer)).join('')}
     </div>
   </div>`;
 }
@@ -90,6 +92,7 @@ export function render(report) {
   const resultTagText = isRemake ? '重开 REMAKE' : isWin ? '胜利 VICTORY' : '失败 DEFEAT';
   const queueLabel = report.queueName || report.gameMode || '对局';
   const durationText = time(report.gameDuration);
+  const streamer = report.streamer === true;
 
   // Place winning team on left, losing team on right (standard WeGame layout)
   const winTeam = report.teams.find(t => t.isWin) || report.teams[0];
@@ -100,15 +103,15 @@ export function render(report) {
       <div class="postgame-header-left">
         <span class="postgame-brand-mark" aria-hidden="true">K</span>
         <span class="postgame-result-badge ${resultTagClass}">${resultTagText}</span>
-        <span class="postgame-meta">${e(queueLabel)} · ${durationText} · 对局 #${e(report.gameId)}</span>
+        <span class="postgame-meta">${e(queueLabel)} · ${durationText} · ${streamer ? '隐私展示' : `对局 #${e(report.gameId)}`}</span>
       </div>
       <div class="postgame-header-actions">
         <button type="button" class="postgame-close-btn" data-action="close" title="关闭 (Esc)">×</button>
       </div>
     </header>
     <main class="postgame-content">
-      ${renderTeamCard(winTeam, true)}
-      ${renderTeamCard(lossTeam, false)}
+      ${renderTeamCard(winTeam, true, streamer)}
+      ${renderTeamCard(lossTeam, false, streamer)}
     </main>
     <footer class="postgame-footer">
       <span class="postgame-footer-hint">本地规则评分 · 非官方评分 · Esc 关闭</span>
@@ -140,41 +143,46 @@ root.addEventListener('click', async event => {
   const btn = event.target.closest('[data-action]');
   if (!btn) return;
   const action = btn.dataset.action;
-  if (action === 'close') {
-    if (api?.close) await api.close();
-    else window.close();
-  } else if (action === 'review') {
-    const gameId = btn.dataset.gameId;
-    if (api?.openHistory) await api.openHistory(gameId);
-    else if (api?.close) await api.close();
-    else window.close();
-  }
+  try {
+    if (action === 'close') {
+      if (api?.close) await api.close();
+      else window.close();
+    } else if (action === 'review') {
+      const gameId = btn.dataset.gameId;
+      if (api?.openHistory) await api.openHistory(gameId);
+      else if (api?.close) await api.close();
+      else window.close();
+    }
+  } catch {}
 });
 
 window.addEventListener('keydown', event => {
   if (event.key === 'Escape') {
-    if (api?.close) api.close();
+    if (api?.close) api.close().catch(() => {});
     else window.close();
   }
 });
 
+let receivedReportUpdate = false;
 if (api?.bootstrap) {
   api.bootstrap().then(report => {
-    if (report) render(report);
+    if (report && !receivedReportUpdate) render(report);
   }).catch(() => {});
 }
 
 if (api?.onUpdate) {
   api.onUpdate(report => {
+    receivedReportUpdate = true;
     if (report) render(report);
   });
 }
 
 if (api?.onReset) {
   api.onReset(() => {
+    receivedReportUpdate = true;
     root.innerHTML = `<div class="postgame-loading">
       <div class="postgame-spinner"></div>
-      <p>正在计算对局表现与 表现参考…</p>
+      <p>正在计算对局表现与参考…</p>
     </div>`;
   });
 }

@@ -4,6 +4,7 @@ import path from 'node:path';
 import {atomicJSON} from './data.mjs';
 import {DATA_FEED_KEYS} from './data-feed.mjs';
 import {downloadSignedFeed} from './signed-feed-download.mjs';
+import {commitReferenceCache,createReferenceContext} from './reference-cache-write.mjs';
 import {validateHexRankings} from '../src/core/hex-rankings.mjs';
 
 export const HEX_RANKINGS_FEED_PATH='/hex-rankings/v1/latest.json';
@@ -20,6 +21,11 @@ export function verifyHexRankingsEnvelope(envelope,data,{keys=DATA_FEED_KEYS}={}
  return data===undefined?validateHexRankings(payload):validateHexRankings(payload,data);
 }
 
+function isFresh(publishedAt,now){
+ const age=now-Date.parse(publishedAt);
+ return Number.isFinite(age)&&age>=-5*60_000&&age<=26*3_600_000;
+}
+
 export async function fetchHexRankingsFeed(data,{fetcher=fetch,clock=()=>new Date().toISOString(),keys=DATA_FEED_KEYS}={}){
  let bytes;
  try{bytes=await downloadSignedFeed(HEX_RANKINGS_FEED_PATH,{fetcher,timeout:12000,limit:1_000_000,label:'海克斯榜单资料'});}
@@ -27,8 +33,8 @@ export async function fetchHexRankingsFeed(data,{fetcher=fetch,clock=()=>new Dat
  const envelope=JSON.parse(bytes.toString('utf8'));
  const authenticated=verifyHexRankingsEnvelope(envelope,undefined,{keys});
  if(authenticated.patch!==data.patch)return null;
- const payload=validateHexRankings(authenticated,data),age=Date.parse(clock())-Date.parse(payload.publishedAt);
- if(!Number.isFinite(age)||age<-5*60000||age>26*3600000)throw Error('海克斯榜单资料时间无效或已超过更新周期，请保留缓存并稍后刷新');
+ const payload=validateHexRankings(authenticated,data);
+ if(!isFresh(payload.publishedAt,Date.parse(clock())))throw Error('海克斯榜单资料时间无效或已超过更新周期，请保留缓存并稍后刷新');
  return {payload,envelope};
 }
 
@@ -39,40 +45,58 @@ export async function loadCachedHexRankings(localRoot,data,{keys=DATA_FEED_KEYS}
  }catch{return null;}
 }
 
-export function createHexRankingsCache({root,getData,fetcher=fetch,clock=()=>new Date().toISOString(),keys=DATA_FEED_KEYS,write=atomicJSON,onUpdate=()=>{}}){
- const filename=path.join(root,CACHE_FILE),checks=new Map();
- let pendingWrite=Promise.resolve();
- return {
-  async check({force=false}={}){
-   const data=getData(),patch=data.patch,now=Date.parse(clock()),previous=checks.get(patch);
-   if(previous?.pending)return previous.pending;
-   if(!force&&previous&&now-previous.at<(previous.interval??CHECK_INTERVAL))return null;
-   const check={at:now,interval:RETRY_INTERVAL,pending:null};
-   checks.set(patch,check);
-   try{
-    check.pending=(async()=>{
-     const result=await fetchHexRankingsFeed(data,{fetcher,clock,keys});
-     if(!result)return null;
-     check.interval=CHECK_INTERVAL;
-     const commit=pendingWrite.then(async()=>{
-      const current=getData();
-      if(current.patch!==patch)return null;
-      const {payload,envelope}=result;
-      validateHexRankings(payload,current);
-      await write(filename,envelope);
-      const active=getData();
-      if(active.patch!==patch)return null;
-      if(active!==current)validateHexRankings(payload,active);
-      active.hexRankings=payload;
-      active.hexRankingsSource='signed';
-      onUpdate(payload);
-      return payload;
-     });
-     pendingWrite=commit.catch(()=>null);
-     return commit;
-    })();
-    return await check.pending;
-   }finally{check.pending=null;}
+export function createHexRankingsCache({root,getData,fetcher=fetch,clock=()=>new Date().toISOString(),keys=DATA_FEED_KEYS,write=atomicJSON,onUpdate=()=>{},canActivate=()=>true}){
+ const filename=path.join(root,CACHE_FILE),context=createReferenceContext(getData),checks=new Map();
+ const activationDeferred=Error('当前阶段暂缓启用资料');
+ const activationExpired=Error('资料候选时间已失效');
+ let candidate=null;
+ async function check({force=false,pendingOnly=false}={}){
+  const request=context(),{data,patch}=request,now=Date.parse(clock());
+  let previous=checks.get(patch);
+  if(previous?.key===request.key&&previous.inFlight)return previous.inFlight;
+  if(candidate?.key!==request.key)candidate=null;
+  if(candidate&&!isFresh(candidate.result.payload.publishedAt,now)){
+   candidate=null;
+   checks.delete(patch);
+   previous=null;
   }
- };
+  if(candidate){
+   if(!canActivate())return null;
+  }else if(pendingOnly||!force&&previous&&now-previous.at<previous.interval)return null;
+  const verified=candidate?.result;
+  candidate=null;
+  const attempt={key:request.key,at:now,interval:RETRY_INTERVAL,inFlight:null};
+  checks.set(patch,attempt);
+  attempt.inFlight=(async()=>{
+   const result=verified??await fetchHexRankingsFeed(data,{fetcher,clock,keys});
+   const current=()=>request.current()&&checks.get(patch)===attempt;
+   if(!result||!current())return null;
+   const allowActivation=()=>{
+    if(!isFresh(result.payload.publishedAt,Date.parse(clock())))throw activationExpired;
+    if(!canActivate())throw activationDeferred;
+    return true;
+   };
+   try{
+    allowActivation();
+    const {payload,envelope}=result;
+    await commitReferenceCache(filename,envelope,{
+     write,current:()=>current()&&allowActivation(),
+     commit:()=>{data.hexRankings=payload;data.hexRankingsSource='signed';},
+    });
+    attempt.at=Date.parse(clock());
+    attempt.interval=CHECK_INTERVAL;
+    onUpdate(payload);
+    return payload;
+   }catch(error){
+    if(error!==activationDeferred&&error!==activationExpired)throw error;
+    if(current()){
+     if(error===activationDeferred)candidate={key:request.key,result};
+     else checks.delete(patch);
+    }
+    return null;
+   }
+  })();
+  try{return await attempt.inFlight;}finally{attempt.inFlight=null;}
+ }
+ return {check,flushPending:()=>check({pendingOnly:true})};
 }

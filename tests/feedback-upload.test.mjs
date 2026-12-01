@@ -49,13 +49,40 @@ test('desktop feedback binds chosen screenshots and never follows redirects or a
  clock+=31000;status=302;await assert.rejects(client.send({text:'问题',images:[],consent:true}),/未完成/);assert.equal(calls.length,2,'A redirect cannot issue a second request');client.clear();
 });
 
-test('feedback exposes bounded remaining cooldown after network failure without clearing the rate limit',async()=>{
+test('feedback permits an immediate retry after a network failure',async()=>{
  let clock=100000,calls=0;const client=createFeedbackClient({version:'test',now:()=>clock,request(){calls++;throw Error('offline');}});
  assert.deepEqual(client.status(),{retryAfterMs:0});
  await assert.rejects(client.send({text:'failed draft',images:[],consent:true}),/未完成/);
- assert.equal(client.status().retryAfterMs,30000);client.clear();clock+=1000;assert.equal(client.status().retryAfterMs,29000);
- await assert.rejects(client.send({text:'retry',images:[],consent:true}),/稍后/);assert.equal(calls,1);
- clock+=29000;assert.equal(client.status().retryAfterMs,0);clock-=1000000;assert.equal(client.status().retryAfterMs,30000);
+ assert.equal(client.status().retryAfterMs,0);client.clear();clock+=1000;
+ await assert.rejects(client.send({text:'retry',images:[],consent:true}),/未完成/);assert.equal(calls,2);
+});
+
+test('desktop feedback waits after a 503 and permits a retry after a pre-send socket failure',async()=>{
+ let clock=100000,calls=0;
+ const request=(_url,_options,callback)=>{
+  const req=new EventEmitter();
+  req.end=()=>queueMicrotask(()=>{
+   calls++;
+   if(calls===1){req.emit('error',Error('connection refused'));return;}
+   const response=Readable.from([]);
+   response.statusCode=calls===2?503:413;
+   callback(response);
+  });
+  return req;
+ };
+ const client=createFeedbackClient({version:'test',request,now:()=>clock});
+ const feedback={text:'same draft',images:[],consent:true};
+ await assert.rejects(client.send(feedback),/未完成/);
+ assert.equal(client.status().retryAfterMs,0);
+ await assert.rejects(client.send(feedback),/暂满/);
+ assert.equal(client.status().retryAfterMs,30000);
+ clock+=29999;
+ await assert.rejects(client.send(feedback),/稍后/);
+ assert.equal(calls,2);
+ clock++;
+ await assert.rejects(client.send(feedback),/未完成/);
+ assert.equal(calls,3);
+ assert.equal(client.status().retryAfterMs,0);
 });
 
 test('erasing feedback after picking a screenshot cannot revive the previous text',async()=>{

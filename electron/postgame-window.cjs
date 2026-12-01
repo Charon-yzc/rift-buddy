@@ -1,7 +1,7 @@
 const path = require('node:path');
 const {pathToFileURL} = require('node:url');
 
-module.exports = function createPostgameWindow({root, onOpenHistory, onDismiss = () => {}, diagnostic = () => {}, electron = require('electron')}) {
+module.exports = function createPostgameWindow({root, onOpenHistory, onDismiss = () => {}, isStreamer = () => false, diagnostic = () => {}, electron = require('electron')}) {
   const {BrowserWindow, ipcMain, screen} = electron;
   let win = null;
   let currentReport = null;
@@ -72,9 +72,28 @@ module.exports = function createPostgameWindow({root, onOpenHistory, onDismiss =
     win.loadFile(path.join(root, 'src/postgame.html'));
   }
 
+  function reportForRenderer() {
+    if (!currentReport) return null;
+    const streamer = isStreamer();
+    let playerIndex = 0;
+    const teams = currentReport.teams.map(team => ({
+      ...team,
+      players: team.players.map(({puuid, summonerId, ...player}) => {
+        playerIndex++;
+        if (streamer) player.summonerName = player.isSelf ? '你' : `玩家 ${playerIndex}`;
+        return player;
+      })
+    }));
+    return {...currentReport, teams, ...(streamer ? {streamer: true, displayGameId: ''} : {})};
+  }
+
   function publish() {
     if (!win || win.isDestroyed()) return;
-    win.webContents.send('postgame-update', currentReport);
+    try {
+      win.webContents.send('postgame-update', reportForRenderer());
+    } catch {
+      diagnostic('postgame update could not be sent');
+    }
   }
 
   function show(report) {
@@ -119,7 +138,7 @@ module.exports = function createPostgameWindow({root, onOpenHistory, onDismiss =
     });
   }
 
-  guard('postgame-bootstrap', () => currentReport);
+  guard('postgame-bootstrap', reportForRenderer);
   guard('postgame-reset', () => {
     currentReport = null;
     return true;
@@ -142,6 +161,7 @@ module.exports = function createPostgameWindow({root, onOpenHistory, onDismiss =
     show,
     hide,
     reset,
+    refreshPrivacy: () => { if (ready && currentReport) publish(); },
     isVisible: () => !!win && !win.isDestroyed() && win.isVisible(),
     destroy: () => {
       currentReport = null;

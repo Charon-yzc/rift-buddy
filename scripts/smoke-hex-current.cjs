@@ -5,7 +5,7 @@ const {app,BrowserWindow,screen}=require('electron');
 const fs=require('node:fs/promises'),path=require('node:path'),assert=require('node:assert/strict'),https=require('node:https'),cp=require('node:child_process'),{EventEmitter}=require('node:events'),{promisify}=require('node:util'),{pathToFileURL}=require('node:url');
 const root=path.resolve(process.env.RIFT_BUDDY_USER_DATA),windows=[];let observer,writes=0,gameId=700001,ownHero='Sona',phase='ChampSelect';
 const external=[];require('electron').shell.openExternal=async url=>{external.push(url);};
-app.setPath('userData',root);app.on('browser-window-created',(_event,window)=>{windows.push(window);window.webContents.setBackgroundThrottling(false);window.webContents.on('console-message',(_event,details)=>{if(details.level==='error')console.error(details.message);});window.setFocusable(false);});
+app.setPath('userData',root);app.on('browser-window-created',(_event,window)=>{windows.push(window);window.webContents.setBackgroundThrottling(false);window.webContents.on('console-message',details=>{if(details?.level==='error')console.error(details.message);});window.setFocusable(false);});
 const delay=ms=>new Promise(r=>setTimeout(r,ms));
 async function until(check,label){for(let n=0;n<160;n++){const value=await check();if(value)return value;await delay(100);}throw Error(label);}
 async function run(){

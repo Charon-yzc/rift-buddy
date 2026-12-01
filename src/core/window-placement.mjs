@@ -37,13 +37,13 @@ export function companionPlacement(client,area,desired=520){
  return {...fitWindow({x,y:client.y,width,height},area,{minWidth:280,minHeight:480,maxWidth:600}),side,overlap:side==='edge'};
 }
 export function guidePlacement(saved,area,game,{ball=false,collapsed=false,recover=false}={}){
- const minWidth=ball?76:Math.min(360,area.width),minHeight=ball?76:collapsed?280:Math.min(480,area.height);
+ const minWidth=ball?76:Math.min(360,area.width),minHeight=ball?76:collapsed?220:Math.min(480,area.height);
  let bounds=saved;
  // A disconnected monitor, game display change or recovery must not preserve
  // off-screen coordinates. Keep a user's valid same-display placement.
  if(recover||!bounds||game&&(bounds.x+Math.min(bounds.width,100)<=area.x||bounds.x>=area.x+area.width||bounds.y+Math.min(bounds.height,100)<=area.y||bounds.y>=area.y+area.height)){
   const anchor=game||area;
-  bounds={x:anchor.x+anchor.width-(ball?76:saved?.width||400)-12,y:anchor.y+24,width:ball?76:saved?.width||400,height:ball?76:collapsed?280:saved?.height||740};
+  bounds={x:anchor.x+anchor.width-(ball?76:saved?.width||400)-12,y:anchor.y+24,width:saved?.width||400,height:saved?.height||740};
  }
- return fitWindow({...bounds,...(ball?{width:76,height:76}:collapsed?{height:220}:{})},area,{minWidth,minHeight,maxWidth:ball?76:1000,maxHeight:ball?76:1200});
+ return fitWindow({...bounds,...(ball?{width:76,height:76}:collapsed?{height:minHeight}:{})},area,{minWidth,minHeight,maxWidth:ball?76:1000,maxHeight:ball?76:1200});
 }

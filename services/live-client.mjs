@@ -7,8 +7,8 @@ export function liveRequest(route){
  if(!routes.has(route))throw Error('不支持此局内读取');
  return new Promise((resolve,reject)=>{
   const request=https.get({hostname:'127.0.0.1',port:2999,path:route,rejectUnauthorized:false,timeout:1800,headers:{Accept:'application/json'}},response=>{
-   let raw='',size=0;response.on('error',()=>reject(Error('局内读取已中断')));response.on('data',chunk=>{size+=chunk.length;if(size>1_000_000)request.destroy(new Error('局内数据过大'));else raw+=chunk;});
-   response.on('end',()=>{if(response.statusCode!==200)return reject(Error('局内接口暂不可用'));try{resolve(JSON.parse(raw));}catch{reject(Error('局内数据格式异常'));}});
+   const chunks=[];let size=0;response.on('error',()=>reject(Error('局内读取已中断')));response.on('data',chunk=>{size+=chunk.length;if(size>1_000_000)request.destroy(new Error('局内数据过大'));else chunks.push(chunk);});
+   response.on('end',()=>{if(response.statusCode!==200)return reject(Error('局内接口暂不可用'));const raw=Buffer.concat(chunks).toString('utf8');try{resolve(JSON.parse(raw));}catch{reject(Error('局内数据格式异常'));}});
   });request.on('timeout',()=>request.destroy(Error('局内读取超时')));request.on('error',()=>reject(Error('局内接口暂不可用')));
  });
 }

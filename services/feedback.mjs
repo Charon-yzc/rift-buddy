@@ -30,11 +30,13 @@ export function createFeedbackClient({chooseFiles,encodeImage,version,request=ht
   if(input?.consent!==true||!Array.isArray(ids)||ids.length>L.images||new Set(ids).size!==ids.length||ids.some(id=>!pending.has(id)))throw Error('请确认反馈内容和图片');
   if(!text&&!ids.length)throw Error('请填写问题或添加截图');
   const body=Buffer.from(JSON.stringify({version:1,appVersion:version,text,images:ids.map(id=>({type:'image/png',data:pending.get(id).toString('base64')}))}));
-  if(body.length>L.bodyBytes)throw Error('反馈过大');busy=true;last=now();
+  if(body.length>L.bodyBytes)throw Error('反馈过大');busy=true;
   try{
    const result=await new Promise((resolve,reject)=>{
     let req,timer,settled=false;const finish=(error,value)=>{if(settled)return;settled=true;clearTimeout(timer);if(error)reject(Error(error));else resolve(value);};const fail=message=>{finish(message);req?.destroy();};
     try{req=request(new URL(FEEDBACK_URL),{method:'POST',headers:{'Content-Type':'application/json','Content-Length':body.length},agent:false},res=>{
+     // A timed-out server write can still complete after it responds with 503.
+     if(!settled&&(res.statusCode===201||res.statusCode===429||res.statusCode===503))last=now();
      const chunks=[];let size=0;res.on('data',b=>{size+=b.length;if(size>4096){res.destroy();fail('反馈响应无效');}else chunks.push(b);});res.on('error',()=>fail('发送未完成，请稍后重试'));res.on('end',()=>{
       if(res.statusCode!==201){finish(res.statusCode===429?'发送太频繁，请稍后再试':res.statusCode===503?'反馈暂满，请稍后再试':'发送未完成，请稍后重试');return;}
       try{const out=JSON.parse(Buffer.concat(chunks));if(!/^[0-9a-f-]{36}$/.test(out.id))throw Error();finish(null,{id:out.id});}catch{finish('反馈响应无效');}

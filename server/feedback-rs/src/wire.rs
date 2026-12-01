@@ -71,9 +71,14 @@ fn string(raw: Option<&RawValue>) -> Value {
         .map(Value::String).unwrap_or(Value::Null)
 }
 
+fn short_string(raw: Option<&RawValue>) -> Value {
+    // Even 11 ASCII characters written as \uXXXX fit in this raw JSON token.
+    string(raw.filter(|r| r.get().len() <= 128))
+}
+
 fn image(raw: &RawValue) -> Value {
     let Ok(fields) = serde_json::from_str::<Fields<true>>(raw.get()) else { return Value::Null };
-    serde_json::json!({"type": string(fields.values[0]), "data": string(fields.values[1])})
+    serde_json::json!({"type": short_string(fields.values[0]), "data": string(fields.values[1])})
 }
 
 pub fn parse(bytes: &[u8]) -> Result<Feedback, FeedbackError> {
@@ -90,7 +95,7 @@ pub fn parse(bytes: &[u8]) -> Result<Feedback, FeedbackError> {
             Value::Array(vec![Value::Null; IMAGE_LIMIT + 1])
         } else { Value::Array(values.into_iter().map(image).collect()) }).unwrap_or(Value::Null);
     validate::validate(&serde_json::json!({
-        "text": string(fields.values[0]), "appVersion": string(fields.values[1]),
+        "text": string(fields.values[0]), "appVersion": short_string(fields.values[1]),
         "version": version, "images": images,
     }))
 }
@@ -108,6 +113,19 @@ mod tests {
     #[test]
     fn object_fields_do_not_alias_image_fields() {
         assert_eq!(parse(good().replace("\"text\":\"test\"", "\"text\":\"test\",\"type\":\"wrong\"").as_bytes()).unwrap().text, "test");
+    }
+    #[test]
+    fn bounds_raw_versions_and_image_types_after_selecting_the_last_field() {
+        let huge = ".".repeat(2_000_000);
+        let oversized = good().replace("0.59.37", &huge);
+        assert_eq!(parse(oversized.as_bytes()), Err(FeedbackError::Invalid));
+        let escaped = r#"\u0039\u0039\u0039\u002e\u0039\u0039\u0039\u002e\u0039\u0039\u0039"#;
+        let duplicate = format!(r#"{{"version":1,"appVersion":"{huge}","appVersion":"{escaped}","text":"test","images":[]}}"#);
+        assert_eq!(parse(duplicate.as_bytes()).unwrap().app_version, "999.999.999");
+        let raw = format!(r#"{{"type":"{huge}","type":"image\u002fpng","data":""}}"#);
+        assert_eq!(image(serde_json::from_str(&raw).unwrap())["type"], "image/png");
+        let raw = format!(r#"{{"type":"image/png","type":"{huge}"}}"#);
+        assert!(image(serde_json::from_str(&raw).unwrap())["type"].is_null());
     }
     #[test]
     fn unknown_and_wrong_known_arrays_are_not_expanded() {

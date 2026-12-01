@@ -189,15 +189,15 @@ async function run(){
   phase='GameStart';await status();liveAvailable=true;phase='InProgress';await status();
   const hexWindows=()=>windows.filter(w=>!w.isDestroyed()&&w.webContents.getURL().endsWith('/src/hex-micro.html'));
   if(mode==='hex'){
-   const shown=await until(()=>{const candidates=hexWindows();return candidates.length===2&&candidates.every(w=>w.isVisible())?candidates:null;},'Mayhem must auto-show both windows even when gameflow session returns 404');
-   const rows=await Promise.all(shown.map(w=>w.webContents.executeJavaScript('window.hexMicro.bootstrap()',true)));
-   assert.ok(rows.every(row=>row.hero.id===hero));
-   if(data.patch==='16.22')assert.ok(rows.find(row=>row.kind==='routes').routes.some(route=>route.augments.length&&route.items.length),'Current Mayhem route needs augments and equipment');
-   assert.ok(rows.find(row=>row.kind==='economy').equipment.available);
+   const economy=await until(()=>hexWindows().find(w=>w.isVisible()),'Mayhem must auto-show the economy window even when gameflow session returns 404');
+   assert.equal(hexWindows().length,1,'Mayhem must create only the economy window');
+   await until(()=>evaluate(economy,'!!window.hexMicro','Hex economy'),'Mayhem economy preload missing');
+   const view=await economy.webContents.executeJavaScript('window.hexMicro.bootstrap()',true);
+   assert.equal(view.kind,'economy');assert.equal(view.hero.id,hero);assert.ok(view.equipment.available);
    assert.equal(guide.isVisible(),false,'Mayhem must not show the Rift equipment window');
    const report=await js('window.buddy.windowInfo()');
    assert.equal(report.guideMode,'hex');
-   assert.equal(report.guideWidgets.routes.visible,true);
+   assert.equal(report.guideWidgets.routes?.visible??false,false);
    assert.equal(report.guideWidgets.economy.visible,true);
   }else{
    await until(()=>guide.isVisible(),'Rift must auto-show even when gameflow session returns 404');
@@ -226,10 +226,14 @@ async function run(){
    gameWindow(true);
    const shown=await until(()=>{
     const matching=windows.filter(w=>!w.isDestroyed()&&w.isVisible()&&w.webContents.getURL().endsWith('/src/hex-micro.html'));
-    return mode==='rift'?guide.isVisible()&&[guide]:matching.length===2&&matching;
+    return mode==='rift'?guide.isVisible()&&[guide]:matching.length===1&&matching;
    },`${mode} overlay missing while client stays in ${clientPhase}`);
    if(mode==='rift')assert.equal((await gjs('window.guide.bootstrap()')).model?.champion.id,hero);
-   else assert.ok((await Promise.all(shown.map(w=>w.webContents.executeJavaScript('window.hexMicro.bootstrap().then(p=>p.hero?.id)',true)))).every(id=>id===hero));
+   else{
+    await until(()=>evaluate(shown[0],'!!window.hexMicro','Hex economy'),'Observed Mayhem economy preload missing');
+    const view=await shown[0].webContents.executeJavaScript('window.hexMicro.bootstrap()',true);
+    assert.equal(view.kind,'economy');assert.equal(view.hero.id,hero);
+   }
    assert.deepEqual((await state()).guide,before.guide,'Observed game window is only evidence for display');
    gameWindow(false,true);
    const report=await js('window.buddy.windowInfo()');

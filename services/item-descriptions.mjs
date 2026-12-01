@@ -86,9 +86,16 @@ function describeItems(items,bin,strings,patch,hex){
    unresolved.add(raw);return '〔数值未解析〕';
   });
   text=text.replace(/\{\{[^{}]*\}\}/g,expression=>{unresolved.add(expression);return '〔数值未解析〕';}).replace(/@([^@]+)@/g,(_,expression)=>{
-   const match=expression.match(/^([\w.]+)(?:\*([+-]?[\d.]+))?$/),key=match?.[1],value=key?lookup(values,key):null;
-   if(key&&Number.isFinite(value))return formatNumber(value*(match[2]?Number(match[2]):1));
-   const calculation=key&&!match[2]?calculate(key):null;if(calculation!==null)return calculation;
+   const match=expression.match(/^([\w.]+)(?:\*([+-]?(?:\d+(?:\.\d*)?|\.\d+)))?$/);
+   if(match){
+    const [,key,scale]=match,value=lookup(values,key),multiplier=Number(scale??1);
+    if(Number.isFinite(value)&&Number.isFinite(multiplier)){
+     const formatted=formatNumber(value*multiplier);
+     if(formatted!==null)return formatted;
+    }else if(scale===undefined){
+     const calculation=calculate(key);if(calculation!==null)return calculation;
+    }
+   }
    unresolved.add(expression);return '〔数值未解析〕';
   });
   text=text.replace(/<br\s*\/?\s*>/gi,'\n').replace(/<\/?section[^>]*>/gi,'\n\n').replace(/<[^>]*>/g,'').replace(/%i:[^%\s]+%/g,'').replace(/&nbsp;/g,' ').replace(/&amp;/g,'&').replace(/\n{3,}/g,'\n\n').trim();

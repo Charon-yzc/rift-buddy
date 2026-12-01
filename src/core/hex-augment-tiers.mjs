@@ -1,5 +1,6 @@
 import {isReadableHexData} from './hex-data-current.mjs';
 import {hexCatalogDisabled} from './hex-catalog.mjs';
+import {ULTIMATE_AUGMENT_IDS} from './hex-mechanics.mjs';
 import {validHexReference} from './builds.mjs';
 import {validHexPoolRecord,validHexAugmentStats} from './hex-pool-evidence.mjs';
 import {describeRadarEvidenceScope,getRadarEvidenceAugmentIds,getRadarGameplayNote} from './community-radar.mjs';
@@ -13,7 +14,6 @@ const TIER_LABELS=Object.freeze({S:'必看',A:'强推',B:'可用',C:'慎选','�
 const RADAR_EVIDENCE_RANK=Object.freeze({'stat-backed':2,'community-trending':1,'conflict-warning':0});
 
 // Cross-patch durable mechanic relationships (independent of per-patch text hashes).
-const ULTIMATE_AUGMENT_IDS=new Set([1011,1088,1112,1194,1211,1344]);
 const SYNERGY_PAIRS=[
  [1047,1048,'暴击几率可与珠光护手的技能暴击叠加'],
  [1029,1058,'虚幻武器让技能触发攻击特效，联动秘术冲拳高频减冷却'],
@@ -99,14 +99,14 @@ function classifyStatisticalTier({games,smoothedDelta,withheld,opggFeatured}){
 }
 
 export function hasHexAugmentConflict(offerId,ownedIds){
- return offerId===1004?ownedIds.some(id=>ULTIMATE_AUGMENT_IDS.has(id))
-  :ULTIMATE_AUGMENT_IDS.has(offerId)&&ownedIds.includes(1004);
+ return offerId===1004?ownedIds.some(id=>ULTIMATE_AUGMENT_IDS.includes(id))
+  :ULTIMATE_AUGMENT_IDS.includes(offerId)&&ownedIds.includes(1004);
 }
 
 function pairInteractions(id,ownedIds,catalog){
  const synergies=[],conflicts=[];
  if(id===1004){
-  for(const otherId of ownedIds)if(ULTIMATE_AUGMENT_IDS.has(otherId)){
+  for(const otherId of ownedIds)if(ULTIMATE_AUGMENT_IDS.includes(otherId)){
    const name=catalog.get(otherId)?.name||'终极强化';
    conflicts.push(`与已选【${name}】冲突：回归基本功会禁用终极技能`);
   }
@@ -187,7 +187,7 @@ export function hexHeroAugmentTiers({data,hero,owned=[]}){
   if(synergies.length)score+=35*synergies.length;
   all.push({
    id,name:aug.name,rarity,rarityLabel:HEX_RARITY_LABELS[rarity],
-   tier,tierLabel:TIER_LABELS[tier],
+   tier,tierLabel:conflicts.length?'冲突':TIER_LABELS[tier],
    winRate,baselineWinRate,delta,smoothedDelta,games,pickRate,withheld,
    opggFeatured,owned:ownedSet.has(id),
    synergies,conflicts,score:Math.round(score*100)/100,
@@ -293,7 +293,7 @@ export function buildHexOwnedEquipmentPlan({data,hero,owned=[]}={}){
  const mayhemItems=currentHexItemChoices(data,hero);
  const coreIds=opggCoreIds.length?opggCoreIds:mayhemItems.coreBuilds[0]||[];
  const bootId=(validRef?.boots?.[0]?.items||[]).find(id=>purchasableHexItem(data,id))||null;
- const laterIds=(validRef?.later||[]).flat().map(r=>r?.id).filter(id=>id&&purchasableHexItem(data,id));
+ const laterIds=(validRef?.later||[]).flat().flatMap(r=>r?.items||[]).filter(id=>id&&purchasableHexItem(data,id));
 
  const ownedAugments=[];
  const sigItems=[];
@@ -323,8 +323,9 @@ export function buildHexOwnedEquipmentPlan({data,hero,owned=[]}={}){
  }
  const items=[...sigItems];
  const seen=new Set(items.map(i=>i.id));
+ const itemLimit=bootId?5:6;
  for(const itemId of [...coreIds,...laterIds]){
-  if(items.length>=5)break;
+  if(items.length>=itemLimit)break;
   if(seen.has(itemId)||itemId===bootId)continue;
   seen.add(itemId);
   items.push({id:itemId,name:data.items[itemId].name,signature:false,fromAugmentName:null});
@@ -361,14 +362,14 @@ export function hexAdaptiveCombos({data,hero,owned=[],options=[],limit=8,allowCr
   const coreAug=catalog.get(r.augment);
   if(!coreAug?.name?.trim())continue;
   if(hexCatalogDisabled(data,coreAug)&&!ownedSet.has(r.augment))continue;
-  if(noUltimate&&r.requiresUltimate)continue;
+  if((noUltimate&&r.requiresUltimate)||hasHexAugmentConflict(r.augment,owned))continue;
   if((r.excludedAugments||[]).some(id=>ownedSet.has(id)))continue;
   const gearGroups=(r.gear||[]).map(([when,ids,why])=>{
    const items=(ids||[]).filter(id=>purchasableHexItem(data,id)).map(id=>({id,name:data.items[id].name,core:(r.coreItems||[]).includes(id)}));
    return items.length?{when,why,items}:null;
   }).filter(Boolean);
   if(!gearGroups.length)continue;
-  const optional=(r.optional||[]).filter(id=>{const a=catalog.get(id);return a?.name?.trim()&&(!hexCatalogDisabled(data,a)||ownedSet.has(id))&&!(noUltimate&&ULTIMATE_AUGMENT_IDS.has(id));}).map(id=>({id,name:catalog.get(id).name,owned:ownedSet.has(id),offered:offeredSet.has(id)}));
+  const optional=(r.optional||[]).filter(id=>{const a=catalog.get(id);return a?.name?.trim()&&(!hexCatalogDisabled(data,a)||ownedSet.has(id))&&!hasHexAugmentConflict(id,owned);}).map(id=>({id,name:catalog.get(id).name,owned:ownedSet.has(id),offered:offeredSet.has(id)}));
   const coreTier=tierModel.byId.get(r.augment)||null;
   const crossPatch=!!(r.patch&&r.patch!==data.patch);
   const key=`${r.augment}:${r.title}`;

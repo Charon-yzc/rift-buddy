@@ -1,5 +1,5 @@
 // Names are used only to resolve a public event's team and are never retained.
-const kinds=new Set(['GameStart','DragonKill','BaronKill','HeraldKill']);
+const kinds=new Set(['GameStart','DragonKill','BaronKill','HeraldKill','HordeKill']);
 const dragons=new Set(['Air','Earth','Fire','Water','Hextech','Chemtech','Elder']);
 export function sanitizePublicEvents(raw,players,own,gameTime){
  if(!Array.isArray(raw?.Events)||!Number.isFinite(gameTime)||gameTime<0)return {available:false,historyComplete:false,events:[]};

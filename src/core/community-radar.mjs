@@ -1,4 +1,5 @@
 import { hexCatalogDisabled } from './hex-catalog.mjs';
+import { ULTIMATE_AUGMENT_IDS } from './hex-mechanics.mjs';
 import { validHexAugmentStats } from './hex-pool-evidence.mjs';
 
 export const COMMUNITY_RADAR_SOURCES = Object.freeze(['mayhem-meta', 'bilibili', 'youtube', 'expcarry', 'deeparam', 'douyin', 'manual']);
@@ -20,8 +21,6 @@ const VERIFICATION_SUMMARIES = {
   'community-trending': '社区分享，尚无符合当前统计标准的支持。',
 };
 const VERIFICATION_LABELS = new Set(Object.values(VERIFICATION_SUMMARIES));
-// Keep in sync with the conflict rule in hex-augment-tiers.mjs.
-const ULTIMATE_AUGMENT_IDS = new Set([1011, 1088, 1112, 1194, 1211, 1344]);
 const URL_PATTERNS = [
   /^https:\/\/www\.bilibili\.com\/video\/BV1[A-Za-z0-9]{9}\/?$/u,
   /^https:\/\/www\.youtube\.com\/watch\?v=[A-Za-z0-9_-]{11}$/u,
@@ -44,7 +43,7 @@ const isCount = value => Number.isSafeInteger(value) && value >= 0;
 const dateMillis = value => typeof value === 'string' ? Date.parse(value) : NaN;
 const timestamp = ms => Number.isFinite(ms) ? new Date(ms).toISOString() : null;
 const round2 = value => Math.round(value * 100) / 100 || 0;
-const hasConflict = ids => ids.includes(1004) && ids.some(id => ULTIMATE_AUGMENT_IDS.has(id));
+const hasConflict = ids => ids.includes(1004) && ids.some(id => ULTIMATE_AUGMENT_IDS.includes(id));
 const evidenceTier = (ids, stats) => hasConflict(ids) ? 'conflict-warning'
   : stats && stats.delta >= 0 ? 'stat-backed' : 'community-trending';
 const compareStats = (a, b) => b.delta - a.delta || b.winRate - a.winRate || b.pickRate - a.pickRate;

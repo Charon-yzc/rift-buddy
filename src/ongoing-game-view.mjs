@@ -14,7 +14,7 @@ import {ongoingJungleView} from './ongoing-game-jungle-view.mjs';
 import {historicalSpell} from './match-history-spells.mjs';
 import {findOutliersByIqr} from './core/akari/bridge.mjs';
 import {rankTierLabel} from './core/rank-display.mjs';
-import {ongoingTipAttributes} from './ongoing-game-hover.mjs';
+import {ongoingTipAttributes,sortedPositionCounts} from './ongoing-game-hover.mjs';
 
 const finite=Number.isFinite;
 const num=(v,d=0)=>finite(v)?formatNumber(v,d):'未读取';
@@ -58,8 +58,8 @@ function statsView(p,entry,state,s,outliers){
  const a=entry.analysis,hasAnalysis=a?.count>0,w=state.roster?.mode==='CHERRY'?a?.winLoss?.cherry:a?.winLoss?.all;
  const pending=reading(entry)&&!hasAnalysis,missing=pending?'读取中':'未读取',rate=hasAnalysis&&w?.count>0?w.winRate:null,tone=finite(rate)?rate>=.53?'is-good':rate<=.47?'is-bad':'':'',kda=hasAnalysis&&finite(a.summary?.avgKda)?a.summary.avgKda:null,kdaTone=kda===null?'':outliers?.over?.includes(kda)?'is-good':outliers?.below?.includes(kda)?'is-bad':'';
  const role=p.role&&typeof p.role==='object'?p.role:null,reason=ROLE_REASONS[role?.assignmentReason],position=currentPosition(p);
- const history=a?.positions?Object.entries(a.positions).sort((x,y)=>(y[1]?.count||0)-(x[1]?.count||0)).slice(0,3):[],tip=kind=>p.hidden?'':ongoingTipAttributes(kind,{player:p.key});
- return `<div class="ongoing-card-stats"><div class="ongoing-stat ${tone}" ${tip('winrate')} aria-label="历史胜率，查看详情"><strong>${finite(rate)?pct(rate):missing}</strong><small>历史胜率${state.roster?.mode==='CHERRY'&&w?.count>0?' · 第一 '+pct(w.top1Rate):''}${finite(w?.count)?` (${num(w.count)})`:''}</small></div><div class="ongoing-stat ${kdaTone}" ${tip('kda')} aria-label="平均 KDA，查看详情"><strong>${kda===null?missing:num(kda,2)}</strong><small>平均 KDA</small></div><div class="ongoing-stat ongoing-stat-position" ${tip('position')} aria-label="位置资料，查看详情">${reason?`<span class="ongoing-role-reason${role.assignmentReason.includes('FILL')?' is-fill':''}">${e(reason)}</span>`:''}${position||history.length?`<span class="ongoing-position-icons">${position?`<span class="ongoing-position-now" title="${e(ongoingPositionName(position))}">${positionIcon(position)}</span>`:''}${history.length?`<span class="ongoing-position-history">${history.map(([id,value])=>`<span title="历史 ${e(ongoingPositionName(id))} ${num(value?.count)} 局">${positionIcon(id)}</span>`).join('')}</span>`:''}</span>`:''}${!position&&!history.length&&!reason?`<small>${pending?'位置读取中':'位置未读取'}</small>`:''}</div></div>`;
+ const history=sortedPositionCounts(a?.positions).slice(0,3),tip=kind=>p.hidden?'':ongoingTipAttributes(kind,{player:p.key});
+ return `<div class="ongoing-card-stats"><div class="ongoing-stat ${tone}" ${tip('winrate')} aria-label="历史胜率，查看详情"><strong>${finite(rate)?pct(rate):missing}</strong><small>历史胜率${state.roster?.mode==='CHERRY'&&w?.count>0?' · 第一 '+pct(w.top1Rate):''}${finite(w?.count)?` (${num(w.count)})`:''}</small></div><div class="ongoing-stat ${kdaTone}" ${tip('kda')} aria-label="平均 KDA，查看详情"><strong>${kda===null?missing:num(kda,2)}</strong><small>平均 KDA</small></div><div class="ongoing-stat ongoing-stat-position" ${tip('position')} aria-label="位置资料，查看详情">${reason?`<span class="ongoing-role-reason${role.assignmentReason.includes('FILL')?' is-fill':''}">${e(reason)}</span>`:''}${position||history.length?`<span class="ongoing-position-icons">${position?`<span class="ongoing-position-now" title="${e(ongoingPositionName(position))}">${positionIcon(position)}</span>`:''}${history.length?`<span class="ongoing-position-history">${history.map(([id,count])=>`<span title="历史 ${e(ongoingPositionName(id))} ${num(count)} 局">${positionIcon(id)}</span>`).join('')}</span>`:''}</span>`:''}${!position&&!history.length&&!reason?`<small>${pending?'位置读取中':'位置未读取'}</small>`:''}</div></div>`;
 }
 
 function sampleText(entry,s){

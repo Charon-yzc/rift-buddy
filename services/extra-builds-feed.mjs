@@ -76,6 +76,11 @@ export async function decodeExtraBuildsAsset(bytes,manifest,data,{allowInvalidEq
  if(payload?.schema!==2)throw Error('Invalid extra builds asset schema');
  return validateExtraBuildsEntries(payload.entries,manifest,data,{allowInvalidEquipment});
 }
+function isFresh(publishedAt,now){
+ const age=now-Date.parse(publishedAt);
+ return Number.isFinite(age)&&age>=-5*60_000&&age<=36*3_600_000;
+}
+
 export async function fetchExtraBuildsFeed(data,{fetcher=fetch,clock=()=>new Date().toISOString(),keys=DATA_FEED_KEYS}={}){
  const download=async(relative,limit)=>{
   try{return await downloadSignedFeed(relative,{fetcher,limit,label:'额外出装'});}
@@ -92,8 +97,7 @@ export async function fetchExtraBuildsFeed(data,{fetcher=fetch,clock=()=>new Dat
   if(!bytes)continue;
   const envelope=JSON.parse(bytes),manifest=verifyExtraBuildsEnvelope(envelope,{keys});
   if(manifest.schema!==expectedSchema||manifest.patch!==data.patch)continue;
-  const age=Date.parse(clock())-Date.parse(manifest.publishedAt);
-  if(!Number.isFinite(age)||age< -5*60000||age>36*3600000)throw Error('Extra builds manifest is outside its freshness window');
+  if(!isFresh(manifest.publishedAt,Date.parse(clock())))throw Error('Extra builds manifest is outside its freshness window');
   const limits=limitsForSchema(manifest.schema);
   const packed=await download(assetPrefix+manifest.file.file,limits.packed);
   if(!packed)continue;
@@ -101,32 +105,61 @@ export async function fetchExtraBuildsFeed(data,{fetcher=fetch,clock=()=>new Dat
  }
  return null;
 }
-export function createExtraBuildsFeedSync({root,getData,fetcher=fetch,clock=()=>new Date().toISOString(),keys=DATA_FEED_KEYS,write=atomicJSON,onUpdate=()=>{}}){
- const filename=path.join(root,'builds.json'),context=createReferenceContext(getData);
- const checks=new Map();
- return {
-  async check({force=false}={}){
-   const request=context(),{data,patch}=request,now=Date.parse(clock()),previous=checks.get(patch);
-   if(previous?.key===request.key&&previous.pending)return previous.pending;
-   if(!force&&previous&&now-previous.at<(previous.interval??12*3600000))return null;
-   const check={key:request.key,at:now,interval:15*60000,pending:null};
-   checks.set(patch,check);
-   check.pending=(async()=>{
-    const result=await fetchExtraBuildsFeed(data,{fetcher,clock,keys});
-    if(!result||!request.current())return null;
-    check.interval=12*3600000;
+export function createExtraBuildsFeedSync({root,getData,fetcher=fetch,clock=()=>new Date().toISOString(),keys=DATA_FEED_KEYS,write=atomicJSON,onUpdate=()=>{},canActivate=()=>true}){
+ const filename=path.join(root,'builds.json'),context=createReferenceContext(getData),checks=new Map();
+ const activationDeferred=Error('当前阶段暂缓启用资料');
+ const activationExpired=Error('资料候选时间已失效');
+ let candidate=null;
+ async function check({force=false,pendingOnly=false}={}){
+  const request=context(),{data,patch}=request,now=Date.parse(clock());
+  let previous=checks.get(patch);
+  if(previous?.key===request.key&&previous.inFlight)return previous.inFlight;
+  if(candidate?.key!==request.key)candidate=null;
+  if(candidate&&!isFresh(candidate.result.manifest.publishedAt,now)){
+   candidate=null;
+   checks.delete(patch);
+   previous=null;
+  }
+  if(candidate){
+   if(!canActivate())return null;
+  }else if(pendingOnly||!force&&previous&&now-previous.at<previous.interval)return null;
+  const verified=candidate?.result;
+  candidate=null;
+  const attempt={key:request.key,at:now,interval:15*60000,inFlight:null};
+  checks.set(patch,attempt);
+  attempt.inFlight=(async()=>{
+   const result=verified??await fetchExtraBuildsFeed(data,{fetcher,clock,keys});
+   const current=()=>request.current()&&checks.get(patch)===attempt;
+   if(!result||!current())return null;
+   const allowActivation=()=>{
+    if(!isFresh(result.manifest.publishedAt,Date.parse(clock())))throw activationExpired;
+    if(!canActivate())throw activationDeferred;
+    return true;
+   };
+   try{
+    allowActivation();
     const previousSources=data.buildSources,previousBuilds=data.builds,source=data.buildSource;
     const next=collectBuildSources(data);
     for(const [key,ref] of Object.entries(result.entries))if(preferBuildReference(ref,next[key]))next[key]=ref;
     const projected=projectBuildSources(next,source,patch);
     await commitReferenceCache(filename,{schema:2,entries:next},{
-     write,current:()=>request.current()&&data.buildSources===previousSources&&data.builds===previousBuilds&&data.buildSource===source,
+     write,current:()=>current()&&data.buildSources===previousSources&&data.builds===previousBuilds&&data.buildSource===source&&allowActivation(),
      commit:()=>{data.buildSources=next;data.builds=projected;},
     });
+    attempt.at=Date.parse(clock());
+    attempt.interval=12*3600000;
     onUpdate();
     return next;
-   })();
-   try{return await check.pending;}finally{check.pending=null;}
-  },
- };
+   }catch(error){
+    if(error!==activationDeferred&&error!==activationExpired)throw error;
+    if(current()){
+     if(error===activationDeferred)candidate={key:request.key,result};
+     else checks.delete(patch);
+    }
+    return null;
+   }
+  })();
+  try{return await attempt.inFlight;}finally{attempt.inFlight=null;}
+ }
+ return {check,flushPending:()=>check({pendingOnly:true})};
 }

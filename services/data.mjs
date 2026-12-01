@@ -223,18 +223,25 @@ export function validSnapshot(d){
   Array.isArray(d.runes)&&d.runes.length===5&&d.runes.every(t=>Number.isInteger(t.id)&&Array.isArray(t.slots)&&t.slots.length===4&&t.slots.every(s=>Array.isArray(s.runes)&&s.runes.length&&s.runes.every(r=>Number.isInteger(r.id)&&typeof r.name==='string')))&&
   d.spells?.SummonerFlash?.image?.full&&Array.isArray(d.augments)&&d.augments.every(a=>Number.isInteger(a.id)&&typeof a.name==='string')&&d.sources);
 }
-export async function loadSnapshot(root, fallbackRoot) {
-  const candidates=[];
-  for (const base of [root, fallbackRoot].filter(Boolean)) {
-    try { const d = JSON.parse(await fs.readFile(path.join(base,'game.json'),'utf8'));
-      if(validSnapshot(d))candidates.push(d);
-    } catch { /* Use the bundled snapshot when the user cache is incomplete. */ }
+export async function readValidatedSnapshot(root){
+  try {
+    const bytes=await fs.readFile(path.join(root,'game.json')),data=JSON.parse(bytes);
+    return validSnapshot(data)?{data,bytes}:null;
+  } catch {
+    return null;
   }
-  candidates.sort((a,b)=>{
+}
+export function selectNewestSnapshot(candidates){
+  const valid=candidates.filter(Boolean).sort((a,b)=>{
     const av=a.version.split('.').map(Number),bv=b.version.split('.').map(Number);
     for(let i=0;i<3;i++)if(av[i]!==bv[i])return bv[i]-av[i];
     return (b.contentRevision||0)-(a.contentRevision||0);
   });
-  if(candidates.length)return candidates[0];
+  if(valid.length)return valid[0];
   throw new Error('资料文件缺失，请重新解压完整程序');
+}
+export async function loadSnapshot(root, fallbackRoot) {
+  const candidates=[];
+  for(const base of [root,fallbackRoot].filter(Boolean))candidates.push((await readValidatedSnapshot(base))?.data);
+  return selectNewestSnapshot(candidates);
 }

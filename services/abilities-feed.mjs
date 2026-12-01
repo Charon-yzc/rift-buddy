@@ -55,6 +55,11 @@ export async function decodeAbilitiesAsset(bytes,manifest,data){
  return reference;
 }
 
+function isFresh(publishedAt,now){
+ // Version-matched releases can remain current indefinitely.
+ return !(Date.parse(publishedAt)-now>5*60_000);
+}
+
 export async function fetchAbilitiesFeed(data,{fetcher=fetch,clock=defaultClock,keys=DATA_FEED_KEYS}={}){
  async function download(relative,limit){
   try{return await downloadSignedFeed(relative,{fetcher,limit,label:'技能资料'});}
@@ -68,8 +73,7 @@ export async function fetchAbilitiesFeed(data,{fetcher=fetch,clock=defaultClock,
  if(!bytes)return null;
  const envelope=JSON.parse(bytes),manifest=verifyAbilitiesEnvelope(envelope,{keys});
  if(!matchesGame(manifest,data))return null;
- // Version-matched releases can remain current indefinitely.
- if(Date.parse(manifest.publishedAt)-Date.parse(clock())>5*60_000)throw Error('Abilities manifest publication time is in the future');
+ if(!isFresh(manifest.publishedAt,Date.parse(clock())))throw Error('Abilities manifest publication time is in the future');
  const asset=await download('/abilities/v1/assets/'+manifest.file.file,ABILITIES_FEED_MAX_PACKED);
  if(!asset)return null;
  return {manifest,envelope,asset,reference:await decodeAbilitiesAsset(asset,manifest,data)};
@@ -86,30 +90,59 @@ export async function loadCachedAbilitiesFeed(localRoot,data,{keys=DATA_FEED_KEY
  }catch{return null;}
 }
 
-export function createAbilitiesFeedSync({root,getData,fetcher=fetch,clock=defaultClock,keys=DATA_FEED_KEYS,write=atomicJSON,onUpdate=()=>{}}){
+export function createAbilitiesFeedSync({root,getData,fetcher=fetch,clock=defaultClock,keys=DATA_FEED_KEYS,write=atomicJSON,onUpdate=()=>{},canActivate=()=>true}){
  const filename=path.join(root,'abilities-feed.json'),context=createReferenceContext(getData),checks=new Map();
- return {
-  async check({force=false}={}){
-   const request=context(),{data}=request,{version}=data;
-   if(data.abilityReference?.version===version)return null;
-   const previous=checks.get(version),now=Date.parse(clock());
-   if(previous?.key===request.key&&previous.pending)return previous.pending;
-   if(!force&&previous&&now-previous.at<(previous.interval??12*3600000))return null;
-   const check={key:request.key,at:now,interval:15*60000,pending:null};
-   checks.set(version,check);
-   check.pending=(async()=>{
-    const result=await fetchAbilitiesFeed(data,{fetcher,clock,keys});
-    const current=()=>request.current()&&checks.get(version)===check&&data.abilityReference?.version!==version;
-    if(!result||!current())return null;
-    check.interval=12*3600000;
+ const activationDeferred=Error('当前阶段暂缓启用资料');
+ const activationExpired=Error('资料候选时间已失效');
+ let candidate=null;
+ async function check({force=false,pendingOnly=false}={}){
+  const request=context(),{data}=request,{version}=data;
+  if(data.abilityReference?.version===version){candidate=null;return null;}
+  const now=Date.parse(clock());
+  let previous=checks.get(version);
+  if(previous?.key===request.key&&previous.inFlight)return previous.inFlight;
+  if(candidate?.key!==request.key)candidate=null;
+  if(candidate&&!isFresh(candidate.result.manifest.publishedAt,now)){
+   candidate=null;
+   checks.delete(version);
+   previous=null;
+  }
+  if(candidate){
+   if(!canActivate())return null;
+  }else if(pendingOnly||!force&&previous&&now-previous.at<previous.interval)return null;
+  const verified=candidate?.result;
+  candidate=null;
+  const attempt={key:request.key,at:now,interval:15*60000,inFlight:null};
+  checks.set(version,attempt);
+  attempt.inFlight=(async()=>{
+   const result=verified??await fetchAbilitiesFeed(data,{fetcher,clock,keys});
+   const current=()=>request.current()&&checks.get(version)===attempt&&data.abilityReference?.version!==version;
+   if(!result||!current())return null;
+   const allowActivation=()=>{
+    if(!isFresh(result.manifest.publishedAt,Date.parse(clock())))throw activationExpired;
+    if(!canActivate())throw activationDeferred;
+    return true;
+   };
+   try{
+    allowActivation();
     const {reference,envelope,asset}=result;
     await commitReferenceCache(filename,{envelope,asset:asset.toString('base64')},{
-     write,current,commit:()=>{data.abilityReference=reference;},
+     write,current:()=>current()&&allowActivation(),commit:()=>{data.abilityReference=reference;},
     });
+    attempt.at=Date.parse(clock());
+    attempt.interval=12*3600000;
     onUpdate();
     return reference;
-   })();
-   try{return await check.pending;}finally{check.pending=null;}
-  },
- };
+   }catch(error){
+    if(error!==activationDeferred&&error!==activationExpired)throw error;
+    if(current()){
+     if(error===activationDeferred)candidate={key:request.key,result};
+     else checks.delete(version);
+    }
+    return null;
+   }
+  })();
+  try{return await attempt.inFlight;}finally{attempt.inFlight=null;}
+ }
+ return {check,flushPending:()=>check({pendingOnly:true})};
 }

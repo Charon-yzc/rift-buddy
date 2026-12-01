@@ -3,7 +3,11 @@ import {validHexPoolRecord,validHexAugmentStats} from '../src/core/hex-pool-evid
 
 const origin='https://mayhemmeta.com';
 const rarities=new Set(['Silver','Gold','Prismatic']);
-const parsePct=value=>{const n=Number(value);return Number.isFinite(n)&&n>=0&&n<=100?Math.round(n*100)/100:null;};
+function parsePct(value){
+ if(typeof value!=='number'&&(typeof value!=='string'||!value.trim()))return null;
+ const n=Number(value);
+ return Number.isFinite(n)&&n>=0&&n<=100?Math.round(n*100)/100:null;
+}
 function extractMayhemTable(html,{patch,slug}){
  if(!/^[a-z0-9-]{1,50}$/.test(slug)||!/^\d{2}\.\d{1,2}$/.test(patch))throw Error('英雄或补丁格式不正确');
  const canonical=String(html).match(/<link rel="canonical" href="([^"]+)"/)?.[1],title=String(html).match(/<title>(.*?)<\/title>/)?.[1];

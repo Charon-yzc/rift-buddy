@@ -48,8 +48,11 @@ export async function startHelper(sessionFile,{userData,bundleRoot,quit,readGame
   socket.on('error',()=>{});
   socket.on('data',async chunk=>{
    if(handled)return;buffer+=chunk;if(buffer.length>50000){socket.destroy();return;}if(!buffer.includes('\n'))return;handled=true;
-   let request;try{request=JSON.parse(buffer.slice(0,buffer.indexOf('\n')));}catch{socket.destroy();return;}
-   if(!sameSecret(request.secret,config.secret)){socket.destroy();return;}
+   let request;
+   try{
+    request=JSON.parse(buffer.slice(0,buffer.indexOf('\n')));
+    if(!request||typeof request!=='object'||!sameSecret(request.secret,config.secret)){socket.destroy();return;}
+   }catch{socket.destroy();return;}
    try{
     let result;
     if(request.operation==='ping')result={ready:true};
@@ -62,7 +65,7 @@ export async function startHelper(sessionFile,{userData,bundleRoot,quit,readGame
      latestNoticeOperation=request.payload?.operationId??null;
      if(writing)throw new Error('符文正在应用，请稍后');writing=true;
      try{const data=await readCurrentGame(request.payload?.baseIdentity??null);
-      const state=await readState(userData);
+      const state=await readState(userData,{readonly:true});
       result=await writeRunePage({page:request.payload.page,context:validateRuneWriteContext(request.payload.context),ownedPageId:state.ownedPageId,installPath:config.installPath,trees:data.runes});
       // The unelevated app is the sole settings writer; avoid racing a preference save.
      }finally{writing=false;}
@@ -76,7 +79,7 @@ export async function startHelper(sessionFile,{userData,bundleRoot,quit,readGame
      latestNoticeOperation=request.payload?.operationId??null;
      if(writing||itemSetWriting)throw Error('客户端配置正在处理，请稍后');writing=true;itemSetWriting=true;socket.setTimeout(60000,()=>socket.destroy());
      const revision=heroSelectionRevision;
-     try{const data=await readCurrentGame(request.payload?.baseIdentity??null),state=await readState(userData);
+     try{const data=await readCurrentGame(request.payload?.baseIdentity??null),state=await readState(userData,{readonly:true});
       result=await prepareClientSelection({value:request.payload?.value,data,ownedPageId:state.ownedPageId,installPath:config.installPath},{isCurrent:()=>revision===heroSelectionRevision});
      }finally{writing=false;itemSetWriting=false;}
     }else if(request.operation==='importItemSet'){
@@ -86,13 +89,14 @@ export async function startHelper(sessionFile,{userData,bundleRoot,quit,readGame
      }finally{itemSetWriting=false;}
     }else if(request.operation==='chatAnnouncement'){
      const {sendChampSelectAnnouncement}=await import('./lcu-chat.mjs');
-     result=await sendChampSelectAnnouncement({...request.payload,installPath:config.installPath},{allowed:async()=>{const saved=await readState(userData);return saved.preferences.chatNotice===true&&Number.isSafeInteger(request.payload?.operationId)&&request.payload.operationId===latestNoticeOperation;}});
+     result=await sendChampSelectAnnouncement({...request.payload,installPath:config.installPath},{allowed:async()=>{const saved=await readState(userData,{readonly:true});return saved.preferences.chatNotice===true&&Number.isSafeInteger(request.payload?.operationId)&&request.payload.operationId===latestNoticeOperation;}});
     }else if(request.operation==='shutdown'){socket.end(JSON.stringify({ok:true,result:true})+'\n');server.close();quit();return;}
     else throw new Error('不支持的客户端操作');
     socket.end(JSON.stringify({ok:true,result})+'\n');
    }catch(error){socket.end(JSON.stringify({ok:false,error:error.message})+'\n');}
   });
  });
+ server.maxConnections=16;
  // The desktop UI runs at normal integrity; authenticate every message with the
  // one-time 256-bit secret instead of relying on the elevated pipe's default ACL.
  await new Promise((resolve,reject)=>{server.once('error',reject);server.listen({path:config.pipe,readableAll:true,writableAll:true},resolve);});

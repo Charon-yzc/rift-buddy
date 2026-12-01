@@ -185,7 +185,7 @@ async function resolveTool(name, overrides, impl) {
   if (Object.hasOwn(overrides, name)) return overrides[name];
   const python = name === 'asrPython';
   const candidates = python
-    ? [process.env.RIFT_BUDDY_PYTHON, 'C:\\Users\\23644\\miniconda3\\python.exe', 'python', 'python3']
+    ? [process.env.RIFT_BUDDY_PYTHON, 'python', 'python3']
     : [name === 'ytDlp' ? 'yt-dlp' : 'ffmpeg'];
   const args = python ? ['-B', '-c', 'import faster_whisper'] : [name === 'ytDlp' ? '--version' : '-version'];
   const key = JSON.stringify([name, candidates, process.env.PATH]);

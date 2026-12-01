@@ -63,7 +63,7 @@ function render(value){
     </div>
     <div class="scan-badges">
      <span class="scan-meta">${e(sampleText)}</span>
-     <button type="button" class="scan-pick" data-pick-id="${card.id}" aria-pressed="${owned.has(card.id)}">${owned.has(card.id)?'已选 ✓':'+ 已选'}</button>
+     ${value.diagnosticOnly?'<span class="scan-meta">截图诊断</span>':`<button type="button" class="scan-pick" data-pick-id="${card.id}" aria-pressed="${owned.has(card.id)}">${owned.has(card.id)?'已选 ✓':'+ 已选'}</button>`}
     </div>
    </div>
    <div class="scan-rates">

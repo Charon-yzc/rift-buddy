@@ -7,7 +7,10 @@ export function createPostGameLifecycle({read,show,hide,current,now=Date.now}){
  let context=null,flight=null,handled='',dismissed=null,retryAt=0,attempts=0,disposed=false;
  const identity=c=>c?.connected&&phases.has(c.phase)&&c.enabled!==false&&c.transport&&gameId(c.gameId)&&c.account?
   {gameId:gameId(c.gameId),account:c.account,transport:c.transport,game:c.game}:null;
- const same=(a,b)=>a&&b&&a.gameId===b.gameId&&a.account===b.account&&a.transport===b.transport;
+ function same(a,b){
+  if(!a||!b)return !a&&!b;
+  return a.gameId===b.gameId&&a.account===b.account&&a.transport===b.transport;
+ }
  function observe(){
   const next=disposed?null:identity(current());
   if(!same(context,next)){context=next;handled='';attempts=0;retryAt=0;hide();}

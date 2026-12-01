@@ -5,6 +5,7 @@ import {spawn} from 'node:child_process';
 import {installerScript,checksumRecord} from './installer-script.mjs';
 import {payloadManifest,installManifestText,INSTALL_MANIFEST,archiveReleaseBase} from './installer-payload.mjs';
 const root=path.resolve('.'),manifest=JSON.parse(await fs.readFile('package.json','utf8')),release=JSON.parse(await fs.readFile('release/latest.json','utf8'));
+if(typeof release?.version!=='string'||release.version!==manifest.version)throw Error('打包版本与当前应用版本不一致或缺少版本记录，请重新打包');
 const directory=path.resolve(release.directory),output=path.resolve('release',`installer-${new Date().toISOString().replace(/[:.]/g,'-')}`,`RiftBuddy-${manifest.version}-Setup.exe`);
 if(!directory.startsWith(path.join(root,'release')+path.sep))throw Error('只为当前工作区已验证的打包目录生成安装程序');
 const archive=path.join(directory,'resources/app.asar');

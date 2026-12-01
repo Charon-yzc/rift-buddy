@@ -107,9 +107,10 @@ const micro=createHexMicroWindows({root,getState,setState,getPayload:payload,get
     if(!win||win.isDestroyed()||!win.isVisible()||isBall()||isStrip()||!mousePassThrough()||resize.active())return;
     const b=win.getBounds(),p=screen.getCursorScreenPoint();
     if(!cursorInBounds(p,b,0)){if(hoverHeader){hoverHeader=false;inputMode();}return;}
-    if(pointerPending)return;
+    if(pointerPending&&Date.now()-pointerPending.sentAt<=500)return;
+    pointerPending=null;
     const zoom=win.webContents.getZoomFactor();
-    pointerPending={id:++pointerSerial,epoch:displayEpoch,pass:pointerPass,bounds:b,cursor:p};
+    pointerPending={id:++pointerSerial,epoch:displayEpoch,pass:pointerPass,bounds:b,cursor:p,sentAt:Date.now()};
     win.webContents.send('guide-pointer',{id:pointerPending.id,x:(p.x-b.x)/zoom,y:(p.y-b.y)/zoom});
    }catch{}
   },120);

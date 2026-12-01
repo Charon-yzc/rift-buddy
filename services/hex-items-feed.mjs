@@ -60,6 +60,11 @@ export async function decodeHexItemsAsset(bytes,manifest,data){
  if(payload.patch!==manifest.patch||Object.keys(payload.champions).length!==manifest.heroesWithStats)throw Error('Hex items asset does not match manifest');
  return payload;
 }
+function isFresh(publishedAt,now){
+ const age=now-Date.parse(publishedAt);
+ return Number.isFinite(age)&&age>=-5*60_000&&age<=36*3_600_000;
+}
+
 export async function fetchHexItemsFeed(data,{fetcher=fetch,clock=()=>new Date().toISOString(),keys=DATA_FEED_KEYS}={}){
  const download=async(relative,limit)=>{
   try{return await downloadSignedFeed(relative,{fetcher,limit,label:'海克斯出装统计'});}
@@ -72,8 +77,7 @@ export async function fetchHexItemsFeed(data,{fetcher=fetch,clock=()=>new Date()
  if(!bytes)return null;
  const envelope=JSON.parse(bytes),manifest=verifyHexItemsEnvelope(envelope,{keys});
  if(manifest.patch!==data.patch)return null;
- const age=Date.parse(clock())-Date.parse(manifest.publishedAt);
- if(!Number.isFinite(age)||age<-5*60000||age>36*3600000)throw Error('Hex items manifest is outside its freshness window');
+ if(!isFresh(manifest.publishedAt,Date.parse(clock())))throw Error('Hex items manifest is outside its freshness window');
  const asset=await download('/hex-items/v1/assets/'+manifest.file.file,HEX_ITEMS_MAX_PACKED);
  if(!asset)return null;
  return {manifest,envelope,asset,payload:await decodeHexItemsAsset(asset,manifest,data)};
@@ -88,28 +92,57 @@ export async function loadCachedHexItemsFeed(localRoot,data,{keys=DATA_FEED_KEYS
   return await decodeHexItemsAsset(Buffer.from(asset,'base64'),manifest,data);
  }catch{return null;}
 }
-export function createHexItemsFeedSync({root,getData,fetcher=fetch,clock=()=>new Date().toISOString(),keys=DATA_FEED_KEYS,write=atomicJSON,onUpdate=()=>{}}){
+export function createHexItemsFeedSync({root,getData,fetcher=fetch,clock=()=>new Date().toISOString(),keys=DATA_FEED_KEYS,write=atomicJSON,onUpdate=()=>{},canActivate=()=>true}){
  const filename=path.join(root,'hex-items-feed.json'),context=createReferenceContext(getData),checks=new Map();
- return {
-  async check({force=false}={}){
-   const request=context(),{data,patch}=request,now=Date.parse(clock()),previous=checks.get(patch);
-   if(previous?.key===request.key&&previous.pending)return previous.pending;
-   if(!force&&previous&&now-previous.at<(previous.interval??12*3600000))return null;
-   const check={key:request.key,at:now,interval:15*60000,pending:null};
-   checks.set(patch,check);
-   check.pending=(async()=>{
-    const result=await fetchHexItemsFeed(data,{fetcher,clock,keys});
-    const current=()=>request.current()&&checks.get(patch)===check;
-    if(!result||!current())return null;
-    check.interval=12*3600000;
+ const activationDeferred=Error('当前阶段暂缓启用资料');
+ const activationExpired=Error('资料候选时间已失效');
+ let candidate=null;
+ async function check({force=false,pendingOnly=false}={}){
+  const request=context(),{data,patch}=request,now=Date.parse(clock());
+  let previous=checks.get(patch);
+  if(previous?.key===request.key&&previous.inFlight)return previous.inFlight;
+  if(candidate?.key!==request.key)candidate=null;
+  if(candidate&&!isFresh(candidate.result.manifest.publishedAt,now)){
+   candidate=null;
+   checks.delete(patch);
+   previous=null;
+  }
+  if(candidate){
+   if(!canActivate())return null;
+  }else if(pendingOnly||!force&&previous&&now-previous.at<previous.interval)return null;
+  const verified=candidate?.result;
+  candidate=null;
+  const attempt={key:request.key,at:now,interval:15*60000,inFlight:null};
+  checks.set(patch,attempt);
+  attempt.inFlight=(async()=>{
+   const result=verified??await fetchHexItemsFeed(data,{fetcher,clock,keys});
+   const current=()=>request.current()&&checks.get(patch)===attempt;
+   if(!result||!current())return null;
+   const allowActivation=()=>{
+    if(!isFresh(result.manifest.publishedAt,Date.parse(clock())))throw activationExpired;
+    if(!canActivate())throw activationDeferred;
+    return true;
+   };
+   try{
+    allowActivation();
     const {payload,envelope,asset}=result;
     await commitReferenceCache(filename,{envelope,asset:asset.toString('base64')},{
-     write,current,commit:()=>{data.hexItemStats=payload;},
+     write,current:()=>current()&&allowActivation(),commit:()=>{data.hexItemStats=payload;},
     });
+    attempt.at=Date.parse(clock());
+    attempt.interval=12*3600000;
     onUpdate(payload);
     return payload;
-   })();
-   try{return await check.pending;}finally{check.pending=null;}
-  },
- };
+   }catch(error){
+    if(error!==activationDeferred&&error!==activationExpired)throw error;
+    if(current()){
+     if(error===activationDeferred)candidate={key:request.key,result};
+     else checks.delete(patch);
+    }
+    return null;
+   }
+  })();
+  try{return await attempt.inFlight;}finally{attempt.inFlight=null;}
+ }
+ return {check,flushPending:()=>check({pendingOnly:true})};
 }

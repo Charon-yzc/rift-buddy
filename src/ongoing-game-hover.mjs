@@ -9,6 +9,10 @@ import {ongoingPositionName} from './ongoing-game-analysis-view.mjs';
 
 const num=(value,digits=0)=>Number.isFinite(value)?formatNumber(value,digits):'未读取';
 const pct=value=>Number.isFinite(value)?(value*100).toFixed(0)+'%':'未读取';
+export function sortedPositionCounts(positions){
+ return Object.entries(positions||{}).map(([id,value])=>[id,typeof value==='number'?value:value?.count])
+  .filter(([,count])=>Number.isFinite(count)&&count>0).sort((a,b)=>b[1]-a[1]);
+}
 const TIER_NONE='未定级';
 const RANK_QUEUES=[['RANKED_SOLO_5x5','单 / 双排'],['RANKED_FLEX_SR','灵活组排'],['RANKED_CHERRY','斗魂竞技场'],['CHERRY','斗魂竞技场']];
 const rankLabel=queue=>RANK_QUEUES.find(([id])=>id===queue)?.[1]||'排位';
@@ -43,17 +47,17 @@ export function ongoingTooltipView(state={},element,data={}){
  }
  if(kind==='winrate'){
   const cherry=state.roster?.mode==='CHERRY',w=cherry?analysis?.winLoss?.cherry:analysis?.winLoss?.all;
-  if(!analysis?.count>0||!w?.count>0)return `<h3>历史胜率</h3><p>${scope}：没有可用的已结束对局样本。</p>`;
+  if(!(analysis?.count>0)||!(w?.count>0))return `<h3>历史胜率</h3><p>${scope}：没有可用的已结束对局样本。</p>`;
   return `<h3>历史胜率 · ${e(scope)}</h3>${metrics([['样本',num(w.count)+' 局'],['胜 / 负',`${num(w.wins)} / ${num(w.losses)}`],['胜率',pct(w.winRate)],['当前连胜 / 连败',`${num(w.winningStreak)} / ${num(w.losingStreak)}`],...(cherry?[['第一率',pct(w.top1Rate)],['前半名次率',pct(w.topHalfRate)],['平均名次',num(w.avgSubteamPlacement,2)]]:[]),['活跃时段胜 / 负',`${num(w.activeSessionWins)} / ${num(w.activeSessionLosses)}`]])}<small>只统计已加载且胜负可知的已结束对局；样本 ${num(analysis.count)} 局。不代表本局获胜概率。</small>`;
  }
  if(kind==='kda'){
-  if(!analysis?.count>0)return `<h3>平均 KDA</h3><p>没有可用的已结束对局样本。</p>`;
+  if(!(analysis?.count>0))return `<h3>平均 KDA</h3><p>没有可用的已结束对局样本。</p>`;
   const s=analysis.summary||{};
   return `<h3>平均 KDA · ${e(scope)}</h3>${metrics([['平均 KDA',num(s.avgKda,2)],['KDA 变异系数',num(s.kdaCv,2)],['累计 K / D / A',`${num(s.kills)} / ${num(s.deaths)} / ${num(s.assists)}`],['单杀',num(s.avgSoloKills,2)],['击杀伤害比',pct(s.avgKillDamageEfficiency)]])}<small>变异系数越大表示表现波动越大。卡片高亮来自本队至少 3 人样本的 IQR 异常值判断，只描述历史样本。</small>`;
  }
  if(kind==='position'){
   const role=p?.role&&typeof p.role==='object'?p.role:null,positions=analysis?.positions||null,current=p?.position||role?.current||'';
-  const rows=[['当前 / 分配位置',current?ongoingPositionName(current):'位置未读取'],...(role?.assignmentReason&&ROLE_REASONS[role.assignmentReason]?[['分配原因',ROLE_REASONS[role.assignmentReason]]]:[]),...(role?.primary?[['主选位置',ongoingPositionName(role.primary)]]:[]),...(role?.secondary?[['副选位置',ongoingPositionName(role.secondary)]]:[]),...(role?.fill&&role.fill!=='NONE'?[['补位信息',ongoingPositionName(role.fill)||'客户端已提供补位标记']]:[]),...Object.entries(positions||{}).sort((a,b)=>(b[1]?.count||0)-(a[1]?.count||0)).slice(0,5).map(([id,value])=>[`历史 ${ongoingPositionName(id)}`,num(value?.count)+' 局'])];
+  const rows=[['当前 / 分配位置',current?ongoingPositionName(current):'位置未读取'],...(role?.assignmentReason&&ROLE_REASONS[role.assignmentReason]?[['分配原因',ROLE_REASONS[role.assignmentReason]]]:[]),...(role?.primary?[['主选位置',ongoingPositionName(role.primary)]]:[]),...(role?.secondary?[['副选位置',ongoingPositionName(role.secondary)]]:[]),...(role?.fill&&role.fill!=='NONE'?[['补位信息',ongoingPositionName(role.fill)||'客户端已提供补位标记']]:[]),...sortedPositionCounts(positions).slice(0,5).map(([id,count])=>[`历史 ${ongoingPositionName(id)}`,num(count)+' 局'])];
   return `<h3>位置</h3>${metrics(rows.map(([label,value])=>[label,e(value)]))}<small>历史分路来自已结束对局的公开记录。</small>`;
  }
  if(kind==='champion'){

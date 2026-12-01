@@ -146,7 +146,7 @@ to{opacity:1;transform:none}
 .item-reference-tile img,.item-reference-related img{width:30px;height:30px;flex:none;border-radius:4px}
 .item-reference-tile span,.item-reference-related span{overflow-wrap:anywhere}
 .item-reference-tile:hover,.item-reference-related:hover{border-color:var(--rb-accent,#8fceb4)}
-.item-reference-tile.active{border-color:var(--rb-accent,#8fceb4);background:var(--rb-selected,#254137)}
+.item-reference-tile.active,.rune-reference-icon.active,.rune-reference-shard.active{color:var(--rb-ink,#e4eef0);border-color:var(--rb-accent,#8fceb4);background:var(--rb-tint,#254137)}
 .item-reference-tile:focus-visible,.item-reference-related:focus-visible{outline:2px solid var(--rb-accent,#a6e8c5);outline-offset:2px}
 .item-reference-detail{min-width:0;padding:14px 16px;border:1px solid var(--rb-line,#354b5b);border-radius:8px;background:var(--rb-panel,#152633);font-size:calc(13px * var(--text-scale,1));line-height:1.65;overflow-wrap:anywhere}
 .item-reference-summary>header{display:flex;align-items:center;gap:10px;margin-bottom:10px}.item-reference-summary>header img{width:42px;height:42px;border-radius:5px}.item-reference-summary>header div{display:grid;gap:2px}.item-reference-summary>header small,.item-reference-summary small{color:var(--rb-muted,#9cb5c7)}
@@ -164,10 +164,10 @@ to{opacity:1;transform:none}
 .rune-reference-tree h3{font-size:calc(13px * var(--text-scale,1));margin:0 0 6px;overflow-wrap:anywhere}
 .rune-reference-row{display:flex;flex-wrap:wrap;gap:4px;margin-top:4px}
 .rune-reference-icon{display:grid;place-items:center;width:36px;height:36px;padding:2px;border:1px solid transparent;border-radius:6px;background:transparent;cursor:pointer}
-.rune-reference-icon img{width:30px;height:30px}.rune-reference-icon.active{border-color:var(--rb-accent,#8fceb4);background:var(--rb-selected,#254137)}
+.rune-reference-icon img{width:30px;height:30px}
 .rune-reference-icon:focus-visible{outline:2px solid var(--rb-accent,#a6e8c5);outline-offset:2px}.rune-reference-icon:disabled{opacity:.45;cursor:not-allowed}
 .rune-reference-detail{min-width:0;padding:14px;border:1px solid var(--rb-line,#354b5b);border-radius:8px;background:var(--rb-panel,#152633);line-height:1.65;overflow-wrap:anywhere}
 .rune-reference-detail h2{font-size:calc(17px * var(--text-scale,1));margin:0}.rune-reference-detail header p{color:var(--rb-muted,#9cb5c7);margin:4px 0 12px}
 .rune-reference-prose{white-space:pre-line}.rune-reference-detail .bottom-note{margin-top:10px}
-.rune-reference-shards{grid-column:1/-1}.rune-reference-shard-row{display:flex;align-items:stretch;flex-wrap:wrap;gap:5px;margin-top:5px}.rune-reference-shard-row>b{align-self:center;min-width:32px;font-size:calc(12px * var(--text-scale,1))}.rune-reference-shard{display:flex;flex-direction:column;align-items:flex-start;gap:2px;padding:6px 8px;border:1px solid var(--rb-line,#354b5b);border-radius:6px;background:transparent;color:inherit;text-align:left;cursor:pointer}.rune-reference-shard small{color:var(--rb-muted,#9cb5c7)}.rune-reference-shard.active{border-color:var(--rb-accent,#8fceb4);background:var(--rb-selected,#254137)}.rune-reference-shard:focus-visible{outline:2px solid var(--rb-accent,#a6e8c5);outline-offset:2px}
+.rune-reference-shards{grid-column:1/-1}.rune-reference-shard-row{display:flex;align-items:stretch;flex-wrap:wrap;gap:5px;margin-top:5px}.rune-reference-shard-row>b{align-self:center;min-width:32px;font-size:calc(12px * var(--text-scale,1))}.rune-reference-shard{display:flex;flex-direction:column;align-items:flex-start;gap:2px;padding:6px 8px;border:1px solid var(--rb-line,#354b5b);border-radius:6px;background:transparent;color:inherit;text-align:left;cursor:pointer}.rune-reference-shard small{color:var(--rb-muted,#9cb5c7)}.rune-reference-shard:focus-visible{outline:2px solid var(--rb-accent,#a6e8c5);outline-offset:2px}
 @media(max-width:760px){.reference-kind{display:flex;flex-wrap:wrap}.rune-reference-layout{grid-template-columns:minmax(0,1fr)}.rune-reference-grid{grid-template-columns:repeat(auto-fit,minmax(130px,1fr))}}

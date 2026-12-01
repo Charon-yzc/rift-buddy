@@ -75,7 +75,16 @@ export function parseHistoryFilterTree(value){
 }
 
 // Three-valued evaluation keeps unknown data unknown even underneath NOT.
-const combine=(values,all)=>all?values.includes(false)?false:values.includes(null)?null:true:values.includes(true)?true:values.includes(null)?null:false;
+function combine(items,all,evaluateItem){
+ const decisiveValue=!all;
+ let unknown=false;
+ for(const item of items){
+  const value=evaluateItem(item);
+  if(value===decisiveValue)return value;
+  if(value===null)unknown=true;
+ }
+ return unknown?null:all;
+}
 const teamKnown=player=>typeof player?.team==='string'&&!!player.team&&!player.team.endsWith('unknown');
 function selectedPlayers(game,node,context){
  const participants=game.participants||[],scope=node.scope||'self',pool=context.players||participants;
@@ -121,7 +130,7 @@ function participantMatch(game,player,rule){
 }
 function evaluate(game,node,context,budget){
  if(--budget.left<0)fail('嵌套玩家范围的计算量超过上限');
- if(node.type==='and'||node.type==='or')return combine(node.children.map(child=>evaluate(game,child,context,budget)),node.type==='and');
+ if(node.type==='and'||node.type==='or')return combine(node.children,node.type==='and',child=>evaluate(game,child,context,budget));
  if(node.type==='not'){const value=evaluate(game,node.child,context,budget);return value===null?null:!value;}
  if(node.type!=='scope'&&GAME_FIELDS.has(node.field)){
   const value=node.field==='matched'?(game.gameType?game.gameType==='MATCHED_GAME':null):game[node.field];
@@ -130,8 +139,7 @@ function evaluate(game,node,context,budget){
  if(node.type!=='scope'&&!node.scope&&context.participant)return participantMatch(game,context.participant,node);
  const players=selectedPlayers(game,node,context),all=node.quantifier==='all'||['everyone','all'].includes(node.scope);
  if(!players.length||all&&game.completeTeams===false&&node.scope!=='self'&&!['named','player'].includes(node.scope))return null;
- const values=players.map(participant=>node.type==='scope'?evaluate(game,node.child,{participant,players},budget):participantMatch(game,participant,node));
- const value=combine(values,all);
+ const value=combine(players,all,participant=>node.type==='scope'?evaluate(game,node.child,{participant,players},budget):participantMatch(game,participant,node));
  return value===false&&game.completeTeams===false&&node.scope&&node.scope!=='self'&&!['named','player'].includes(node.scope)?null:value;
 }
 export function matchesRules(game,advanced={}){
@@ -140,7 +148,9 @@ export function matchesRules(game,advanced={}){
  if(!Array.isArray(rules)||rules.length>HISTORY_FILTER_LIMITS.rules||!['all','any'].includes(mode))return false;
  try{
   const budget={left:HISTORY_FILTER_LIMITS.operations};
-  const flat=rules.length?combine(rules.map(rule=>evaluate(game,validateHistoryFilterTree(rule),{},budget)),mode==='all'):true;
+  const validRules=rules.map(rule=>validateHistoryFilterTree(rule));
+  if(validRules.includes(null))return false;
+  const flat=validRules.length?combine(validRules,mode==='all',rule=>evaluate(game,rule,{},budget)):true;
   return flat===true&&(tree===null||evaluate(game,validateHistoryFilterTree(tree),{},budget)===true);
  }catch{return false;}
 }

@@ -43,7 +43,7 @@ function mergeSavedFields(current,previous,next,message){
  const merged={...current};for(const field of new Set([...Object.keys(previous),...Object.keys(next)])){if(isDeepStrictEqual(next[field],previous[field]))continue;if(!isDeepStrictEqual(current[field],previous[field])&&!isDeepStrictEqual(current[field],next[field]))throw Error(message);if(next[field]===undefined)delete merged[field];else merged[field]=next[field];}return merged;
 }
 function saveCurrentState(update,exclude,onCommitted){
- saveTask=saveTask.catch(()=>{}).then(async()=>{const snapshot=structuredClone(update?update(structuredClone(state)):state);await storage.saveState(storeRoot,snapshot);const previous=state.preferences;state=snapshot;observeRoomPreferences(previous,state.preferences);if(onCommitted)onCommitted(state);synchronizeSavedState();publishWindows('state-update',{state,revision:++stateRevision},exclude);return state;});return saveTask;
+ saveTask=saveTask.catch(()=>{}).then(async()=>{const snapshot=structuredClone(update?update(structuredClone(state)):state);await storage.saveState(storeRoot,snapshot);const previous=state.preferences;state=snapshot;observeRoomPreferences(previous,state.preferences);if(onCommitted)onCommitted(state);synchronizeSavedState(previous);publishWindows('state-update',{state,revision:++stateRevision},exclude);return state;});return saveTask;
 }
 app.setName('开黑搭子');
 if(process.platform==='win32')app.setAppUserModelId('local.rift-buddy');
@@ -92,13 +92,25 @@ const guard=(name,handler,withContext=false)=>ipcMain.handle(name,async(event,..
  try{return await (withContext?handler(...args,context):handler(...args));}
  finally{if(context.surface==='main'){const remaining=(mainRequests.get(id)||1)-1;if(remaining)mainRequests.set(id,remaining);else mainRequests.delete(id);mainRelease.activity(sender);}}
 });
+const dialogParent=(senderWin=null)=>{
+ if(senderWin&&!senderWin.isDestroyed()&&senderWin.isVisible())return senderWin;
+ return win&&!win.isDestroyed()&&win.isVisible()?win:null;
+};
+const openDialog=(options,senderWin)=>{
+ const parent=dialogParent(senderWin);
+ return parent?dialog.showOpenDialog(parent,options):dialog.showOpenDialog(options);
+};
+const saveDialog=(options,senderWin)=>{
+ const parent=dialogParent(senderWin);
+ return parent?dialog.showSaveDialog(parent,options):dialog.showSaveDialog(options);
+};
 async function boot(){
  diagnostic('boot');
  [dataService,storage,lcu]=await Promise.all([import('../services/data.mjs'),import('../services/storage.mjs'),import('../services/lcu.mjs')]);
  guideCore=await import('../src/core/guide.mjs');
  const {createFeedbackClient}=await import('../services/feedback.mjs');
  const {feedbackImageDimensions}=await import('../services/feedback-images.mjs');
- const feedback=createFeedbackClient({version:app.getVersion(),chooseFiles:async()=>{const result=await dialog.showOpenDialog(win,{title:'选择反馈截图',properties:['openFile','multiSelections'],filters:[{name:'截图',extensions:['png','jpg','jpeg']}]});return result.canceled?null:result.filePaths;},encodeImage:async bytes=>{const dimensions=feedbackImageDimensions(bytes),image=nativeImage.createFromBuffer(bytes);if(image.isEmpty())throw Error('无法读取这张图片');const size=image.getSize();if(size.width!==dimensions.width||size.height!==dimensions.height)throw Error('图片尺寸无法确认');const ratio=Math.min(1,2560/size.width,2560/size.height),resized=ratio<1?image.resize({width:Math.round(size.width*ratio),height:Math.round(size.height*ratio)}):image;return {bytes:resized.toPNG(),preview:resized.resize({width:160}).toDataURL()};}});
+ const feedback=createFeedbackClient({version:app.getVersion(),chooseFiles:async()=>{const result=await openDialog({title:'选择反馈截图',properties:['openFile','multiSelections'],filters:[{name:'截图',extensions:['png','jpg','jpeg']}]});return result.canceled?null:result.filePaths;},encodeImage:async bytes=>{const dimensions=feedbackImageDimensions(bytes),image=nativeImage.createFromBuffer(bytes);if(image.isEmpty())throw Error('无法读取这张图片');const size=image.getSize();if(size.width!==dimensions.width||size.height!==dimensions.height)throw Error('图片尺寸无法确认');const ratio=Math.min(1,2560/size.width,2560/size.height),resized=ratio<1?image.resize({width:Math.round(size.width*ratio),height:Math.round(size.height*ratio)}):image;return {bytes:resized.toPNG(),preview:resized.resize({width:160}).toDataURL()};}});
  guard('feedback-images',context=>{if(context.surface!=='main')throw Error('请在完整助手中反馈');return feedback.choose();},true);
  guard('feedback-send',(value,context)=>{if(context.surface!=='main')throw Error('请在完整助手中反馈');return feedback.send(value);},true);
  guard('feedback-clear',context=>{if(context.surface!=='main')throw Error('请在完整助手中反馈');feedback.clear();return true;},true);
@@ -158,11 +170,11 @@ async function boot(){
  roomUsagePublisher=createRoomUsagePublisher({getService:()=>roomService,getSummary:()=>usageCollector.snapshot(),getMass:()=>state.preferences.familiarityMass});
  guard('champion-usage',()=>usageCollector.snapshot());
  guard('champion-usage-refresh',()=>{usageCollector.observe(latestClient,latestHistoryTransport,{refresh:true}).catch(()=>{});return usageCollector.snapshot();});
- guard('champion-usage-import',async()=>{
-  const selected=await dialog.showOpenDialog(win,{title:'导入当前账号的英雄场次统计',properties:['openFile'],filters:[{name:'英雄统计 JSON',extensions:['json']}]});if(selected.canceled)return null;
+ guard('champion-usage-import',async({window})=>{
+  const selected=await openDialog({title:'导入当前账号的英雄场次统计',properties:['openFile'],filters:[{name:'英雄统计 JSON',extensions:['json']}]},window);if(selected.canceled)return null;
   let value;try{const file=await fs.open(selected.filePaths[0],'r');try{if((await file.stat()).size>32000)throw Error('oversized');const bytes=Buffer.alloc(32001),{bytesRead}=await file.read(bytes,0,bytes.length,0);if(bytesRead>32000)throw Error('oversized');value=JSON.parse(bytes.subarray(0,bytesRead).toString('utf8'));}finally{await file.close();}}catch{throw Error('无法读取英雄统计文件，请选择有效的小型 JSON 文件');}
   return usageCollector.importUsage(value);
- });
+ },true);
  const catalogCore=await import('../src/core/catalog.mjs');
  const {createCatalogStore}=await import('../services/catalog-store.mjs');
  const catalogStore=await createCatalogStore({root:storeRoot,getData:()=>data});
@@ -198,7 +210,7 @@ async function boot(){
  const setHelperSourceLock=(binding,locked,source)=>{if(!binding)return;if(locked)binding.entry.helperLocked=true;else delete binding.entry.helperLocked;if(!binding.entry.destroyed)try{binding.sender.send('build-source-lock',locked?{locked:true,source:requireBuildSource(source)}:{locked:false});}catch{}};
  guard('note-build-source',(value,{sender})=>{noteWindowSource(sender,value?.source,value?.epoch);return true;},true);
  const guideFeatureSignature=()=>JSON.stringify(['guideEconomy','guideEquipment','guideSkills','guideJungle'].map(key=>state.preferences[key]!==false));let lastGuideFeatures=guideFeatureSignature();
- synchronizeSavedState=()=>{if(JSON.stringify(data.buildSource)!==JSON.stringify(normalizeBuildSource(state.preferences.buildSource))){selectBuildSource(data,state.preferences.buildSource);refreshCatalogAvailability();publishData(['buildSource','builds','catalogInfo']);}if(state.preferences.autoLive===false)latestLive=null;roomUsagePublisher?.sync();postgameLifecycle?.observe();const signature=guideFeatureSignature();if(signature!==lastGuideFeatures){lastGuideFeatures=signature;guide?.publish();}};
+ synchronizeSavedState=previous=>{if((previous?.ongoing?.streamer===true)!==(state.preferences?.ongoing?.streamer===true))postgame?.refreshPrivacy();if(JSON.stringify(data.buildSource)!==JSON.stringify(normalizeBuildSource(state.preferences.buildSource))){selectBuildSource(data,state.preferences.buildSource);refreshCatalogAvailability();publishData(['buildSource','builds','catalogInfo']);}if(state.preferences.autoLive===false)latestLive=null;roomUsagePublisher?.sync();postgameLifecycle?.observe();const signature=guideFeatureSignature();if(signature!==lastGuideFeatures){lastGuideFeatures=signature;guide?.publish();}};
  const {createPairStatisticsCache}=await import('../services/pair-statistics-cache.mjs');
  const pairCache=createPairStatisticsCache({root:path.join(storeRoot,'data'),getData:()=>data});
  const refreshPairs=refreshReference(pairCache,['pairStatistics']);
@@ -239,22 +251,26 @@ async function boot(){
   canActivate:()=>feedIdle&&!updating&&!applyingRunes&&!importingItemSet&&!catalogStore.isMutating(),
   prepare:(value,current,{historicalRift=false}={})=>{const staged=catalogStore.prepareCommunity(value?.catalog||null,value?.patch,current,{signedReceipt:true,historicalRift});return ()=>{staged.commit();current.catalog=staged.catalog;current.catalogInfo=staged.info;current.communityHexRoutes=value?.hexRoutes||null;communityChanged=true;};},onChange:publishCommunity});
  publishCommunity(communityFeed.summary());
+ const canActivateOptionalFeed=()=>feedIdle&&!updating&&!applyingRunes&&!importingItemSet&&!catalogStore.isMutating();
  const {createHexRankingsCache}=await import('../services/hex-rankings-feed.mjs');
- const hexRankingsCache=createHexRankingsCache({root:path.join(storeRoot,'data'),getData:()=>data,onUpdate:()=>publishData(['hexRankings','hexRankingsSource'])});
+ const hexRankingsCache=createHexRankingsCache({root:path.join(storeRoot,'data'),getData:()=>data,canActivate:canActivateOptionalFeed,onUpdate:()=>publishData(['hexRankings','hexRankingsSource'])});
  const {createHexItemsFeedSync}=await import('../services/hex-items-feed.mjs');
- const hexItemsFeedSync=createHexItemsFeedSync({root:path.join(storeRoot,'data'),getData:()=>data,onUpdate:()=>publishData(['hexItemStats'])});
+ const hexItemsFeedSync=createHexItemsFeedSync({root:path.join(storeRoot,'data'),getData:()=>data,canActivate:canActivateOptionalFeed,onUpdate:()=>publishData(['hexItemStats'])});
  const {createCommunityRadarFeedSync}=await import('../services/community-radar-feed.mjs');
- const communityRadarFeedSync=createCommunityRadarFeedSync({root:path.join(storeRoot,'data'),getData:()=>data,onUpdate:()=>publishData(['communityRadar'])});
+ const communityRadarFeedSync=createCommunityRadarFeedSync({root:path.join(storeRoot,'data'),getData:()=>data,canActivate:canActivateOptionalFeed,onUpdate:()=>publishData(['communityRadar'])});
  const {createPairsFeedSync}=await import('../services/pairs-feed.mjs');
- const pairsFeedSync=createPairsFeedSync({root:path.join(storeRoot,'data'),getData:()=>data,onUpdate:()=>publishData(['pairStatistics'])});
+ const pairsFeedSync=createPairsFeedSync({root:path.join(storeRoot,'data'),getData:()=>data,canActivate:canActivateOptionalFeed,onUpdate:()=>publishData(['pairStatistics'])});
  const {createAbilitiesFeedSync}=await import('../services/abilities-feed.mjs');
- const abilitiesFeedSync=createAbilitiesFeedSync({root:path.join(storeRoot,'data'),getData:()=>data,onUpdate:()=>publishData(['abilityReference'])});
+ const abilitiesFeedSync=createAbilitiesFeedSync({root:path.join(storeRoot,'data'),getData:()=>data,canActivate:canActivateOptionalFeed,onUpdate:()=>publishData(['abilityReference'])});
  const {createExtraBuildsFeedSync}=await import('../services/extra-builds-feed.mjs');
- const extraBuildsFeedSync=createExtraBuildsFeedSync({root:path.join(storeRoot,'data'),getData:()=>data,onUpdate:()=>publishData(['buildSources','builds'])});
+ const extraBuildsFeedSync=createExtraBuildsFeedSync({root:path.join(storeRoot,'data'),getData:()=>data,canActivate:canActivateOptionalFeed,onUpdate:()=>publishData(['buildSources','builds'])});
  const checkStructuredStatistics=async options=>{const info=await generation.check(options);return !generation.hasAccepted()&&info.phase==='offline'&&legacyFeed?legacyFeed.check(options):info;};
  const dataFeed={summary:()=>!generation.hasAccepted()&&['idle','offline'].includes(generation.summary().phase)?legacyFeed?.summary()||generation.summary():generation.summary(),
   check:async options=>{const [info]=await Promise.all([checkStructuredStatistics(options),communityFeed.check(options),hexRankingsCache.check(options).catch(()=>null),hexItemsFeedSync.check(options).catch(()=>null),communityRadarFeedSync.check(options).catch(()=>null),pairsFeedSync.check(options).catch(()=>null),extraBuildsFeedSync.check(options).catch(()=>null),abilitiesFeedSync.check(options).catch(()=>null)]);return info;},
-  activate:async()=>{await generation.activate();if(!generation.hasAccepted()&&generation.summary().phase!=='pending')legacyFeed?.activate();communityFeed.activate();}};
+  activate:async()=>{
+   await generation.activate();if(!generation.hasAccepted()&&generation.summary().phase!=='pending')legacyFeed?.activate();communityFeed.activate();
+   await Promise.all([hexRankingsCache.flushPending?.(),hexItemsFeedSync.flushPending?.(),communityRadarFeedSync.flushPending?.(),pairsFeedSync.flushPending?.(),extraBuildsFeedSync.flushPending?.(),abilitiesFeedSync.flushPending?.()].map(task=>task?.catch(()=>null)));
+  }};
  data.dataFeed=dataFeed.summary();
  for(const [key,value] of Object.entries(data))sharedDataFields.set(key,value);
  const buildCache=createBuildCache({root:path.join(storeRoot,'data'),getData:()=>data});
@@ -482,8 +498,8 @@ async function boot(){
  const observeHexRound=async()=>{
   const own=currentGame.current(latestClient,latestLive,data.champions,state.draft?.slots||[]),before=hexRounds.snapshot().revision;
   hexRounds.observe({connected:latestClient.connected,phase:latestClient.phase,mode:latestClient.mode?.id||own?.mode,gameId:publicClientGameId(latestClient),hero:own?.id},data);
-  if(hexRounds.snapshot().revision!==before){publishHexRound();await syncHexGuide();}
   if(typeof syncHexScannerContext==='function')syncHexScannerContext();
+  if(hexRounds.snapshot().revision!==before){publishHexRound();await syncHexGuide();}
  };
  const reconcileKnownGuide=(value,options)=>{
   if(!value)return guideCore.reconcileGuide(value,options);
@@ -574,41 +590,33 @@ async function boot(){
  };
  const syncHexScannerContext=()=>{
   if(!hexScanner)return;
+  const gameId=publicClientGameId(latestClient);
   const own=currentGame.current(latestClient,latestLive,data.champions,state.draft?.slots||[]);
-  const activeLive=latestLive?.available?latestLive:observedGuideLive?.available?observedGuideLive:null;
+  const activeLive=latestLive?.available?latestLive:!gameId&&observedGuideLive?.available?observedGuideLive:null;
+  const hero=activeLive?.champion||own?.id||(!gameId?resolveActiveHexHero():null);
   const snap=hexRounds.snapshot();
   const mode=activeLive?.mode||latestClient.mode?.id||own?.mode||actualGuideSelection()?.mode||(snap.live?.hero?'hex':null);
   // With elevated WeGame and disconnected LCU, Live Client can report Mayhem as ARAM/map 12.
   // Passive OCR only triggers when at least two aligned augment titles appear.
   const maybeMayhemMap=!mode&&!latestClient.connected&&activeLive?.mapId===12;
   const inPlay=['GameStart','InProgress','Reconnect'].includes(latestClient.phase)||!!activeLive||observedGuideActive===true;
-  const inHexGame=(mode==='hex'||maybeMayhemMap)&&inPlay;
+  const inHexGame=(mode==='hex'||maybeMayhemMap)&&inPlay&&(!gameId||!!hero);
   const foreground=!!(observedWindows?.game&&!observedWindows.game.minimized&&observedWindows.game.foreground);
-  hexScanner.setContext({active:inHexGame,foreground,gameId:publicClientGameId(latestClient),hero:activeLive?.champion||own?.id||resolveActiveHexHero()});
+  hexScanner.setContext({active:inHexGame,foreground,gameId,hero});
  };
  const syncScannedHexOffers=async(result)=>{
-  if(!result?.hero||!Array.isArray(result.slots))return;
+  if(!result?.hero||!Array.isArray(result.slots)||result.gameId&&result.gameId!==publicClientGameId(latestClient))return;
   const ids=result.slots.map(s=>s?.id).filter(id=>Number.isSafeInteger(id)&&id>0).slice(0,3);
   if(!ids.length)return;
-  const snap=hexRounds.snapshot();
-  let rec=snap.live?.hero===result.hero?snap.live:snap.manual?.hero===result.hero?snap.manual:null;
-  if(!rec){hexRounds.select(result.hero,data);rec=hexRounds.snapshot().manual;}
-  try{
-   hexRounds.change({...rec,operation:'clear'},data);
-   for(const id of ids){
-    const cur=hexRounds.snapshot();
-    const activeRec=cur.live?.context===rec.context?cur.live:cur.manual;
-    if(activeRec&&!activeRec.options.includes(id))hexRounds.change({...activeRec,operation:'compare',id},data);
-   }
-   publishHexRound();await syncHexGuide();
-  }catch{}
+  hexRounds.replaceOptions(result.hero,ids,data);
+  publishHexRound();await syncHexGuide();
  };
  const triggerHexScan=async(opts={})=>{
   if(!hexScanner)return null;
   const hero=resolveActiveHexHero(opts.hero);
   const snap=hexRounds.snapshot();
   const rec=snap.live?.hero===hero?snap.live:snap.manual?.hero===hero?snap.manual:null;
-  return hexScanner.scan({hero,owned:rec?.owned||[],imagePath:opts.imagePath||null,show:opts.show!==false});
+  return hexScanner.scan({hero,owned:rec?.owned||[],imagePath:opts.imagePath||null,diagnosticOnly:opts.diagnosticOnly===true,show:opts.show!==false});
  };
  guide=require('./guide-window.cjs')({root,getState:()=>liveOnlyGuide||state.guide,getModel:getGuideModel,getGameId:()=>observedGuideActive&&!clientPlaying()?null:publicClientGameId(latestClient),isQuitting:()=>quitting,diagnostic,
   currentSelection:()=>liveOnlyGuide?.selection||actualGuideSelection(),prepareCurrent:()=>!!liveOnlyGuide||prepareCurrentGuide(),
@@ -625,22 +633,22 @@ async function boot(){
   onPick:async(id,hero)=>{await addHexOwnedAugment(id,hero);},
   onRemove:(id,hero)=>removeHexOwnedAugments(hero,id),
   onClear:hero=>removeHexOwnedAugments(hero),
-  onResult:result=>{syncScannedHexOffers(result).catch(()=>{});publishWindows('hex-scan-result',result);},
+  onResult:result=>{if(result?.diagnosticOnly!==true)syncScannedHexOffers(result).catch(()=>{});publishWindows('hex-scan-result',result);},
   diagnostic,
  });
- guard('hex-scan',async value=>triggerHexScan(value||{}));
- guard('hex-scan-file',async value=>{
-  const selected=await dialog.showOpenDialog(win,{title:'选择海克斯三选一截图',properties:['openFile'],filters:[{name:'图片',extensions:['png','jpg','jpeg','webp']}]});
+ guard('hex-scan',async value=>triggerHexScan({hero:value?.hero,show:value?.show}));
+ guard('hex-scan-file',async(value,{window})=>{
+  const selected=await openDialog({title:'选择海克斯三选一截图',properties:['openFile'],filters:[{name:'图片',extensions:['png','jpg','jpeg','webp']}]},window);
   if(selected.canceled||!selected.filePaths?.[0])return null;
-  return triggerHexScan({...(value||{}),imagePath:selected.filePaths[0],show:true});
- });
+  return triggerHexScan({hero:value?.hero,imagePath:selected.filePaths[0],diagnosticOnly:true,show:true});
+ },true);
  diagnostic(`loaded data ${data.version}`);
  session.defaultSession.setPermissionRequestHandler((_wc,_permission,callback)=>callback(false));
  const placement=await import('../src/core/window-placement.mjs');
  companion=require('./client-companion.cjs')({root,getWindow:()=>win,showMain:showMainWindow,getClient:()=>latestClient,getPreferences:()=>state.preferences,savePlacement:patch=>saveCurrentState(current=>{const preferences={...current.preferences};for(const [key,value] of Object.entries(patch)){if(value===undefined)delete preferences[key];else preferences[key]=value;}return {...current,preferences};}),placement,diagnostic});
  let postgameOwner=null,postgameTransport=null;
  const {createPostGameLifecycle}=await import('../services/post-game-lifecycle.mjs');
- postgame=require('./postgame-window.cjs')({root,diagnostic,onDismiss:gameId=>postgameLifecycle?.dismiss(gameId),onOpenHistory:gameId=>{
+ postgame=require('./postgame-window.cjs')({root,diagnostic,isStreamer:()=>state.preferences?.ongoing?.streamer===true,onDismiss:gameId=>postgameLifecycle?.dismiss(gameId),onOpenHistory:gameId=>{
   pendingMainPage={route:'history',gameId};showMainWindow();
   if(rendererReady&&pendingMainPage){win.webContents.send('main-page',pendingMainPage);pendingMainPage=null;}
  }});
@@ -658,6 +666,7 @@ async function boot(){
  const {createBallotRoundObserver}=await import('../src/core/room-ballot.mjs');
  const ballotRoundChanged=createBallotRoundObserver();
  let roomNickInUse='',roomNickSourceRank=0,roomActionRevision=0;
+ let roomSessionGen=0;
  let enablingRoomReconnect=null;
  const pendingRoomSwitchOff=new Set();
  const trackRoomSwitchOff=task=>{
@@ -676,7 +685,7 @@ async function boot(){
  let roomAutoKey=null,roomAutoCode=null,roomAutoPin=null,roomAutoBlockedKey=null,roomAutoCancelledKey=null,roomAutoFailedKey=null,roomAutoFailedUntil=0,roomAutoError='',roomAutoGoneSince=null,roomAutoOfflineSince=null,roomAutoTask=Promise.resolve(),roomAutoRunning=false,roomAutoRequested=false;
  let roomBallot=null,roomPublicShare=null,ballotRoom='',roomBallotRound=0;
  const clearRoomBallot=()=>{roomBallotRound++;roomBallot=null;roomService?.clearBallot();};
- const decorateRoom=snapshot=>{const identity=snapshot?.mode==='idle'?'':snapshot?.room||'';if(identity!==ballotRoom){roomBallot=null;roomPublicShare=null;ballotRoom=identity;}return decorateAutoRoom(snapshot,{auto:!!roomAutoKey&&!!roomAutoPin,pin:roomAutoPin,error:roomAutoError,retryAt:roomAutoFailedUntil||null});};
+ const decorateRoom=snapshot=>{const identity=snapshot?.mode==='idle'?'':snapshot?.room||'';if(identity!==ballotRoom){roomBallot=null;roomPublicShare=null;ballotRoom=identity;}const decorated=decorateAutoRoom(snapshot,{auto:!!roomAutoKey&&!!roomAutoPin,pin:roomAutoPin,error:roomAutoError,retryAt:roomAutoFailedUntil||null});return snapshot&&snapshot.mode!=='idle'?{...decorated,sessionGen:roomSessionGen}:decorated;};
  // The sandboxed renderer never needs the lobby identifier or the raw identity
  // used as the room nickname: only this process derives the room from them.
  const forRenderer=client=>{if(!client)return client;const {own,party,...rest}=client,{key,...cleanParty}=party||{};return {...rest,...(showGameDisplay(client)?{gameDisplay:'fullscreen',...(gameDisplaySaving?{gameDisplayPending:true}:{})}:{}),...(own?.riotId?{playerName:own.riotId}:{}),...(party?{party:cleanParty}:{})};};
@@ -686,6 +695,7 @@ async function boot(){
  // relay failure instead of reporting "已离开房间" as a connection error.
  const closeAutoRoom=reason=>{
   if(!roomAutoKey)return false;
+  roomSessionGen++;
   roomAutoCancelledKey=roomAutoKey;
   // A room the user created by hand inside the claim window is not ours to close.
   const snapshot=roomService?.snapshot();
@@ -720,12 +730,19 @@ async function boot(){
  // public game id wins whenever the client provides one, and the typed
  // "我的昵称" is only the fallback for when it does not.
  const forcedRoomNick=wanted=>autoRoomNick({identity:latestClient?.own,savedNick:wanted||state.preferences.roomNick});
- guard('room-host',async nick=>{roomActionRevision++;closeAutoRoom('manual-replacement');return decorateRoom(await ensureRoom(forcedRoomNick(nick)).host());});
- guard('room-join',async(target,nick)=>{roomActionRevision++;closeAutoRoom('manual-replacement');return decorateRoom(await ensureRoom(forcedRoomNick(nick)).join(target||{}));});
- guard('room-relay',async(target,nick)=>{roomActionRevision++;closeAutoRoom('manual-replacement');return decorateRoom(await ensureRoom(forcedRoomNick(nick)).relay(target||{}));});
+ const beginManualRoom=nick=>{
+  roomActionRevision++;closeAutoRoom('manual-replacement');
+  const service=ensureRoom(forcedRoomNick(nick));
+  if(service.snapshot().mode==='idle')roomSessionGen++;
+  return service;
+ };
+ guard('room-host',async nick=>decorateRoom(await beginManualRoom(nick).host()));
+ guard('room-join',async(target,nick)=>decorateRoom(await beginManualRoom(nick).join(target||{})));
+ guard('room-relay',async(target,nick)=>decorateRoom(await beginManualRoom(nick).relay(target||{})));
  guard('room-leave',()=>{
   const pendingParty=enablingRoomReconnect?.key;
   roomActionRevision++;
+  if(!roomAutoKey)roomSessionGen++;
   if(!roomAutoKey&&pendingParty)roomAutoBlockedKey=pendingParty;
   // Leaving by hand must not be undone by the next poll: remember the party
   // this auto room came from until the lobby identifier changes.
@@ -733,12 +750,16 @@ async function boot(){
   else if(roomService){roomService.leave();roomAutoError='';roomAutoFailedKey=null;roomAutoFailedUntil=0;}
   return roomService?decorateRoom(roomService.snapshot()):null;
  });
- guard('room-publish',share=>{if(!roomService||roomService.snapshot().mode==='idle')throw Error('尚未创建或加入房间');const {ballot,championUsage,...publicShare}=share||{};const result=roomUsagePublisher.publish({...publicShare,...(roomBallot?{ballot:roomBallot}:{})});roomPublicShare=publicShare;return decorateRoom(result);});
+ guard('room-publish',share=>{const snapshot=roomService?.snapshot();if(share&&Object.hasOwn(share,'sessionGen')&&share.sessionGen!==roomSessionGen||share?.roomId&&share.roomId!==snapshot?.room)throw Error('房间已切换，本次同步已取消');if(!snapshot||snapshot.mode==='idle')throw Error('尚未创建或加入房间');const {ballot,championUsage,sessionGen,roomId,...publicShare}=share||{};const result=roomUsagePublisher.publish({...publicShare,...(roomBallot?{ballot:roomBallot}:{})});roomPublicShare=publicShare;return decorateRoom(result);});
  guard('room-ballot',async raw=>{
   const service=roomService,initial=service?.snapshot(),round=roomBallotRound;if(!initial||initial.mode==='idle')throw Error('请先连接房间');
+  const matchesRoom=snapshot=>!raw?.accepted||
+   (!Object.hasOwn(raw,'roomId')||raw.roomId===snapshot?.room)&&
+   (!Object.hasOwn(raw,'sessionGen')||raw.sessionGen===roomSessionGen);
+  if(!matchesRoom(initial))throw Error('房间或对局已变化，请重新选择候选');
   const {sanitizeRoomBallot,proposalKey,ballotVotes}=await import('../src/core/room.mjs');
   const snapshot=roomService?.snapshot();
-  if(service!==roomService||snapshot?.mode==='idle'||snapshot?.room!==initial.room||round!==roomBallotRound)throw Error('房间或对局已变化，请重新选择候选');
+  if(service!==roomService||snapshot?.mode==='idle'||snapshot?.room!==initial.room||round!==roomBallotRound||!matchesRoom(snapshot))throw Error('房间或对局已变化，请重新选择候选');
   if(!snapshot.ballots)throw Error('当前中继尚未支持投票，更新中继后重新连接即可使用');
   // Apply key-level intents to the latest state after the await. Two windows
   // voting at once must not replace each other's votes with stale snapshots.
@@ -817,6 +838,7 @@ async function boot(){
    return;
   }
   const key=decision.key;
+  roomSessionGen++;
   if(decision.action==='switch'){try{roomService?.leave();}catch{}roomAutoCode=null;roomAutoPin=null;}
   // Claim the key before the (async) derivation so a manual leave or a
   // preference change during it still records the block and aborts this try.
@@ -892,7 +914,7 @@ async function boot(){
    }finally{if(enablingRoomReconnect===enable)enablingRoomReconnect=null;}
   }
   // Explicit reconnect chooses the current game party over a manually joined room.
-  closeAutoRoom('reconnect');
+  if(!closeAutoRoom('reconnect'))roomSessionGen++;
   roomService?.leave();roomAutoBlockedKey=null;roomAutoFailedKey=null;roomAutoFailedUntil=0;roomAutoError='';
   await queueRoomAuto();requireCurrent();
   const snapshot=roomService&&decorateRoom(roomService.snapshot());
@@ -942,12 +964,12 @@ async function boot(){
  });
  guard('catalog-source',url=>catalogStore.setSource(url).then(useCatalog));
  guard('catalog-check',()=>catalogStore.check());
- guard('catalog-preview',async raw=>{if(raw!==undefined){if(typeof raw!=='string'||raw.length>catalogCore.CATALOG_LIMIT)throw Error('组合库内容超过限制');return catalogStore.preview(JSON.parse(raw));}
-  const selected=await dialog.showOpenDialog(win,{title:'选择组合库数据包',properties:['openFile'],filters:[{name:'组合库 JSON',extensions:['json']}]});return selected.canceled?null:catalogStore.previewFile(selected.filePaths[0]);});
+ guard('catalog-preview',async(raw,{window})=>{if(raw!==undefined){if(typeof raw!=='string'||raw.length>catalogCore.CATALOG_LIMIT)throw Error('组合库内容超过限制');return catalogStore.preview(JSON.parse(raw));}
+  const selected=await openDialog({title:'选择组合库数据包',properties:['openFile'],filters:[{name:'组合库 JSON',extensions:['json']}]},window);return selected.canceled?null:catalogStore.previewFile(selected.filePaths[0]);},true);
  guard('catalog-apply',token=>catalogStore.apply(token).then(useCatalog));
  guard('catalog-rollback',()=>catalogStore.rollback().then(useCatalog));
  guard('catalog-personal',entry=>catalogStore.savePersonal(entry).then(useCatalog));
- guard('catalog-export',async()=>{const selected=await dialog.showSaveDialog(win,{title:'导出完整组合库',defaultPath:`开黑搭子-组合库-${data.catalog.version}.json`,filters:[{name:'组合库 JSON',extensions:['json']}]});if(selected.canceled)return false;await fs.writeFile(selected.filePath,JSON.stringify(catalogStore.export(),null,2),'utf8');return true;});
+ guard('catalog-export',async({window})=>{const selected=await saveDialog({title:'导出完整组合库',defaultPath:`开黑搭子-组合库-${data.catalog.version}.json`,filters:[{name:'组合库 JSON',extensions:['json']}]},window);if(selected.canceled)return false;await fs.writeFile(selected.filePath,JSON.stringify(catalogStore.export(),null,2),'utf8');return true;},true);
  guard('main-ready',({surface})=>{if(surface==='main'){rendererReady=true;if(pendingBuild){win.webContents.send('open-build',pendingBuild);pendingBuild=null;}if(pendingMainPage){win.webContents.send('main-page',pendingMainPage);pendingMainPage=null;}}return {state,revision:stateRevision,preparationSnapshot:preparationLedger.snapshot()};},true);
  guard('save-state',async(next,base,preparationGuard,sourceEpoch,context)=>{
   if(context===undefined&&sourceEpoch?.sender){context=sourceEpoch;sourceEpoch=undefined;}
@@ -1157,7 +1179,18 @@ async function boot(){
  const status=createClientSync(async(force=false)=>{
   if(!force&&!wakeClientRead()&&Date.now()-lastStatus<(latestClient.connected?(latestClient.phase==='ChampSelect'?2000:3000):5000))return latestClient;
   clientWakePending=false;
-  statusTask=(async()=>{const previousClient=latestClient,previousPhase=latestClient.phase,previousGame=latestClient.game?.gameId;try{latestClient=await readClientStatus();}catch{latestHistoryTransport=null;latestClient={connected:false,phase:'Offline',message:'连接暂不可用，手动选人可用'};}
+  statusTask=(async()=>{const previousClient=latestClient,previousPhase=latestClient.phase,previousGame=latestClient.game?.gameId;
+   let scanGameId=publicClientGameId(previousClient);
+   const refreshScanContext=()=>{
+    const gameId=publicClientGameId(latestClient);
+    if(latestClient.connected&&(!clientPlaying()||gameId&&gameId!==scanGameId))latestLive=null;
+    scanGameId=gameId;
+    currentGame.observe(latestClient,data.champions,state.draft?.slots||[]);
+    syncHexScannerContext();
+   };
+   try{latestClient=await readClientStatus();}catch{latestHistoryTransport=null;latestClient={connected:false,phase:'Offline',message:'连接暂不可用，手动选人可用'};}
+   // Invalidate old OCR context before permission prompts or queued draft saves.
+   refreshScanContext();
    // Reading public client data is automatic. When the client runs with higher
    // privileges, Windows alone decides whether it will let us read it, so ask
    // once per run instead of making the player start an authorization step.
@@ -1170,6 +1203,7 @@ async function boot(){
     catch(error){diagnostic(`automatic permission request failed: ${error?.message||'unknown'}`);}
    }
    usageCollector.observe(latestClient,latestHistoryTransport).catch(()=>{});
+   if(allowed)refreshScanContext();
    if(!latestClient.connected||postgameTransport!==latestHistoryTransport)postgameOwner=null;
    postgameTransport=latestHistoryTransport;
    const dictionaryTicket=++dictionaryRevision,dictionaryBase=data,dictionaryTransport=latestHistoryTransport;
@@ -1182,7 +1216,7 @@ async function boot(){
    postgameLifecycle.observe();
    if(ballotRoundChanged(latestClient))clearRoomBallot();
    observeFeedPhase(latestClient);feedIdle=observeSignedFeedPhase(latestClient);dataFeed.activate().catch(()=>{});
-   observePreparation();lastStatus=Date.now();if(latestClient.connected&&(!clientPlaying()||previousGame&&latestClient.game?.gameId&&previousGame!==latestClient.game.gameId))latestLive=null;
+   observePreparation();lastStatus=Date.now();
    const draftContext=reconcileClientDraft(state.draft,publicClientGameId(latestClient),state.guide?.match?.gameId,{phase:latestClient.phase,previousPhase});if(draftContext.changed)await saveCurrentState(current=>({...current,draft:reconcileClientDraft(current.draft,publicClientGameId(latestClient),current.guide?.match?.gameId,{phase:latestClient.phase,previousPhase}).draft}));
    if(state.draft?.enemyRoles&&!isDeepStrictEqual(state.draft.enemyRoles,currentEnemyRoles(latestClient,data.champions,state.draft.enemyRoles)))await saveCurrentState(current=>{const roles=currentEnemyRoles(latestClient,data.champions,current.draft?.enemyRoles);if(current.draft){if(roles.length)current.draft.enemyRoles=roles;else delete current.draft.enemyRoles;}return current;});
    const claim=state.draft?.preselection;
@@ -1225,7 +1259,7 @@ async function boot(){
   return statusTask;
  });
  const pollLive=async(force=false)=>{
-  if(liveTask){await liveTask;if(!force)return;}
+  while(liveTask){await liveTask;if(!force)return;}
   const windowFallback=()=>!clientPlaying()&&!confirmedGameExit()&&hasGameWindow()&&!observedGuideEnded&&state.preferences.guideAutoShow!==false&&(!observedGuideActive||liveOnlyGuide&&(guide.isVisible()||guide.needsAutoShow()));
   const canRead=()=>state.preferences.autoLive!==false&&(force||guide.isVisible()||guide.needsAutoShow()||windowFallback());
   if(!canRead())return;
@@ -1238,9 +1272,9 @@ async function boot(){
    if(fromWindow){
     if(revision!==gameWindowRevision||!windowFallback())return;
     observedGuideLive=result;
-    if(syncLiveOnlyGuide(result,true)){observedGuideActive=true;await observeGuidePhase();}
-    else guide.publish();
+    const autoShow=syncLiveOnlyGuide(result,true);if(autoShow)observedGuideActive=true;
     if(typeof syncHexScannerContext==='function')syncHexScannerContext();
+    if(autoShow)await observeGuidePhase();else guide.publish();
     return;
    }
    latestLive=result;syncLiveOnlyGuide(result);await observeHexRound();
@@ -1308,12 +1342,13 @@ async function boot(){
  guard('stage-selection',async(value,{sender})=>{
   const intent=validatePregameIntent(value);if(intent.champion&&!data.champions.some(champion=>champion.id===intent.champion))throw Error('当前资料没有这位英雄');
   const requestSource=intent.buildSource===undefined?normalizeBuildSource(data.buildSource):requireBuildSource(intent.buildSource),sourceBinding=noteWindowSource(sender,requestSource,value.sourceEpoch);
-  selectionWriteRevision++;
-  await status(true);if(!latestClient.connected||!pregamePhase(latestClient.phase)||!stagedPartyIdentity())throw Error('请先连接游戏组队大厅，再设置预选');
-  stagedSelectionParty=stagedPartyIdentity();
-  const expectedParty=stagedSelectionParty;
+  const writeRevision=++selectionWriteRevision;
+  await status(true);
+  if(writeRevision!==selectionWriteRevision)throw Error('选人或组队已变化，请按当前界面重新选择');
+  const expectedParty=stagedPartyIdentity();
+  if(!latestClient.connected||!pregamePhase(latestClient.phase)||!expectedParty)throw Error('请先连接游戏组队大厅，再设置预选');
   await saveCurrentState(current=>{
-   if(!pregamePhase(latestClient.phase)||stagedPartyIdentity()!==expectedParty)throw Error('选人或组队已变化，请按当前界面重新选择');
+   if(writeRevision!==selectionWriteRevision||!pregamePhase(latestClient.phase)||stagedPartyIdentity()!==expectedParty)throw Error('选人或组队已变化，请按当前界面重新选择');
    if(!sourceBindingCurrent(sourceBinding)||typeof value.reviewStamp==='string'&&value.reviewStamp!==selectionReviewStamp(value.selection,current,requestSource))throw Error('组合或资料复核状态已变化，请重新选择配置');
    if(intent.catalogChoiceToken&&intent.catalogChoiceToken!==current.draft?.catalogChoice?.token)throw Error('预选组合已变化，请重新选择配置');
    const draft=current.draft||{slots:createSlots(),scope:'party',soloRole:'',style:current.preferences.style};
@@ -1323,12 +1358,16 @@ async function boot(){
    if(validPartyCount(draft.partyCount))draft.partyCount=markedPartyCount(draft.slots);
    if(intent.role||intent.champion)draft.preselection={role:intent.role,champion:intent.champion,...(intent.kind?{kind:intent.kind}:{}),...(intent.selection?{selection:intent.selection}:{}),...(intent.selectionFields?{selectionFields:intent.selectionFields}:{}),...(intent.reviewStamp?{reviewStamp:intent.reviewStamp}:{}),...(intent.buildSource?{buildSource:intent.buildSource}:{}),...(intent.catalogChoiceToken?{catalogChoiceToken:intent.catalogChoiceToken}:{})};else delete draft.preselection;
    current.draft=draft;return current;
-  });stagedSourceBinding=sourceBinding;return {state,revision:stateRevision};
+  });
+  stagedSelectionParty=expectedParty;
+  stagedSourceBinding=sourceBinding;
+  return {state,revision:stateRevision};
  },true);
- guard('cancel-preselection',async()=>{
+ guard('cancel-preselection',async expected=>{
   selectionWriteRevision++;
   await saveCurrentState(current=>{
    const intent=current.draft?.preselection;if(!intent?.champion)return current;
+   if(expected?.champion&&intent.champion!==expected.champion)return current;
    // Consumption and cancellation share the state queue. Once dispatched,
    // clearing a local intent must not pretend to undo a client selection.
    if(intent.attemptedGameId)throw Error('已进入选人，请在客户端更换英雄');
@@ -1348,7 +1387,7 @@ async function boot(){
    return result;
   }finally{launchingGame=false;}
  });
- guard('choose-launch-path',async()=>{const result=await dialog.showOpenDialog(win,{title:'选择 WeGame 英雄联盟或客户端启动程序',properties:['openFile'],filters:[{name:'启动程序',extensions:['exe']}]});return result.canceled?null:result.filePaths[0];});
+ guard('choose-launch-path',async({window})=>{const result=await openDialog({title:'选择 WeGame 英雄联盟或客户端启动程序',properties:['openFile'],filters:[{name:'启动程序',extensions:['exe']}]},window);return result.canceled?null:result.filePaths[0];},true);
  guard('refresh-build',async(id,role,source)=>{const selected=source===undefined?normalizeBuildSource(data.buildSource):source,key=buildSourcePendingKey(data.patch,id,role,selected),result=await refreshBuild(id,role,selected);guideRefresh.set(key,{pending:false});guide.publish();return dataResult(result);});
  guard('refresh-pairs',async(members,source)=>dataResult(await refreshPairs(members,source)));
  guard('refresh-rankings',async source=>dataResult(await refreshRankings(source)));
@@ -1357,7 +1396,7 @@ async function boot(){
   if(!latestClient.connected||latestClient.phase!=='ChampSelect'||!target||!latestClient.session?.theirTeam?.some(p=>p.championId===target.key))throw Error('所选对手已不在当前公开选人中，请同步后重试');
   const result=await refreshOpponentBuild(id,role,opponent,source);guide.publish();return dataResult(result);
  });
- guard('open-guide',async selection=>{let hexContext;if(selection?.mode==='hex'){hexContext=hexRounds.select(selection.id,data).context;publishHexRound();}if(selection){const connected=latestClient.connected,phase=latestClient.phase,gameId=publicClientGameId(latestClient),cell=latestClient.session?.localPlayerCellId,referenceGameId=gameId||(!connected?state.guide?.match?.gameId:null)||null,contextCurrent=()=>connected?latestClient.connected&&latestClient.phase===phase&&publicClientGameId(latestClient)===gameId&&(phase!=='ChampSelect'||latestClient.session?.localPlayerCellId===cell):!latestClient.connected||!!referenceGameId&&publicClientGameId(latestClient)===referenceGameId;const previous=connected&&!gameId&&['ChampSelect','GameStart','InProgress','Reconnect'].includes(phase)?state.guide:reconcileKnownGuide(state.guide,{phase,gameId,live:latestLive}).guide,next=guideCore.selectGuide(previous,selection);if(connected&&phase==='ChampSelect'&&!gameId&&next.match){next.match={...next.match};delete next.match.gameId;}if(!next.match&&connected)next.match={phase,...(gameId?{gameId}:{})};await setGuideState(next,undefined,hexContext,'open',false,contextCurrent,referenceGameId);liveOnlyGuide=null;}else await prepareCurrentGuide();const result=guide.show();pollLive();return {...result,selection:state.guide?.selection||null,revision:guideRevision};});
+ guard('open-guide',async selection=>{let hexContext;if(selection?.mode==='hex'){hexContext=hexRounds.select(selection.id,data).context;publishHexRound();}if(selection){const connected=latestClient.connected,phase=latestClient.phase,gameId=publicClientGameId(latestClient),cell=latestClient.session?.localPlayerCellId,referenceGameId=gameId||(!connected?state.guide?.match?.gameId:null)||null,contextCurrent=()=>connected?latestClient.connected&&latestClient.phase===phase&&publicClientGameId(latestClient)===gameId&&(phase!=='ChampSelect'||latestClient.session?.localPlayerCellId===cell):!latestClient.connected||!!referenceGameId&&publicClientGameId(latestClient)===referenceGameId;const previous=connected&&!gameId&&['ChampSelect','GameStart','InProgress','Reconnect'].includes(phase)?state.guide:reconcileKnownGuide(state.guide,{phase,gameId,live:latestLive}).guide,next=guideCore.selectGuide(previous,selection);if(connected&&phase==='ChampSelect'&&!gameId&&next.match){next.match={...next.match};delete next.match.gameId;}if(!next.match&&connected)next.match={phase,...(gameId?{gameId}:{})};await setGuideState(next,undefined,hexContext,'open',false,contextCurrent,referenceGameId);liveOnlyGuide=null;}else await prepareCurrentGuide();const result=guide.show();pollLive().catch(()=>diagnostic('open-guide live refresh failed'));return {...result,selection:state.guide?.selection||null,revision:guideRevision};});
  guard('update-guide',async selection=>{const s=guideCore.validateGuideSelection(selection);if(!state.guide||guideCore.guideIdentity(state.guide.selection)!==guideCore.guideIdentity(s))return {updated:false};const expected=Object.hasOwn(selection,'expectedPreparation')?selection.expectedPreparation:undefined;await setGuideState(guideCore.selectGuide(state.guide,mergeConfiguration(state.guide.selection,s,Array.isArray(selection.changedFields)?selection.changedFields:undefined)),state.guide,undefined,true,false,expected===undefined?null:()=>isDeepStrictEqual(expected,storedPreparation(state.preparations,s)));guide.publish();return {updated:true,selection:state.guide.selection,revision:guideRevision};});
  guard('matchup-focus',async context=>{
   const own=currentGuideSelection();
@@ -1617,12 +1656,12 @@ async function boot(){
   }catch(error){if(operation)finishPreparation(operation,{result:{complete:false,message:String(error.message||'装备集未完成')}});throw error;
   }finally{importingItemSet=false;if(typeof notifyClientWriteDone==='function')notifyClientWriteDone();}
  });
- guard('export-item-set',async value=>{
-  const itemSet=itemSetCore.validateItemSet(value,data),selected=await dialog.showSaveDialog(win,{title:'导出当前装备集',defaultPath:itemSet.uid+'.json',filters:[{name:'装备集 JSON',extensions:['json']}]});
+ guard('export-item-set',async(value,{window})=>{
+  const itemSet=itemSetCore.validateItemSet(value,data),selected=await saveDialog({title:'导出当前装备集',defaultPath:itemSet.uid+'.json',filters:[{name:'装备集 JSON',extensions:['json']}]},window);
   if(selected.canceled)return {exported:false};try{await dataService.atomicJSON(selected.filePath,itemSet,{space:2});}catch{throw Error('未能导出装备集，请选择可写入的位置后重试');}return {exported:true,title:itemSet.title};
- });
+ },true);
  guard('toggle-pin',({window})=>{window.setAlwaysOnTop(!window.isAlwaysOnTop());return window.isAlwaysOnTop();},true);
- guard('choose-directory',async()=>{const result=await dialog.showOpenDialog(win,{title:'选择英雄联盟安装目录',properties:['openDirectory']});return result.canceled?null:result.filePaths[0];});
+ guard('choose-directory',async({window})=>{const result=await openDialog({title:'选择英雄联盟安装目录',properties:['openDirectory']},window);return result.canceled?null:result.filePaths[0];},true);
  const {hexCommunitySourceURLs}=await import('../src/core/hex-routes.mjs');
  const {isAllowedCommunityUrl}=await import('../src/core/community-radar.mjs');
  const {HEX_CHAMPION_SOURCE}=await import('../src/core/hex-champion-statistics.mjs');
@@ -1640,23 +1679,23 @@ async function boot(){
   if(!catalogCore.safeSourceURL(url)||!allowed.includes(parsed.hostname)&&!catalogSources.includes(url)&&!communitySource&&!poolSource&&!radarSource&&url!==HEX_CHAMPION_SOURCE&&url!=='https://support.riotgames.com/en-us/league-of-legends/events/league-of-legends-aram-mayhem-game-mode')throw new Error('不支持的链接');
   if(['github.com','gitee.com'].includes(parsed.hostname)&&!isReleaseNotesUrl(url)&&!catalogSources.includes(url)&&!augmentStatisticsURLs.includes(url))throw new Error('不支持的链接');await shell.openExternal(parsed.href);return true;
  });
- guard('export-preparation',async value=>{
+ guard('export-preparation',async(value,{window})=>{
   const {preparationFileText}=await import('../src/core/preparation-file.mjs'),text=preparationFileText(value);
-  const selected=await dialog.showSaveDialog(win,{title:'导出当前完整准备',defaultPath:'开黑搭子-准备.json',filters:[{name:'开黑准备 JSON',extensions:['json']}]});
+  const selected=await saveDialog({title:'导出当前完整准备',defaultPath:'开黑搭子-准备.json',filters:[{name:'开黑准备 JSON',extensions:['json']}]},window);
   if(selected.canceled)return false;
   try{await dataService.atomicJSON(selected.filePath,JSON.parse(text),{space:2});}catch{throw Error('未能导出准备文件，请选择可写入的位置后重试');}return true;
- });
- guard('import-preparation',async()=>{
-  const selected=await dialog.showOpenDialog(win,{title:'打开队友准备文件',properties:['openFile'],filters:[{name:'开黑准备 JSON',extensions:['json']}]});if(selected.canceled)return null;
+ },true);
+ guard('import-preparation',async({window})=>{
+  const selected=await openDialog({title:'打开队友准备文件',properties:['openFile'],filters:[{name:'开黑准备 JSON',extensions:['json']}]},window);if(selected.canceled)return null;
   const {readPreparationFile}=await import('../services/preparation-file.mjs');return readPreparationFile(selected.filePaths[0]);
- });
- guard('export-state',async()=>{const result=await dialog.showSaveDialog(win,{title:'备份收藏与偏好',defaultPath:'开黑搭子-备份.json',filters:[{name:'JSON',extensions:['json']}]});if(result.canceled)return false;
-  await fs.writeFile(result.filePath,storage.createBackup(state),'utf8');return true;});
- guard('import-state',async(value,context)=>{if(context===undefined&&value?.sender){context=value;value=undefined;}const {sender}=context;
+ },true);
+ guard('export-state',async({window})=>{const result=await saveDialog({title:'备份收藏与偏好',defaultPath:'开黑搭子-备份.json',filters:[{name:'JSON',extensions:['json']}]},window);if(result.canceled)return false;
+  await fs.writeFile(result.filePath,storage.createBackup(state),'utf8');return true;},true);
+ guard('import-state',async(value,context)=>{if(context===undefined&&value?.sender){context=value;value=undefined;}const {sender,window}=context;
   const source=value?.source===undefined?normalizeBuildSource(data.buildSource):requireBuildSource(value.source),epoch=value?.sourceEpoch;
   if(epoch!==undefined&&(!Number.isSafeInteger(epoch)||epoch<0))throw Error('配置来源状态格式不正确');
   if(windowSources.get(sender)?.helperLocked)throw Error('连接助手正在应用该窗口的配置，请完成后再导入');
-  const result=await dialog.showOpenDialog(win,{title:'导入收藏与偏好',properties:['openFile'],filters:[{name:'JSON',extensions:['json']}]});if(result.canceled)return null;
+  const result=await openDialog({title:'导入收藏与偏好',properties:['openFile'],filters:[{name:'JSON',extensions:['json']}]},window);if(result.canceled)return null;
   const incoming=await storage.readBackup(result.filePaths[0]);
   await saveCurrentState(current=>{const entry=windowSources.get(sender);if(entry?.helperLocked)throw Error('连接助手正在应用该窗口的配置，请完成后再导入');if(epoch!==undefined&&entry&&epoch<entry.epoch)throw Error('配置来源已变化，请重新导入');const merged=storage.mergeState(current,incoming,data.champions),previous=entry?.source||source;if(!isDeepStrictEqual(previous,merged.preferences.buildSource))noteWindowSource(sender,merged.preferences.buildSource,epoch,{saveFallback:epoch===undefined});return merged;});closeAutoRoomIfRevoked();publishWindows('presentation-update',state.preferences.presentation);guide.publish();companion.sync();return state;
  },true);
