@@ -22,6 +22,7 @@
     "check:server-health": "node scripts/check-server-health.mjs",
     "community:discover": "node scripts/community-intake.mjs --discover",
     "community:intake": "node scripts/community-intake.mjs",
+    "community:video": "node scripts/extract-video-playstyles.mjs",
     "package": "node scripts/package.mjs",
     "catalog:audit": "node scripts/audit-catalog.mjs",
     "catalog:validate": "node scripts/validate-catalog.mjs",
