@@ -20,7 +20,7 @@ import {
 import { prepareCuratedCommunityCandidates } from './collect-server-community-radar.mjs';
 
 const defaults = {
-  limit: 8, hexQuota: 5, maxAgeDays: 14, includeCached: false, llm: 'codex', asrModel: 'small',
+  limit: 50, hexQuota: 30, maxAgeDays: 14, includeCached: false, llm: 'codex', asrModel: 'small',
   noAsr: false, noUpload: false, sshHost: 'rift-buddy-data', cacheDir: '.local/subtitle-cache',
   snapshotDir: '.local/live-server-snapshot', hexIntake: '.local/community-intake.json',
   riftStore: '.local/rift-combos.json', logDir: '.local/community-sync-logs',
@@ -69,9 +69,10 @@ export function selectRecentVideos({
       rows.push({ ...post, url, track, timestamp, hasGuideSignal: guideSignal.test(metadataText) });
     }
   }
-  const compareRank = (a, b) => Number(b.hasGuideSignal) - Number(a.hasGuideSignal)
-    || (b.views ?? -1) - (a.views ?? -1)
-    || (b.timestamp || 0) - (a.timestamp || 0);
+  const compareRank = (a, b) => (b.views ?? -1) - (a.views ?? -1)
+    || Number(b.hasGuideSignal) - Number(a.hasGuideSignal)
+    || (b.timestamp || 0) - (a.timestamp || 0)
+    || (a.url < b.url ? -1 : a.url > b.url ? 1 : 0);
   const eligible = rows.filter(row => !excluded.has(row.url)).sort(compareRank);
   const dated = eligible.filter(row => Number.isFinite(row.timestamp));
   const pool = dated.length ? dated : eligible;
@@ -136,8 +137,9 @@ export async function uploadIntakeToServer(hexIntakePath, sshHost = defaults.ssh
 
 async function discover(options, deps, now, report) {
   const searches = [
-    ['hex', 'bilibili', deps.fetchBilibiliHexVideos, {}], ['hex', 'youtube', deps.fetchYouTubeHexVideos, { now }],
-    ['rift', 'bilibili', deps.fetchBilibiliHexVideos, { keywords: riftKeywords.bilibili }],
+    ['hex', 'bilibili', deps.fetchBilibiliHexVideos, { maxPerKeyword: 40 }],
+    ['hex', 'youtube', deps.fetchYouTubeHexVideos, { now }],
+    ['rift', 'bilibili', deps.fetchBilibiliHexVideos, { keywords: riftKeywords.bilibili, maxPerKeyword: 40 }],
     ['rift', 'youtube', deps.fetchYouTubeHexVideos, { keywords: riftKeywords.youtube, now }],
   ];
   const found = { hex: [], rift: [] };

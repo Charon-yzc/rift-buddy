@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
     [ValidateRange(1, [int]::MaxValue)]
-    [int]$Limit = 8,
+    [int]$Limit = 50,
 
     [ValidateSet('codex', 'openai', 'none')]
     [string]$Llm = 'codex',

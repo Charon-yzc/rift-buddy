@@ -9,7 +9,7 @@ param(
 
     [Parameter(ParameterSetName = 'Install')]
     [ValidateRange(1, [int]::MaxValue)]
-    [int]$Limit = 8,
+    [int]$Limit = 50,
 
     [Parameter(ParameterSetName = 'Install')]
     [ValidateSet('codex', 'openai', 'none')]
@@ -66,7 +66,7 @@ $triggers = foreach ($time in ($Times | Select-Object -Unique)) {
     New-ScheduledTaskTrigger -Daily -At $today.Add($offset)
 }
 $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
-    -ExecutionTimeLimit (New-TimeSpan -Hours 1) -MultipleInstances IgnoreNew
+    -ExecutionTimeLimit (New-TimeSpan -Hours 3) -MultipleInstances IgnoreNew
 $currentUser = [Security.Principal.WindowsIdentity]::GetCurrent().Name
 $principal = New-ScheduledTaskPrincipal -UserId $currentUser -LogonType Interactive -RunLevel Limited
 

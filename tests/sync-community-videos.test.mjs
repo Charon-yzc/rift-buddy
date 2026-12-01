@@ -311,19 +311,35 @@ test('an undated copy cannot hide the date of a known stale video', () => {
   assert.deepEqual(posts.map(post => post.url), [undated.url]);
 });
 
-test('ranks recent videos by guide signal, views, then publication time', () => {
-  const rawVod = video(14, { title: '海克斯大乱斗7', publishedAt: date(1 / 24), views: 5 });
+test('ranks recent videos by views, guide signal, publication time and canonical URL', () => {
+  const rawVod = video(14, { title: '海克斯大乱斗7', publishedAt: date(1 / 24), views: 0 });
   const guide = video(15, { title: '海斗4.0人马套路教学', publishedAt: date(3), views: 18_000 });
   const stale = video(16, { title: '海斗攻略', publishedAt: date(15), views: 500_000 });
-  const popularVod = video(17, { title: '海克斯大乱斗8', views: 25_000 });
+  const popularVod = video(17, { title: '海克斯大乱斗8', views: 80_000 });
   const taggedGuide = video(18, { title: '海斗4.0人马', tags: ['Build'], publishedAt: date(14), views: 18_000 });
-  const describedGuide = video(19, { title: '海斗4.0薇恩', description: '讲解薇恩强化与出装', views: 500 });
-  const options = { hexVideos: [rawVod, stale, popularVod, taggedGuide, describedGuide, guide], now, maxAgeDays: 14 };
+  const describedGuide = video(19, { title: '海斗4.0薇恩', description: '讲解薇恩强化与出装', publishedAt: date(3), views: 18_000 });
+  const tiedVod = video(20, { title: '海克斯大乱斗9', publishedAt: date(0.5), views: 18_000 });
+  const unknownViews = video(21, { title: '海斗攻略', views: undefined });
+  const hexVideos = [rawVod, stale, popularVod, taggedGuide, describedGuide, tiedVod, unknownViews, guide];
+  const options = { hexVideos, now, maxAgeDays: 14 };
 
-  assert.deepEqual(selectRecentVideos({ ...options, limit: 1 }).map(post => post.url), [guide.url]);
+  assert.deepEqual(selectRecentVideos({ ...options, limit: 1 }).map(post => post.url), [popularVod.url]);
   assert.deepEqual(selectRecentVideos(options).map(post => post.url), [
-    guide.url, taggedGuide.url, describedGuide.url, popularVod.url, rawVod.url,
+    popularVod.url, guide.url, describedGuide.url, taggedGuide.url, tiedVod.url, rawVod.url, unknownViews.url,
   ]);
+});
+
+test('defaults to 50 videos with 30 Hex slots and fills unused slots from either track', () => {
+  const hexVideos = Array.from({ length: 50 }, (_, index) => video(100 + index));
+  const riftVideos = Array.from({ length: 50 }, (_, index) => video(200 + index));
+  const counts = options => {
+    const selected = selectRecentVideos({ now, ...options });
+    return ['hex', 'rift'].map(track => selected.filter(post => post.track === track).length);
+  };
+
+  assert.deepEqual(counts({ hexVideos, riftVideos }), [30, 20]);
+  assert.deepEqual(counts({ hexVideos: hexVideos.slice(0, 10), riftVideos }), [10, 40]);
+  assert.deepEqual(counts({ hexVideos, riftVideos: riftVideos.slice(0, 10) }), [40, 10]);
 });
 
 const sshHost = 'rift-buddy-data';
