@@ -57,12 +57,16 @@ test('renders signed radar provenance, evidence, stats and safe source actions',
  const html=renderHexRadar({data:syncedData});
  assert.match(html,/自动发现 \+ 当版数据核验 · 补丁 16\.23 · 共 4 条（区别于人工精选） · B站 1 · YouTube 1 · 数据组合 1 · 抖音 1/u);
  assert.equal(cards(html).length,4);
- const [backed,,trending,warning]=cards(html);
+ const [backed,combo,trending,warning]=cards(html);
  assert.match(backed,/src="\.\.\/data\/images\/champion\/Ahri\.png"/u);
  assert.match(backed,/hex-radar-source-tag">B站</u);
  assert.match(backed,/hex-radar-badge stat-backed">当版数据核验</u);
  assert.match(trending,/hex-radar-badge community-trending">社区热门</u);
  assert.match(warning,/hex-radar-badge conflict-warning">机制冲突警告</u);
+ assert.match(backed,/hex-radar-evidence-scope">单卡当版统计（1,234 局）</u);
+ assert.match(combo,/hex-radar-evidence-scope">当版双卡组合统计 · 「亲和之力 \+ 能量迸发」 · 组合局数未提供</u);
+ assert.match(trending,/hex-radar-evidence-scope">社区思路，暂缺当版统计</u);
+ assert.match(warning,/hex-radar-evidence-scope">当版双卡组合统计 · 「回归基本功 \+ 终极强化」 · 组合局数未提供</u);
  assert.match(backed,/data-action="augment-detail" data-id="1045".*augment\/1045\.png/u);
  assert.match(backed,/title="兰德里的折磨 &lt;测试&gt;".*item\/6653\.png/u);
  assert.equal((backed.match(/data-game-tooltip-kind="item"/gu)||[]).length,4);
@@ -82,6 +86,18 @@ test('renders signed radar provenance, evidence, stats and safe source actions',
 
  const invalidLinkData={...syncedData,communityRadar:{...radar,plays:[{...radar.plays[0],url:'https://example.com/'}]}};
  assert.doesNotMatch(renderHexRadar({data:invalidLinkData}),/data-action="link"/u);
+});
+
+test('names and escapes the only statistically backed augment in a multi-augment play',()=>{
+ const unsafeName='亲和之力 <img src=x onerror=alert(1)>';
+ const augments=data.augments.map(augment=>augment.id===1045?{...augment,name:unsafeName}:augment);
+ const play={...radar.plays[0],augmentIds:[1048,1045,1088],summary:'本版本有其中一项强化的统计。 留好魅惑。'};
+ const html=renderHexRadar({data:{...syncedData,augments,communityRadar:{...radar,plays:[play]}}});
+ assert.match(html,/hex-radar-badge stat-backed">单卡有当版统计</u);
+ assert.match(html,/hex-radar-evidence-scope">仅「亲和之力 &lt;img src=x onerror=alert\(1\)&gt;」有当版统计（1,234 局），其余搭配为社区思路</u);
+ assert.match(html,/hex-radar-summary">留好魅惑。</u);
+ assert.doesNotMatch(html,/本版本有其中一项强化的统计/u);
+ assert.doesNotMatch(html,/<img src=x onerror=alert\(1\)>/u);
 });
 
 test('matches hero names, Chinese aliases, titles, authors and augment names',()=>{

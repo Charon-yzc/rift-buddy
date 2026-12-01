@@ -6,6 +6,25 @@ import {scopeSlots} from './core/draft.mjs';
 import {resultCooperation} from './core/creative-plan.mjs';
 import {resultCounterplay,counterplayMemberJobs,partyCounterplayText} from './core/party-counterplay.mjs';
 import {partyCounterplayView} from './party-counterplay-view.mjs';
+import {SUBSTITUTE_CAPABILITY_LABELS} from './core/bp-substitutes.mjs';
+
+export function renderRoleSubstitutesView(substitutes, {role, unavailableName, interactive=false} = {}) {
+ if(!substitutes?.length)return '';
+ const position=role||substitutes[0].role;
+ const roleName=ROLES.find(r=>r.id===position)?.name||position;
+ const heading=[roleName,'同位置替补',unavailableName&&'替代 '+unavailableName].filter(Boolean).join(' · ');
+ const capabilities=tags=>tags.map(tag=>Object.hasOwn(SUBSTITUTE_CAPABILITY_LABELS,tag)?SUBSTITUTE_CAPABILITY_LABELS[tag]:tag).map(e).join('、');
+ const entries=substitutes.map(row=>{
+  const pairs=row.pairStats.map(pair=>`${e(pair.partnerName)} · ${e(pair.games)} 局 · 胜率 ${e(pair.winRate.toFixed(1))}%`).join('；');
+  const apply=interactive?button('apply-bp-substitute','采用','','quiet small',`data-role="${e(position)}" data-champion="${e(row.champion)}" aria-label="在本地${e(roleName)}位置采用${e(row.name)}"`):'';
+  return `<li><p><b>${e(row.name)}</b>${row.fromComfortPool?' <small class="badge green">常用池</small>':''}${apply}</p>
+ <p><b>保住</b> ${capabilities(row.keptCapabilities)||'暂无共同能力标签'}</p>
+ <p><b>变化</b> ${row.lostCapabilities.length?'需补足 '+capabilities(row.lostCapabilities):'已知能力均保留'}</p>
+ ${pairs?`<p><b>当前补丁同队样本</b> ${pairs}</p>`:''}
+ ${row.counterplayNote?`<p><b>反制提示</b> ${e(row.counterplayNote)}</p>`:''}</li>`;
+ }).join('');
+ return `<section class="callout role-substitutes" aria-label="同位置替补"><h4>${e(heading)}</h4><ol class="play-steps">${entries}</ol></section>`;
+}
 
 function baseResultMemberJobs(result,data){
  if(result.creativePlan)return result.creativePlan.ordered;

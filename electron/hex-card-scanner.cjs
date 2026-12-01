@@ -73,15 +73,16 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getG
 
  async function loadDeps(){
   if(depsCache)return depsCache;
-  const [matcher,ocr,tiers,autoMod,hudLayout]=await Promise.all([
+  const [matcher,ocr,tiers,autoMod,hudLayout,overlay]=await Promise.all([
    import('../services/hex-card-matcher.mjs'),
    import('../services/hex-card-ocr.mjs'),
    import('../src/core/hex-augment-tiers.mjs'),
    import('../src/core/hex-auto-session.mjs'),
    import('../src/core/hex-hud-layout.mjs'),
+   import('../src/hex-overlay.mjs'),
   ]);
   if(destroyed)throw Error('Hex scanner destroyed');
-  depsCache={matcher,ocr,tiers,autoMod,...hudLayout};
+  depsCache={matcher,ocr,tiers,autoMod,...hudLayout,hexOverlayState:overlay.hexOverlayState};
   if(!ocrWorker)ocrWorker=ocr.createPersistentOcrWorker();
   if(!autoSession)autoSession=autoMod.createHexAutoSession({closeConfirmFrames:3,autoCommitPick:false});
   return depsCache;
@@ -94,12 +95,13 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getG
   return templates;
  }
 
- function overlayBounds(geometry=null){
+ function overlayBounds(geometry=null,result=null){
   const game=getGameBounds();
   const display=screen.getDisplayMatching(game||screen.getPrimaryDisplay().bounds);
   const area=display.workArea;
   const anchor=game||area;
-  const height=Math.min(182,Math.max(134,Math.round(anchor.height*0.16)));
+  const hasNotes=result?.verdict?.incompleteOffers||result?.verdict?.cards.some(card=>card.radarMatch);
+  const height=Math.min(area.height,Math.min(182,Math.max(134,Math.round(anchor.height*0.16)))+(hasNotes?64:0));
   if(geometry?.normCentersX?.length===3&&Number.isFinite(geometry.normTitleY)){
    const c0=geometry.normCentersX[0]*anchor.width;
    const c1=geometry.normCentersX[1]*anchor.width;
@@ -124,7 +126,7 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getG
   overlayWanted=true;overlayManual=!!manual;
   lastResult=result;
   if(geometry)lastGeometry=geometry;
-  const bounds=overlayBounds(lastGeometry);
+  const bounds=overlayBounds(lastGeometry,result);
   if(!win||win.isDestroyed()){
    win=new BrowserWindow({
     ...bounds,frame:false,show:false,alwaysOnTop:true,skipTaskbar:true,focusable:false,resizable:false,transparent:true,
@@ -141,7 +143,7 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getG
     ready=true;
     if(win&&!win.isDestroyed()&&overlayWanted&&lastResult&&(overlayManual||(ctx.active&&ctx.foreground))){
      win.setAlwaysOnTop(true,'screen-saver');
-     win.webContents.send('hex-scan-update',lastResult);
+     win.webContents.send('hex-scan-update',depsCache.hexOverlayState(lastResult));
      win.showInactive();
     }
    });
@@ -152,7 +154,7 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getG
   }
   win.setBounds(bounds);
   win.setAlwaysOnTop(true,'screen-saver');
-  if(ready){win.webContents.send('hex-scan-update',lastResult);win.showInactive();}
+  if(ready){win.webContents.send('hex-scan-update',depsCache.hexOverlayState(lastResult));win.showInactive();}
  }
 
  function hideOverlay(){
@@ -181,6 +183,11 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getG
    const game=getGameBounds();
    const area=screen.getDisplayMatching(game||screen.getPrimaryDisplay().bounds).workArea;
    const bounds=computeHexHudBounds(plan.ownedAugments.length,plan.items.length,game||area,area);
+   // One hint fits the layout's existing padding. Reserve one more line when both are visible.
+   if(plan.nextItem&&plan.cue){
+    bounds.height=Math.min(bounds.height+20,Math.max(200,Math.round(area.height*0.56)),area.height);
+    bounds.y=Math.min(bounds.y,area.y+area.height-bounds.height);
+   }
    if(!hudWin||hudWin.isDestroyed()){
     hudWin=new BrowserWindow({
      ...bounds,frame:false,show:false,alwaysOnTop:true,skipTaskbar:true,focusable:false,resizable:false,transparent:true,
@@ -474,7 +481,7 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getG
   win=null;ready=false;hudWin=null;hudReady=false;
  }
 
- ipcMain.handle('hex-scan-bootstrap',()=>lastResult);
+ ipcMain.handle('hex-scan-bootstrap',()=>lastResult&&depsCache.hexOverlayState(lastResult));
  ipcMain.handle('hex-hud-bootstrap',()=>lastHud);
  ipcMain.handle('hex-scan-close',()=>{hideOverlay();return true;});
  ipcMain.handle('hex-scan-rescan',()=>scan({show:true}));
@@ -490,7 +497,10 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getG
    ?depsCache.tiers.evaluateHexOffers({data:getData(),hero,offers,owned})
    :lastResult.verdict;
   lastResult={...lastResult,owned,verdict};
-  if(ready&&win?.isVisible())win.webContents.send('hex-scan-update',lastResult);
+  if(ready&&win?.isVisible()){
+   win.setBounds(overlayBounds(lastGeometry,lastResult));
+   win.webContents.send('hex-scan-update',depsCache.hexOverlayState(lastResult));
+  }
  }
  ipcMain.handle('hex-scan-pick',async(event,id)=>{
   if(!isSender(event,win)||!win.isVisible()||!lastResult?.verdict?.cards?.some(card=>card.id===id))return false;

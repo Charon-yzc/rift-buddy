@@ -11,6 +11,7 @@ const STATISTICAL_LIMIT = 160;
 const ENTITY_LIMIT = 6;
 const DAY_MS = 86_400_000;
 const STAT_SOURCE = 'Mayhem:Meta';
+const STATISTICAL_SUMMARY = '基于本版本的强化组合统计。';
 const STAT_CLAIM = /[%％]|百分之|胜率|登场率|选取率|禁用率|样本量|\b(?:win|pick|play|ban)[\s-]*rate\b/iu;
 const VERIFICATION_SUMMARIES = {
   'conflict-warning': '回归基本功会禁用终极技能，与所列终极强化冲突。',
@@ -74,6 +75,43 @@ function matchedStats(record, augmentIds) {
   return best ? { source: STAT_SOURCE, kind: 'augment', ...best, delta: round2(best.delta) } : null;
 }
 
+export function getRadarEvidenceAugmentIds(play, data) {
+  if (play?.evidenceTier === 'conflict-warning') return [];
+  const stats = play?.stats;
+  const augmentIds = list(play?.augmentIds);
+  if (stats?.kind === 'augment' && augmentIds.includes(stats.augmentId)) return [stats.augmentId];
+  if (stats?.kind !== 'combo' || augmentIds.length < 2) return [];
+  if (augmentIds.length === 2) return augmentIds.slice();
+
+  // Signed combo stats omit their pair IDs. Recover them only from an exact, unique match.
+  const record = validHexAugmentStats(data?.hexBuilds?.[play.hero]?.augmentStats, play.hero, data?.patch);
+  const matches = list(record?.combos).filter(({ a, b, winRate, delta, pickRate }) =>
+    augmentIds.includes(a) && augmentIds.includes(b) &&
+    winRate === stats.winRate && delta === stats.delta && pickRate === stats.pickRate);
+  return matches.length === 1 ? [matches[0].a, matches[0].b] : [];
+}
+
+export function describeRadarEvidenceScope(play, data) {
+  if (play?.evidenceTier === 'conflict-warning') return '机制冲突警告';
+  const stats = play?.stats;
+  const augmentName = id => trimmed(list(data?.augments).find(augment => augment?.id === id)?.name) || `强化 #${id}`;
+  if (stats?.kind === 'combo') {
+    const pair = getRadarEvidenceAugmentIds(play, data);
+    const pairLabel = pair.length ? `「${pair.map(augmentName).join(' + ')}」` : '具体组合未标明';
+    const sample = stats.games == null ? '组合局数未提供' : `${stats.games.toLocaleString('zh-CN')} 局`;
+    return `当版双卡组合统计 · ${pairLabel} · ${sample}`;
+  }
+  if (stats?.kind === 'augment') {
+    const augmentIds = list(play.augmentIds);
+    const sample = stats.games == null ? '局数未提供' : `${stats.games.toLocaleString('zh-CN')} 局`;
+    if (augmentIds.length > 1) {
+      return `仅「${augmentName(stats.augmentId)}」有当版统计（${sample}），其余搭配为社区思路`;
+    }
+    if (augmentIds.length === 1) return `单卡当版统计（${sample}）`;
+  }
+  return '社区思路，暂缺当版统计';
+}
+
 function gameplayNote(value, title) {
   const note = trimmed(value);
   if (!note || note === title) return '';
@@ -83,6 +121,15 @@ function gameplayNote(value, title) {
     .join('').trim();
   if (clean === title || STAT_CLAIM.test(clean)) return '';
   return clean.slice(0, 140).replace(/[\uD800-\uDBFF]$/u, '').trimEnd();
+}
+
+export function getRadarGameplayNote(play) {
+  const summary = trimmed(play?.summary);
+  if (play?.evidenceTier === 'conflict-warning' || summary === STATISTICAL_SUMMARY) return '';
+  for (const label of VERIFICATION_LABELS) {
+    if (summary.startsWith(label)) return gameplayNote(summary.slice(label.length), play?.title);
+  }
+  return gameplayNote(summary, play?.title);
 }
 
 function verifyCandidate(candidate, data, cutoff, roster, catalog) {
@@ -143,7 +190,7 @@ export function generateStatisticalHexPlays(data, { hexItemStats = null, maxPerH
         title: `${trimmed(catalog.get(a).name) || a} + ${trimmed(catalog.get(b).name) || b}`,
         author: STAT_SOURCE, url: record.sourceUrl, publishedAt: timestamp(dateMillis(record.fetchedAt)), views: null,
         augmentIds: [a, b], itemIds: core.slice(), kind: 'combo', evidenceTier: 'stat-backed',
-        stats: comboStats(combo), summary: '基于本版本的强化组合统计。',
+        stats: comboStats(combo), summary: STATISTICAL_SUMMARY,
       });
     }
   }

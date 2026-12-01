@@ -3,7 +3,10 @@ import test from 'node:test';
 import { prepareCuratedCommunityCandidates } from '../scripts/collect-server-community-radar.mjs';
 import {
   buildCommunityRadar,
+  describeRadarEvidenceScope,
   generateStatisticalHexPlays,
+  getRadarEvidenceAugmentIds,
+  getRadarGameplayNote,
   isAllowedCommunityUrl,
   validateCommunityRadar,
   verifyCommunityCandidate,
@@ -128,6 +131,34 @@ test('marks a recent post without matching stats as community-trending', () => {
   assert.equal(play.stats, null);
 });
 
+test('attributes a multi-augment play to the exact backed augment', () => {
+  const displayData = { ...data, augments: [...data.augments, { id: 1152, name: '钢化你心' }] };
+  const play = {
+    hero: 'Sett', augmentIds: [1045, 1048, 1088, 1152, 3018], evidenceTier: 'stat-backed',
+    stats: { source: 'Mayhem:Meta', kind: 'augment', augmentId: 1152, winRate: 60.61, delta: 5, pickRate: 9, games: 2041 },
+  };
+  assert.deepEqual(getRadarEvidenceAugmentIds(play, displayData), [1152]);
+  assert.equal(describeRadarEvidenceScope(play, displayData), '仅「钢化你心」有当版统计（2,041 局），其余搭配为社区思路');
+  assert.equal(describeRadarEvidenceScope({ ...play, augmentIds: [1152] }, displayData), '单卡当版统计（2,041 局）');
+  assert.equal(describeRadarEvidenceScope({ ...play, evidenceTier: 'conflict-warning' }, displayData), '机制冲突警告');
+  assert.equal(describeRadarEvidenceScope({ ...play, stats: null }, displayData), '社区思路，暂缺当版统计');
+});
+
+test('names a signed combo pair only when its exact identity can be recovered', () => {
+  const play = verifyCommunityCandidate(candidate({ augmentIds: [1088, 1048, 1045] }), data, { now });
+  const exactScope = '当版双卡组合统计 · 「Augment 1045 + Augment 1048」 · 组合局数未提供';
+  assert.deepEqual(getRadarEvidenceAugmentIds(play, data), [1045, 1048]);
+  assert.equal(describeRadarEvidenceScope(play, data), exactScope);
+  assert.equal(describeRadarEvidenceScope({ ...play, augmentIds: [1045, 1048] }, { ...data, hexBuilds: {} }), exactScope);
+
+  const [combo] = data.hexBuilds.Ahri.augmentStats.combos;
+  const ambiguous = { ...data, hexBuilds: { Ahri: { augmentStats: augmentStats('Ahri', [combo, { ...combo, b: 1088 }]) } } };
+  for (const unavailable of [ambiguous, { ...data, patch: '16.22' }, { ...data, hexBuilds: {} }]) {
+    assert.deepEqual(getRadarEvidenceAugmentIds(play, unavailable), []);
+    assert.equal(describeRadarEvidenceScope(play, unavailable), '当版双卡组合统计 · 具体组合未标明 · 组合局数未提供');
+  }
+});
+
 test('keeps the verification label and only clean gameplay sentences', () => {
   const note = '先用控制技能留人，再接队友的伤害。';
   const base = '本版本有此强化组合的统计。';
@@ -142,6 +173,16 @@ test('keeps the verification label and only clean gameplay sentences', () => {
   const bounded = verifyCommunityCandidate(candidate({ summary: longNote }), data, { now }).summary;
   assert.equal(bounded, base + ' ' + longNote.slice(0, 140));
   assert.ok(bounded.length <= 240);
+});
+
+test('extracts only the gameplay note from a radar summary', () => {
+  const note = '先用控制技能留人，再接队友的伤害。';
+  const play = verifyCommunityCandidate(candidate({ summary: note }), data, { now });
+  assert.equal(getRadarGameplayNote(play), note);
+  assert.equal(getRadarGameplayNote({ ...play, evidenceTier: 'conflict-warning' }), '');
+  assert.equal(getRadarGameplayNote(generateStatisticalHexPlays(data)[0]), '');
+  const noNote = verifyCommunityCandidate(candidate({ augmentIds: [1088] }), data, { now });
+  assert.equal(getRadarGameplayNote(noNote), '');
 });
 
 for (const [reason, overrides] of [

@@ -4,7 +4,7 @@ import game from '../data/game.json' with {type:'json'};
 import hexBuilds from '../data/hex-builds.json' with {type:'json'};
 import {parseHexAugmentStats} from '../services/hex-pool-sources.mjs';
 import {validHexAugmentStats,mergeHexPoolEvidence} from '../src/core/hex-pool-evidence.mjs';
-import {hexHeroAugmentTiers,hexAdaptiveCombos,evaluateHexOffers,buildHexOwnedEquipmentPlan} from '../src/core/hex-augment-tiers.mjs';
+import {hexHeroAugmentTiers,hexAdaptiveCombos,evaluateHexOffers,buildHexOwnedEquipmentPlan,matchHexRadarOffers} from '../src/core/hex-augment-tiers.mjs';
 import {hexChampionStatistics} from '../src/core/hex-champion-statistics.mjs';
 import {hexAugmentStatistics} from '../src/core/hex-augment-statistics.mjs';
 import {hexDraftView} from '../src/hex-draft-view.mjs';
@@ -82,6 +82,114 @@ test('hexAdaptiveCombos stays strictly current-patch by default and evaluateHexO
  assert.deepEqual(verdict.ownedAugments.map(a=>a.id),[1004]);
 });
 
+test('partial offers keep card facts while deferring first choice and reroll',()=>{
+ const one=evaluateHexOffers({data,hero:'Ahri',offers:[1156,'1156']});
+ assert.equal(one.incompleteOffers,true);
+ assert.equal(one.bestId,null);
+ assert.equal(one.rerollSuggested,false);
+ assert.equal(one.cards[0].recommended,false);
+ assert.ok(one.cards[0].keyItems.some(item=>item.id===3089&&item.signature));
+ assert.equal(one.summary,'仅识别到 1/3 张候选，请补全其余选项后再比较首选');
+
+ const two=evaluateHexOffers({data,hero:'Ahri',offers:[1156,1011],owned:[1004]});
+ assert.equal(two.incompleteOffers,true);
+ assert.equal(two.bestId,null);
+ assert.equal(two.rerollSuggested,false);
+ assert.ok(two.cards.every(card=>!card.recommended));
+ assert.equal(two.cards[1].tierLabel,'冲突');
+ assert.match(two.summary,/冲突.*仅识别到 2\/3 张候选.*补全/u);
+
+ const complete=evaluateHexOffers({data,hero:'Ahri',offers:[1156,1011,1048],owned:[1004]});
+ assert.equal(complete.incompleteOffers,false);
+ assert.ok(complete.bestId);
+ assert.deepEqual(complete.cards.filter(card=>card.recommended).map(card=>card.id),[complete.bestId]);
+});
+
+const radarPlay={
+ hero:'Ahri',title:'法师冷却路线',source:'bilibili',url:'https://www.bilibili.com/video/BV12vWG6gEY9',
+ augmentIds:[1156,1068,1030],itemIds:[3089],evidenceTier:'stat-backed',
+ summary:'本版本有其中一项强化的统计。 留好控制技能再进场。',
+ stats:{kind:'augment',augmentId:1156,winRate:61.9,delta:7.7,pickRate:8.1,games:1200,source:'Mayhem:Meta'},
+};
+
+test('radar match prefers an owned partner with exact evidence and never changes the score',()=>{
+ const single={...radarPlay,title:'单卡参考',augmentIds:[1156]};
+ const otherHero={...radarPlay,hero:'Lux'};
+ const radar={patch:data.patch,plays:[otherHero,single,radarPlay]};
+ const current={...data,communityRadar:radar};
+ const input={hero:'Ahri',offerId:1156};
+ assert.equal(matchHexRadarOffers({data:current,...input,ownedIds:[1156]}).completesCombo,false);
+ assert.equal(matchHexRadarOffers({data:{...current,communityRadar:{...radar,patch:'16.21'}},...input}),null);
+ const match=matchHexRadarOffers({data:current,...input,ownedIds:[1068,1156]});
+ assert.equal(match.title,radarPlay.title);
+ assert.equal(match.completesCombo,true);
+ assert.deepEqual(match.matchedOwnedIds,[1068]);
+ assert.match(match.evidenceScope,/仅「.+」有当版统计（1,200 局），其余搭配为社区思路/u);
+ const args={hero:'Ahri',offers:[1156],owned:[1068]};
+ const card=evaluateHexOffers({data:current,...args}).cards[0];
+ assert.equal(card.score,evaluateHexOffers({data,...args}).cards[0].score);
+ assert.equal(card.radarMatch.title,radarPlay.title);
+ assert.ok(card.synergies.includes('社区套路成型「法师冷却路线」'));
+
+ const ultPlay={...radarPlay,augmentIds:[1011,1068],stats:null,evidenceTier:'community-trending'};
+ const conflicting=evaluateHexOffers({
+  data:{...data,communityRadar:{patch:data.patch,plays:[ultPlay]}},hero:'Ahri',offers:[1011],owned:[1068,1004],
+ }).cards[0];
+ assert.equal(conflicting.radarMatch.completesCombo,true);
+ assert.equal(conflicting.tierLabel,'冲突');
+ assert.ok(conflicting.synergies.every(note=>!note.includes('套路成型')));
+});
+
+test('item hints use exact first-item samples and keep core-build rates off individual items',()=>{
+ const firstItems=[{id:4646,winRate:50.8,games:7858},{id:3089,winRate:53.5,games:920}];
+ const coreBuilds=[{items:[4646,3157,3089],winRate:77,games:120}];
+ const hexItemStats={patch:data.patch,champions:{Ahri:{firstItems,coreBuilds}}};
+ const current={...data,hexItemStats,communityRadar:{patch:data.patch,plays:[radarPlay]}};
+ const args={hero:'Ahri',offers:[1156],owned:[1068]};
+ const card=evaluateHexOffers({data:current,...args}).cards[0];
+ const cap=card.keyItems.find(item=>item.id===3089);
+ assert.equal(cap.winRate,53.5);
+ assert.equal(cap.games,920);
+ assert.equal(card.keyItems.find(item=>item.id===3157).winRate,undefined);
+ assert.equal(card.nextItemHint.id,3089);
+ assert.equal(card.nextItemHint.winRate,53.5);
+
+ const plan=buildHexOwnedEquipmentPlan({data:current,hero:'Ahri',owned:[1068,1156]});
+ assert.equal(plan.nextItem.id,3089);
+ assert.equal(plan.nextItem.games,920);
+ assert.match(plan.nextItem.reason,/适配已选/u);
+ assert.equal(plan.cue,'留好控制技能再进场。');
+
+ const radarHint=evaluateHexOffers({data:current,hero:'Ahri',offers:[1068]}).cards[0].nextItemHint;
+ assert.deepEqual(radarHint,{id:3089,name:current.items[3089].name,winRate:53.5,games:920,reason:'社区套路「法师冷却路线」装备参考'});
+ const radarPlan=buildHexOwnedEquipmentPlan({data:current,hero:'Ahri',owned:[1068]});
+ assert.deepEqual(radarPlan.nextItem,radarHint);
+
+ const ultPlay={...radarPlay,augmentIds:[1068,1011],stats:null,evidenceTier:'community-trending'};
+ const unsafeRadar={...current,communityRadar:{patch:data.patch,plays:[ultPlay]}};
+ const unsafeOffer=evaluateHexOffers({data:unsafeRadar,hero:'Ahri',offers:[1068],owned:[1011,1004]}).cards[0];
+ assert.equal(unsafeOffer.nextItemHint.id,4646);
+ assert.ok(unsafeOffer.synergies.every(note=>!note.includes('套路成型')));
+ const unsafePlan=buildHexOwnedEquipmentPlan({data:unsafeRadar,hero:'Ahri',owned:[1068,1004]});
+ assert.equal(unsafePlan.nextItem.id,4646);
+ assert.equal(unsafePlan.cue,null);
+
+ const conflict=buildHexOwnedEquipmentPlan({data:current,hero:'Ahri',owned:[1004,1011,1068]});
+ assert.match(conflict.cue,/冲突/u);
+
+ const coreOnly={...current,hexItemStats:{...hexItemStats,champions:{Ahri:{firstItems:[],coreBuilds}}}};
+ const coreHint=buildHexOwnedEquipmentPlan({data:coreOnly,hero:'Ahri',owned:[1156]}).nextItem;
+ assert.equal(coreHint.id,3089);
+ assert.equal(coreHint.winRate,null);
+ assert.equal(coreHint.games,null);
+
+ const stale={...current,hexItemStats:{...hexItemStats,patch:'16.21'},communityRadar:{...current.communityRadar,patch:'16.21'}};
+ assert.equal(evaluateHexOffers({data:stale,...args}).cards[0].nextItemHint,null);
+ const stalePlan=buildHexOwnedEquipmentPlan({data:stale,hero:'Ahri',owned:[1156]});
+ assert.equal(stalePlan.nextItem,null);
+ assert.equal(stalePlan.cue,null);
+});
+
 test('parseHexAugmentStats extracts real combos, evaluateHexOffers computes hero+global dual win rates, and buildHexOwnedEquipmentPlan adapts items',()=>{
  const table={
   title:'All Augments',
@@ -120,6 +228,14 @@ test('parseHexAugmentStats extracts real combos, evaluateHexOffers computes hero
  assert.equal(round2.cards[1].comboStat.scope,'global');
  assert.equal(round2.cards[1].comboStat.winRate,61.2);
  assert.equal(round2.cards[2].comboStat,null);
+
+ const partial=evaluateHexOffers({data:next,hero:'Ahri',offers:[1156],owned:[1068]});
+ assert.equal(partial.bestId,null);
+ assert.equal(partial.cards[0].recommended,false);
+ assert.equal(partial.cards[0].tier,'S');
+ assert.equal(partial.cards[0].delta,7.7);
+ assert.equal(partial.cards[0].games,1200);
+ assert.equal(partial.cards[0].comboStat.winRate,72.53);
 
  // Top-right HUD owned equipment plan adapts to owned Wooglet's Witchcap (1156)
  const hudPlan=buildHexOwnedEquipmentPlan({data:next,hero:'Ahri',owned:[1068,1156]});

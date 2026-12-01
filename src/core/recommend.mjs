@@ -10,7 +10,7 @@ import {comboLoadout,loadoutOptions,LOADOUTS,RUNE_PLANS,SKILL_PLANS} from './loa
 import {generateCreativeTrios} from './creative-trios.mjs';
 import {creativePlanMatches,creativeMemberCombo,validateCreativePlan,creativePlanId,resultCooperation} from './creative-plan.mjs';
 import {createRankedMatchupIndex} from './ranked-statistics.mjs';
-import {createPartyCounterplay,PARTY_COUNTERPLAY_PATCH} from './party-counterplay.mjs';
+import {createPartyCounterplay} from './party-counterplay.mjs';
 import {createCooperationGraph,cooperationPlan} from './cooperation.mjs';
 import {reviewedCatalogEntry} from './mechanic-review.mjs';
 import {createPairStatisticsIndex} from './pair-statistics.mjs';
@@ -258,12 +258,14 @@ function completePartyPlan(entry,slots,context){
  const plan=cooperationPlan(members,context.cooperationGraph,{...context.play,catalogStatus:context.catalogStatus,catalogReviewPatch:context.patch});
  return plan?{...entry,adaptive:plan,trio:null,duo:null}:entry;
 }
+const canRefreshCounterplay=(enemies,patch)=>Array.isArray(enemies)&&enemies.length>0&&typeof patch==='string'&&/^\d+\.\d+$/.test(patch);
+
 function attachPartyCounterplay(entry,scope,champions,enemies,patch){
  if(scope==='solo'||entry.creativePlan)return entry;
  const execution=resultCooperation(entry),authored=comboMembers(entry.trio||entry.duo);
- if(execution?.historicalNeutral||patch!==PARTY_COUNTERPLAY_PATCH)return entry;
+ if(execution?.historicalNeutral||!canRefreshCounterplay(enemies,patch))return entry;
  const members=execution?.members||(authored.length?authored:entry.creative?.members||scopeSlots(entry.slots,scope==='bot'?'bot':'party').filter(m=>m.champion));
- const counterplay=createPartyCounterplay(members,enemies,champions);
+ const counterplay=createPartyCounterplay(members,enemies,champions,{patch});
  return counterplay?{...entry,counterplay}:entry;
 }
 function summaryCombo(entry){
@@ -370,10 +372,16 @@ export function recommend({slots,champions,style='fun',excluded=[],publicBans=[]
   const ownContext=scope==='context'&&group.length===1&&creativePlan?.editableTargets?.length===1&&creativePlan.editableTargets[0]===group[0].role;
   if(creativePlanMatches(creativePlan,slots)&&creativePlan.members.every(m=>(ownContext?slots:group).some(s=>s.role===m.role))&&(!g.adaptive||g.adaptive.members.length<=creativePlan.members.length)){
    let plan=validateCreativePlan(creativePlan,slots);
-   const counterplay=context.patch===PARTY_COUNTERPLAY_PATCH&&!plan.shared?.historicalNeutral&&!plan.cooperation?.historicalNeutral?createPartyCounterplay(plan.members,visibleEnemies,champions):null;
    // Offer the current public conditions as a new candidate. The accepted
    // input object and its original skill/stage text remain untouched.
-   if(counterplay&&JSON.stringify(counterplay)!==JSON.stringify(plan.counterplay)){plan={...plan,counterplay};plan.id=creativePlanId(plan);plan=validateCreativePlan(plan,slots);}
+   if(canRefreshCounterplay(visibleEnemies,context.patch)&&!plan.shared?.historicalNeutral&&!plan.cooperation?.historicalNeutral){
+    const counterplay=createPartyCounterplay(plan.members,visibleEnemies,champions,{patch:context.patch});
+    if(JSON.stringify(counterplay)!==JSON.stringify(plan.counterplay??null)){
+     plan={...plan,counterplay:counterplay??undefined};
+     plan.id=creativePlanId(plan);
+     plan=validateCreativePlan(plan,slots);
+    }
+   }
    const cooperation=['cooperation','shared'].includes(plan.archetype),curated=plan.archetype==='curated',original=curated?creativeMemberCombo(plan,plan.members[0].champion,plan.members[0].role):null;
    // Accepted picks are locked for the next search. That must not grant new
    // replacement permissions to friends who were fixed before the search.

@@ -1,4 +1,4 @@
-import {generateStatisticalHexPlays,isAllowedCommunityUrl} from './core/community-radar.mjs';
+import {describeRadarEvidenceScope,generateStatisticalHexPlays,getRadarGameplayNote,isAllowedCommunityUrl} from './core/community-radar.mjs';
 import {COMMUNITY_RADAR_SOURCE_LABELS,formatCommunityRadarSourceCounts} from './core/data-channels-status.mjs';
 import {matchesSearch} from './core/rules.mjs';
 import {asset,escape as e,formatNumber,icon,portrait} from './ui.mjs';
@@ -6,7 +6,6 @@ import {asset,escape as e,formatNumber,icon,portrait} from './ui.mjs';
 const evidenceLabels={
  'stat-backed':'当版数据核验',
  'community-trending':'社区热门',
- 'conflict-warning':'机制冲突警告',
 };
 const searchLabel='搜索英雄、套路或强化';
 const pct=value=>value.toFixed(2)+'%';
@@ -34,26 +33,34 @@ function statsStrip({winRate,delta,pickRate,games}){
  </div>`;
 }
 
-function playCard(play,hero,augments,items){
- const itemIcons=(play.itemIds||[]).filter(id=>items?.[id]).slice(0,4).map(id=>{
-  const {name}=items[id];
+function playCard(play,hero,augments,data){
+ const itemIcons=(play.itemIds||[]).filter(id=>data.items?.[id]).slice(0,4).map(id=>{
+  const {name}=data.items[id];
   return `<span title="${e(name)}">${asset('item',id,name)}</span>`;
  }).join('');
  const metadata=[play.author,play.publishedAt?.slice(0,10),play.views!=null?`${formatNumber(play.views)} 次观看`:null]
   .filter(Boolean).map(e).join(' · ');
  const sourceLink=isAllowedCommunityUrl(play.url)
   ?`<button type="button" class="btn quiet small" data-action="link" data-url="${e(play.url)}">原帖/视频</button>`:'';
+ const scope=describeRadarEvidenceScope(play,data);
+ const warning=play.evidenceTier==='conflict-warning';
+ const partialBacking=play.evidenceTier==='stat-backed'&&play.augmentIds.length>(play.stats.kind==='combo'?2:1);
+ const badge=partialBacking?(play.stats.kind==='combo'?'双卡有当版统计':'单卡有当版统计'):evidenceLabels[play.evidenceTier];
+ const note=warning?play.summary:getRadarGameplayNote(play);
+ // A conflict warning can still carry statistics for a single augment or pair.
+ const statsScope=warning&&play.stats?describeRadarEvidenceScope({...play,evidenceTier:undefined},data):scope;
 
  return `<article class="hex-radar-card">
   <header class="hex-radar-head">
    <div class="hex-rank-name">${portrait(hero,'sm')}<b>${e(hero.name)}</b></div>
    <span class="hex-radar-source-tag">${e(COMMUNITY_RADAR_SOURCE_LABELS[play.source])}</span>
-   <span class="hex-radar-badge ${e(play.evidenceTier)}">${e(evidenceLabels[play.evidenceTier])}</span>
+   <span class="hex-radar-badge ${e(play.evidenceTier)}">${e(warning?scope:badge)}</span>
   </header>
   <h3 class="hex-radar-title">${e(play.title)}</h3>
-  <p class="hex-radar-summary">${e(play.summary)}</p>
+  ${note?`<p class="hex-radar-summary">${e(note)}</p>`:''}
   ${augments.length?`<div class="hex-rank-aug-chips">${augments.map(augmentChip).join('')}</div>`:''}
   ${itemIcons?`<div class="hex-radar-items" aria-label="装备">${itemIcons}</div>`:''}
+  ${!warning||play.stats?`<p class="hex-radar-summary hex-radar-evidence-scope">${e(statsScope)}</p>`:''}
   ${play.stats?statsStrip(play.stats):''}
   <footer class="hex-radar-foot">
    ${metadata?`<span class="hex-radar-meta">${metadata}</span>`:''}
@@ -85,7 +92,7 @@ export function renderHexRadar({data,query='',source='all',statOnly=false}){
   const playAugments=play.augmentIds.map(id=>augments.get(id)).filter(Boolean);
   if(!matchesSearch(hero,needle)&&![play.title,play.author,...playAugments.map(augment=>augment.name)]
    .some(value=>value?.toLowerCase().includes(needle)))return '';
-  return playCard(play,hero,playAugments,data.items);
+  return playCard(play,hero,playAugments,data);
  }).join('');
 
  return `<p class="hex-rank-source hex-radar-provenance">${provenance}</p>`+

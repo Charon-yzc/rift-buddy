@@ -34,10 +34,17 @@ function render(value){
  const itemsHtml=(value.items||[]).map(item=>`<div class="hud-item ${item.signature?'is-sig':''}" title="${e(item.name)}${item.fromAugmentName?' · 适配 '+e(item.fromAugmentName):''}">
   <img src="${e(imgSrc('item',item.id))}" alt="${e(item.name)}">
  </div>`).join('');
+ const next=value.nextItem;
+ const firstItemStats=Number.isFinite(next?.winRate)&&Number.isSafeInteger(next?.games)
+  ?`首件 ${next.winRate.toFixed(1)}% · ${next.games.toLocaleString('zh-CN')} 局`:'';
 
  root.innerHTML=`<section class="hud-card">
   <header class="hud-head"><span>已选海克斯 · ${owned.length}</span><button type="button" class="hud-control" data-action="clear">清空</button></header>
   <div class="hud-augs">${augsHtml}</div>
+  ${next||value.cue?`<div class="hud-hints">
+   ${next?`<div class="hud-next" title="${e(next.reason)}"><span>下一件推荐</span><img src="${e(imgSrc('item',next.id))}" alt=""><b>${e(next.name)}</b>${firstItemStats?`<small>${e(firstItemStats)}</small>`:''}</div>`:''}
+   ${value.cue?`<p class="hud-cue" title="${e(value.cue)}">${e(value.cue)}</p>`:''}
+  </div>`:''}
   ${itemsHtml?`<div class="hud-gear">
    <span class="hud-gear-label">适配装备</span>
    <div class="hud-items">${itemsHtml}</div>

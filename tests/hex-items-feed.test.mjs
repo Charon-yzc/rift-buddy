@@ -8,6 +8,8 @@ import {createHexItemsFeedSync,fetchHexItemsFeed,HEX_ITEMS_FEED_PATH,loadCachedH
 import {publishHexItemsFeed} from '../services/hex-items-publish.mjs';
 import {buildServerDataHealth} from '../services/server-data-health.mjs';
 import {buildDataChannelsSummary} from '../src/core/data-channels-status.mjs';
+import {HEX_DATA_PENDING,isCurrentHexData} from '../src/core/hex-data-current.mjs';
+import {renderHexAdvice} from '../src/hex-view.mjs';
 
 const publishedAt='2026-11-30T16:00:00.000Z';
 const clock=()=>publishedAt;
@@ -84,6 +86,14 @@ test('signed hex-items feed round-trips, caches offline, rejects tampering/downg
  assert.equal(updated,1);
  assert.equal(data.hexItemStats.champions.Ahri.coreBuilds[0].items.join('-'),'6655-4646-4645');
 
+ assert.equal(isCurrentHexData(data),false);
+ const advice=renderHexAdvice({data,hero:'Ahri',round:{context:'test-round',revision:2}});
+ assert.match(advice,/<section class="hex-player-advice"[^>]*data-hex-context="test-round" data-hex-revision="2"/u);
+ assert.ok(advice.includes(HEX_DATA_PENDING));
+ assert.match(advice,/热门出装胜率 · Mayhem:Meta 16\.23/u);
+ assert.match(advice,/热门首件[\s\S]*卢登的配枪[\s\S]*53\.5%[\s\S]*7677 局/u);
+ assert.match(advice,/核心出装组合[\s\S]*item\/6655\.png[\s\S]*item\/4646\.png[\s\S]*item\/4645\.png[\s\S]*53\.6%[\s\S]*938 局/u);
+
  const restored=await loadCachedHexItemsFeed(localRoot,game,{keys});
  assert.equal(restored.champions.Ahri.firstItems[0].games,7677);
 
@@ -109,4 +119,19 @@ test('signed hex-items feed round-trips, caches offline, rejects tampering/downg
  assert.ok(rows.filter(r=>r.id!=='community-radar').every(r=>r.state==='ok'));
  assert.match(rows.find(r=>r.id==='hex-items').detail,/1 位英雄/);
  assert.match(rows.find(r=>r.id==='builds-scopes').detail,/韩国翡翠及以上/);
+});
+
+test('Hex advice keeps the pending notice when current item stats are unavailable',()=>{
+ const {game,champions}=fixture();
+ const pending=`<p class="bottom-note">${HEX_DATA_PENDING}</p>`;
+ const hexItemStats={patch:game.patch,champions};
+ assert.equal(renderHexAdvice({data:game,hero:'Ahri'}),pending);
+ assert.equal(renderHexAdvice({data:{...game,hexItemStats:{...hexItemStats,patch:'16.22'}},hero:'Ahri'}),pending);
+ assert.equal(renderHexAdvice({data:{...game,hexItemStats},hero:'Lux'}),pending);
+ assert.equal(renderHexAdvice({data:{...game,hexItemStats}}),pending);
+
+ const items={...game.items,4645:{...game.items[4645],inStore:false}};
+ const advice=renderHexAdvice({data:{...game,items,hexItemStats},hero:'Ahri'});
+ assert.match(advice,/热门首件[\s\S]*7677 局/u);
+ assert.doesNotMatch(advice,/核心出装组合|938 局/u);
 });

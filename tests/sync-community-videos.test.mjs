@@ -398,11 +398,11 @@ test('sync discovers both tracks, refines transcribed plays, revalidates stores,
   previousData.patch = '16.22';
   previousData.champions.find(hero => hero.id === 'Diana').mechanics.engage.knockup = true;
   const existingHex = hexPost(21);
-  const previousCombo = (number, heroes) => makeTranscriptRiftCombo({
-    post: video(number), heroes, itemIds: [3031], tags: ['控制链'],
+  const previousCombo = (number, heroes, excerpt) => makeTranscriptRiftCombo({
+    post: video(number), heroes, itemIds: [3031], tags: ['控制链'], excerpt, startSec: 5, endSec: 12,
   }, previousData);
-  const stable = previousCombo(31, ['Lucian', 'Nami']);
-  const changed = previousCombo(32, ['Diana', 'Malphite']);
+  const stable = previousCombo(31, ['Lucian', 'Nami'], '娜美的水泡命中后，卢锡安接输出。');
+  const changed = previousCombo(32, ['Diana', 'Malphite'], '石头人击飞后，皎月跟进接控制。');
   await atomicJSON(options.hexIntake, { entries: [
     existingHex, existingHex, hexPost(22, { augmentIds: [3018] }),
     hexPost(23, { publishedAt: date(40) }), hexPost(24, { discoveredPatch: previousData.patch }),

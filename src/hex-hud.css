@@ -20,6 +20,12 @@ html,body{margin:0;padding:0;background:transparent;overflow:hidden;font-family:
 .hud-aug-tier.tier-a{background:#2e8494;color:#ecfcff}
 .hud-aug-tier.tier-b{background:#283c49;color:#cfe0ea}
 .hud-aug-tier.tier-c{background:#9c3838;color:#ffecec}
+.hud-hints{flex:none;display:grid;gap:2px;pointer-events:none}
+.hud-next{display:flex;align-items:center;gap:4px;height:18px;font-size:11px}
+.hud-next span,.hud-next small{flex:none;font-size:10px;color:#a7c0ce}
+.hud-next img{width:18px;height:18px;border-radius:3px;flex:none}
+.hud-next b,.hud-cue{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hud-cue{margin:0;font-size:11px;line-height:15px;color:#d7e4ed}
 .hud-gear{flex:0 0 auto;display:grid;gap:4px;border-top:1px solid #1d3645;padding-top:5px}
 .hud-gear-label{font-size:10px;color:#8fb0c2;font-weight:600}
 .hud-items{display:flex;flex-wrap:wrap;gap:5px;align-items:center;padding-bottom:2px}

@@ -16,9 +16,14 @@ test('replacing an old candidate cannot override a client lock',()=>{
  const session={localPlayerCellId:0,myTeam:[{cellId:0,championId:key('Ashe'),assignedPosition:'BOTTOM',pickState:'locked'}],theirTeam:[],actions:[[{type:'pick',actorCellId:0,championId:key('Ashe'),completed:true}]]};
  assert.throws(()=>replaceMember({slots,scope:'bot',targets:['bottom'],editableTargets:['bottom']},'bottom',{slots,champions,clientSession:session}),/已在客户端锁定/);
 });
-test('a current-patch recommendation does not automatically attach historical counterplay',()=>{
- const rows=recommend({slots:createSlots(),champions,patch:game.patch,catalogStatus,scope:'bot',enemy:['Poppy'],rolePools:{bottom:{mode:'only',heroes:['Yasuo']},support:{mode:'only',heroes:['Alistar']}},limit:1});
- assert.equal(rows.length,1);assert.equal(rows[0].counterplay,undefined);
+test('a current-patch recommendation attaches Poppy counterplay only while W still stops dashes',()=>{
+ const draft={slots:createSlots(),patch:game.patch,catalogStatus,scope:'bot',enemy:['Poppy'],rolePools:{bottom:{mode:'only',heroes:['Yasuo']},support:{mode:'only',heroes:['Alistar']}},limit:1};
+ const [live]=recommend({...draft,champions});
+ assert.equal(live.counterplay.patch,game.patch);assert.deepEqual(live.counterplay.rules.map(rule=>rule.opponent),['Poppy']);
+ const reworked=structuredClone(champions);
+ reworked.find(c=>c.id==='Poppy').mechanics.spells[1]={id:'PoppyW',description:'只为自己提供护甲。'};
+ const [updated]=recommend({...draft,champions:reworked});
+ assert.equal(updated.counterplay,undefined);
 });
 test('cached pages preserve personal and room weights without filling exhausted zero-weight choices',()=>{
  for(const partner of ['Lulu','Lux']){

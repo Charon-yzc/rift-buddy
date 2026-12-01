@@ -24,6 +24,9 @@ const ASR_PATTERN = new RegExp(Object.keys(ASR_REPAIRS).join('|'), 'gu');
 const HEX_SIGNAL = /海克斯|海斗|强化符文|棱彩强化|\baram[\s-]+mayhem\b/iu;
 const RIFT_SIGNAL = /峡谷|双排|三排|下路组合|中野联动|野辅联动|上单|打野|中单|下路|辅助|对线|排位|上分组合|开黑组合|\b(?:bot\s+lane|duo\s+combo|synergy)\b/iu;
 const RIFT_SYNERGY = /双排|三排|组合|联动|配合|下路|中野|野辅|上辅|控制链|击飞|\b(?:duo|trio|synergy|knock[ -]?up)\b/iu;
+const RIFT_COUNTERPLAY = /反制|打断|逼出|克制|拆掉|针对.{0,12}(?:联动|组合|大招)|怎么打.{0,12}(?:组合|联动)|\bcounter(?:play)?\b/iu;
+const RIFT_TACTIC_ACTION = /技能|大招|击飞|控制|命中|先手|开团|护盾|保护|\b(?:ability|ultimate|knock[ -]?up|engage|peel)\b/iu;
+const RIFT_TACTIC_LINK = /联动|衔接|控制链|命中后|击飞后|跟上|接大|先.{1,20}再|\b(?:combo|follow[ -]?up)\b/iu;
 const SECTION_MARKER = /第[一二三四五六七八九十\d]+[套个组期位]|下一[套个组]|另外一[套个]|接下来[是看讲]|^[\t ]*(?:No\.?[\t ]*\d+|\d+(?:[、)]|\.(?!\d)))[\t ]*|\bcombo\s*#?\d+\b/gimu;
 const STARTS_WITH_MARKER = new RegExp(`^(?:${SECTION_MARKER.source})`, 'iu');
 const ROLES = [
@@ -261,19 +264,46 @@ function currentPairStats(heroes, data) {
 
 const pairWarning = stats => list(stats).some(pair => pair.games >= 100 && pair.winRate < 47);
 
-export function makeTranscriptRiftCombo({ post, heroes, roles, itemIds, tags, summary, excerpt, startSec, endSec }, data) {
+function riftStance(stance, excerpt, summary) {
+  if (stance === 'ally-combo' || stance === 'counterplay') return stance;
+  return RIFT_COUNTERPLAY.test(normalizeTranscriptText(`${asText(excerpt)}\n${asText(summary)}`)) ? 'counterplay' : 'ally-combo';
+}
+
+function riftEvidenceBasis(record, { legacy = false } = {}) {
+  if (record.transcriptSource === 'none' || record.evidenceBasis === 'title-only') return 'title-only';
+  if (record.evidenceBasis === 'transcript' || finiteTime(record.startSec) !== null || finiteTime(record.endSec) !== null) {
+    return 'transcript';
+  }
+  const excerpt = compact(normalizeTranscriptText(record.excerpt), 500);
+  if (!excerpt) return 'title-only';
+  const metadata = compact(normalizeTranscriptText(postText(record)), Infinity);
+  if (metadata.includes(excerpt)) return 'title-only';
+  // Legacy extractors either concatenated metadata or copied an ungrounded model summary into the excerpt.
+  const title = compact(normalizeTranscriptText(record.title), Infinity);
+  if (legacy && title && excerpt.startsWith(title + ' ')) return 'title-only';
+  if (legacy && !record.transcriptSource && RIFT_SYNERGY.test(title) && !hasRiftTactic(excerpt) &&
+      excerpt === compact(normalizeTranscriptText(record.summary), 500)) return 'title-only';
+  return 'transcript';
+}
+
+export function makeTranscriptRiftCombo({
+  post, heroes, roles, itemIds, tags, summary, excerpt, startSec, endSec, stance, evidenceBasis,
+}, data) {
   const roster = championIndex(data);
   const distinctHeroes = unique(heroes);
   if (distinctHeroes.length < 2 || distinctHeroes.length > 3 || distinctHeroes.some(hero => !roster.has(hero))) return null;
   const pairStats = currentPairStats(distinctHeroes, data);
   const excerptText = compact(excerpt, 500);
+  const evidenceTimes = timings(startSec, endSec);
   return {
     kind: distinctHeroes.length === 2 ? 'duo' : 'trio', heroes: distinctHeroes,
+    stance: riftStance(stance, excerpt, summary),
+    evidenceBasis: riftEvidenceBasis({ ...post, ...evidenceTimes, excerpt: excerptText, evidenceBasis }),
     roles: unique(roles).filter(role => ROLE_NAMES.has(role)),
     itemIds: unique(itemIds).filter(id => positiveId(id) && purchasable(data.items?.[id], '11')).slice(0, 6),
     tags: unique(list(tags).map(tag => compact(tag, 40)).filter(Boolean)).slice(0, 8),
     summary: compact(summary, 240) || compact(excerptText || post.title, 240), excerpt: excerptText,
-    ...timings(startSec, endSec), source: post.source ?? 'manual', url: post.url ?? null,
+    ...evidenceTimes, source: post.source ?? 'manual', url: post.url ?? null,
     title: normalizeTranscriptText(post.title).trim(), author: post.author ?? null, publishedAt: post.publishedAt ?? null,
     discoveredPatch: data.patch, mechanicBaseline: captureRiftMechanicBaseline(distinctHeroes, data),
     pairStats, pairWarning: pairWarning(pairStats),
@@ -290,13 +320,16 @@ export function revalidateRiftCombos(combos, data) {
     const changedChampions = heroes.filter(hero => roster.has(hero) &&
       combo.mechanicBaseline?.[hero] !== fingerprint(roster.get(hero).mechanics ?? null));
     const removedItems = unique(combo?.itemIds).filter(id => !positiveId(id) || !purchasable(data.items?.[id], '11'));
+    const evidenceBasis = riftEvidenceBasis(combo ?? {}, { legacy: true });
     const reasons = [];
+    if (evidenceBasis === 'title-only') reasons.push('title-only-cooccurrence');
     if (missingChampions.length) reasons.push('missing-champion');
     if (changedChampions.length) reasons.push('mechanics-changed');
     if (removedItems.length) reasons.push('removed-item');
     if (heroes.length < 2 || heroes.length > 3) reasons.push('invalid-combo');
     const pairStats = currentPairStats(heroes, data);
-    const evidence = { ...combo, pairStats, pairWarning: pairWarning(pairStats) };
+    const evidence = { ...combo, stance: riftStance(combo?.stance, combo?.excerpt, combo?.summary),
+      evidenceBasis, pairStats, pairWarning: pairWarning(pairStats) };
     if (reasons.length) needsReview.push({ ...evidence, status: 'needs-review', changedChampions, missingChampions, removedItems, reasons });
     else valid.push({ ...evidence, status: 'valid', changedChampions, missingChampions, removedItems, reasons });
   }
@@ -330,6 +363,24 @@ function hexContent(candidate) {
 function isRiftSection(section) {
   return section.detectedMode === 'rift' ||
     (!section.augmentIds.length && section.heroes.length >= 2 && RIFT_SYNERGY.test(section.text));
+}
+
+function hasRiftTactic(text) {
+  return RIFT_TACTIC_ACTION.test(text) && (RIFT_TACTIC_LINK.test(text) || RIFT_COUNTERPLAY.test(text));
+}
+
+export function findRiftEvidenceSection(sections, heroes, post, data, index, preferred) {
+  const metadataHeroes = analysisFor(postText(post), index, data).heroes;
+  const supports = section => {
+    const local = analysisFor(section.text, index, data);
+    if (local.detectedMode === 'hex' || local.augmentIds.length) return false;
+    if (heroes.every(hero => local.heroes.includes(hero))) return true;
+    return hasRiftTactic(local.text) && local.heroes.every(hero => heroes.includes(hero)) &&
+      heroes.every(hero => local.heroes.includes(hero) || metadataHeroes.includes(hero));
+  };
+  if (preferred && supports(preferred)) return preferred;
+  const matches = sections.filter(section => section !== preferred && supports(section));
+  return matches.length === 1 ? matches[0] : null;
 }
 
 export function extractPlaystylesFromTranscript({
@@ -403,10 +454,12 @@ export function extractPlaystylesFromTranscript({
 
   if (mode !== 'hex') {
     const seen = new Set();
-    const addRift = (local, section) => {
+    const addRift = (local, section, evidenceBasis) => {
       if (local.heroes.length < 2 || local.heroes.length > 3) return;
       const eligible = mode === 'rift' || (local.detectedMode !== 'hex' && !local.augmentIds.length &&
-        (detectedMode === 'rift' || detectedMode === 'mixed' || local.detectedMode === 'rift' || RIFT_SYNERGY.test(local.text)));
+        (detectedMode === 'rift' || detectedMode === 'mixed' || local.detectedMode === 'rift' ||
+         RIFT_SYNERGY.test(local.text) || RIFT_COUNTERPLAY.test(local.text) ||
+         (evidenceBasis === 'transcript' && hasRiftTactic(section.text))));
       if (!eligible) return;
       const key = [...local.heroes].sort().join(':');
       if (seen.has(key)) return;
@@ -414,17 +467,28 @@ export function extractPlaystylesFromTranscript({
       const combo = makeTranscriptRiftCombo({
         post: normalizedPost, heroes: local.heroes, itemIds: local.itemIds,
         roles: matchingLabels(local.text, ROLES), tags: matchingLabels(local.text, SYNERGY_TAGS),
-        excerpt: section.text || local.text, startSec: section.startSec, endSec: section.endSec,
+        excerpt: section.text || local.text, startSec: section.startSec, endSec: section.endSec, evidenceBasis,
       }, data);
       if (combo) result.riftCombos.push(combo);
     };
 
-    if (sections.length > 1 || detectedMode === 'mixed') {
-      for (const section of sections) addRift(analysisFor(section.text, indexes.rift, data), section);
-      if (!result.riftCombos.length) addRift(analysisFor(metadata, indexes.rift, data), {});
+    const analyzed = sections.map(section => ({ section, local: analysisFor(section.text, indexes.rift, data) }));
+    for (const { section, local } of analyzed) addRift(local, section, 'transcript');
+    if (!result.riftCombos.length && analyzed.length) {
+      const titleHeroes = analysisFor(normalizedPost.title, indexes.rift, data).heroes;
+      if (titleHeroes.length >= 2 && titleHeroes.length <= 3) {
+        const teaching = analyzed.filter(({ local }) => local.detectedMode !== 'hex' && !local.augmentIds.length &&
+          local.heroes.every(hero => titleHeroes.includes(hero)) && hasRiftTactic(local.text));
+        if (teaching.length === 1) {
+          const { section } = teaching[0];
+          const local = analysisFor(`${normalizedPost.title}\n${section.text}`, indexes.rift, data);
+          addRift(local, section, 'transcript');
+        }
+      }
     }
-    if (sections.length <= 1 && !result.riftCombos.length) {
-      addRift(analysisFor(combined, indexes.rift, data), sections[0] ?? {});
+    if (!result.riftCombos.length) {
+      const fallback = sections.length <= 1 ? combined : metadata;
+      addRift(analysisFor(fallback, indexes.rift, data), {}, 'title-only');
     }
   }
   return result;

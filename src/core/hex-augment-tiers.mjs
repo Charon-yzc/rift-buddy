@@ -2,6 +2,7 @@ import {isReadableHexData} from './hex-data-current.mjs';
 import {hexCatalogDisabled} from './hex-catalog.mjs';
 import {validHexReference} from './builds.mjs';
 import {validHexPoolRecord,validHexAugmentStats} from './hex-pool-evidence.mjs';
+import {describeRadarEvidenceScope,getRadarEvidenceAugmentIds,getRadarGameplayNote} from './community-radar.mjs';
 import communityRoutes from './hex-community-routes.json' with {type:'json'};
 
 export const HEX_RARITY_ORDER=Object.freeze(['kPrismatic','kGold','kSilver']);
@@ -9,6 +10,7 @@ export const HEX_RARITY_LABELS=Object.freeze({kPrismatic:'棱彩',kGold:'黄金'
 const STAT_RARITY_TO_KEY=Object.freeze({Prismatic:'kPrismatic',Gold:'kGold',Silver:'kSilver'});
 const TIER_RANK=Object.freeze({S:4,A:3,B:2,'—':1,C:0});
 const TIER_LABELS=Object.freeze({S:'必看',A:'强推',B:'可用',C:'慎选','—':'样本少'});
+const RADAR_EVIDENCE_RANK=Object.freeze({'stat-backed':2,'community-trending':1,'conflict-warning':0});
 
 // Cross-patch durable mechanic relationships (independent of per-patch text hashes).
 const ULTIMATE_AUGMENT_IDS=new Set([1011,1088,1112,1194,1211,1344]);
@@ -27,6 +29,61 @@ const cleanText=value=>String(value||'').replace(/<br\s*\/?>/gi,'；').replace(/
 const purchasableHexItem=(data,id)=>{const item=data.items?.[id];return !!(item&&item.maps?.['12']&&item.inStore&&item.gold?.purchasable!==false);};
 const round1=value=>Math.round(value*10)/10;
 
+function currentHexItemChoices(data,hero){
+ const stats=data?.patch&&data.hexItemStats?.patch===data.patch?data.hexItemStats.champions?.[hero]:null;
+ const firstItems=new Map((stats?.firstItems||[]).filter(row=>purchasableHexItem(data,row.id)).map(row=>[row.id,row]));
+ const coreBuilds=(stats?.coreBuilds||[]).map(build=>(build.items||[]).filter(id=>purchasableHexItem(data,id)));
+ return {firstItems,coreBuilds};
+}
+
+function nextMayhemItem(data,{firstItems,coreBuilds},preferred,communityItems=[]){
+ const findMatch=items=>items.find(({id})=>firstItems.has(id))
+  ||items.find(({id})=>coreBuilds.some(build=>build.includes(id)));
+ const match=findMatch(preferred)||findMatch(communityItems);
+ const id=match?.id??firstItems.keys().next().value??coreBuilds.find(build=>build.length)?.[0];
+ if(id===undefined)return null;
+ const first=firstItems.get(id);
+ return {
+  id,name:data.items[id].name,winRate:first?.winRate??null,games:first?.games??null,
+  reason:match?.reason||(first?'Mayhem:Meta 当版热门首件':'Mayhem:Meta 当版核心出装参考'),
+ };
+}
+
+function currentHeroRadarPlays(data,hero){
+ const radar=data?.communityRadar;
+ return hero&&data?.patch&&radar?.patch===data.patch
+  ?(radar.plays||[]).filter(play=>play.hero===hero):[];
+}
+
+function findRadarOffer(data,hero,offerId,ownedIds){
+ const owned=new Set(ownedIds);
+ const matches=currentHeroRadarPlays(data,hero).filter(play=>play.augmentIds.includes(offerId)).map(play=>{
+  const matchedOwnedIds=play.augmentIds.filter(id=>id!==offerId&&owned.has(id));
+  const evidenceIds=getRadarEvidenceAugmentIds(play,data);
+  const backsOffer=evidenceIds.includes(offerId);
+  const backsPair=backsOffer&&evidenceIds.some(id=>id!==offerId&&owned.has(id));
+  return {play,matchedOwnedIds,evidenceRank:backsPair?2:Number(backsOffer)};
+ });
+ matches.sort((a,b)=>Number(b.matchedOwnedIds.length>0)-Number(a.matchedOwnedIds.length>0)
+  ||(RADAR_EVIDENCE_RANK[b.play.evidenceTier]??0)-(RADAR_EVIDENCE_RANK[a.play.evidenceTier]??0)
+  ||b.evidenceRank-a.evidenceRank||b.matchedOwnedIds.length-a.matchedOwnedIds.length);
+ return matches[0];
+}
+
+function describeRadarOffer(data,match){
+ if(!match)return null;
+ const {play,matchedOwnedIds}=match;
+ const {title,source,evidenceTier,summary,url,stats,itemIds}=play;
+ return {
+  title,source,evidenceTier,completesCombo:matchedOwnedIds.length>0,matchedOwnedIds,
+  evidenceScope:describeRadarEvidenceScope(play,data),summary,url,stats,itemIds,
+ };
+}
+
+export function matchHexRadarOffers({data,hero,offerId,ownedIds=[]}){
+ return describeRadarOffer(data,findRadarOffer(data,hero,offerId,ownedIds));
+}
+
 function augmentRarityKey(augment,statRow){
  if(augment?.rarity&&HEX_RARITY_LABELS[augment.rarity])return augment.rarity;
  if(statRow?.rarity&&STAT_RARITY_TO_KEY[statRow.rarity])return STAT_RARITY_TO_KEY[statRow.rarity];
@@ -41,6 +98,11 @@ function classifyStatisticalTier({games,smoothedDelta,withheld,opggFeatured}){
  return 'B';
 }
 
+export function hasHexAugmentConflict(offerId,ownedIds){
+ return offerId===1004?ownedIds.some(id=>ULTIMATE_AUGMENT_IDS.has(id))
+  :ULTIMATE_AUGMENT_IDS.has(offerId)&&ownedIds.includes(1004);
+}
+
 function pairInteractions(id,ownedIds,catalog){
  const synergies=[],conflicts=[];
  if(id===1004){
@@ -48,7 +110,7 @@ function pairInteractions(id,ownedIds,catalog){
    const name=catalog.get(otherId)?.name||'终极强化';
    conflicts.push(`与已选【${name}】冲突：回归基本功会禁用终极技能`);
   }
- }else if(ULTIMATE_AUGMENT_IDS.has(id)&&ownedIds.includes(1004)){
+ }else if(hasHexAugmentConflict(id,ownedIds)){
   conflicts.push('与已选【回归基本功】冲突：本局无法施放终极技能');
  }
  for(const [a,b,note] of SYNERGY_PAIRS){
@@ -56,6 +118,21 @@ function pairInteractions(id,ownedIds,catalog){
   if(id===b&&ownedIds.includes(a))synergies.push(`联动已选【${catalog.get(a)?.name||a}】：${note}`);
  }
  return {synergies,conflicts};
+}
+
+export function compatibleRadarPlay(play,ownedIds){
+ return play.evidenceTier!=='conflict-warning'&&!play.augmentIds.some(id=>hasHexAugmentConflict(id,ownedIds));
+}
+
+function matchedOwnedRadarPlays(data,hero,ownedIds){
+ return currentHeroRadarPlays(data,hero).flatMap(play=>{
+  const matchCount=play.augmentIds.filter(id=>ownedIds.includes(id)).length;
+  return matchCount&&compatibleRadarPlay(play,ownedIds)?[{play,matchCount}]:[];
+ }).sort((a,b)=>b.matchCount-a.matchCount).map(({play})=>play);
+}
+
+function radarItemChoices(plays){
+ return plays.flatMap(play=>(play.itemIds||[]).map(id=>({id,reason:`社区套路「${play.title}」装备参考`})));
 }
 
 export function hexHeroAugmentTiers({data,hero,owned=[]}){
@@ -205,7 +282,7 @@ function lookupAugmentComboStat({data,hero,offerId,ownedIds,catalog}){
 }
 
 export function buildHexOwnedEquipmentPlan({data,hero,owned=[]}={}){
- const empty={hero:null,patch:data?.patch||null,ownedAugments:[],items:[],boot:null,reason:''};
+ const empty={hero:null,patch:data?.patch||null,ownedAugments:[],items:[],boot:null,reason:'',nextItem:null,cue:null};
  if(!hero||!isReadableHexData(data))return empty;
  const tierModel=hexHeroAugmentTiers({data,hero,owned});
  if(!tierModel.hero)return empty;
@@ -213,9 +290,8 @@ export function buildHexOwnedEquipmentPlan({data,hero,owned=[]}={}){
  const ref=data.hexBuilds?.[hero];
  const validRef=ref&&ref.patch===data.patch?ref:null;
  const opggCoreIds=(validRef?.core?.[0]?.items||[]).filter(id=>purchasableHexItem(data,id));
- const mayhemHeroItems=data.hexItemStats?.patch===data.patch?data.hexItemStats.champions?.[hero]:null;
- const mayhemCoreIds=(mayhemHeroItems?.coreBuilds?.[0]?.items||[]).filter(id=>purchasableHexItem(data,id));
- const coreIds=opggCoreIds.length?opggCoreIds:mayhemCoreIds;
+ const mayhemItems=currentHexItemChoices(data,hero);
+ const coreIds=opggCoreIds.length?opggCoreIds:mayhemItems.coreBuilds[0]||[];
  const bootId=(validRef?.boots?.[0]?.items||[]).find(id=>purchasableHexItem(data,id))||null;
  const laterIds=(validRef?.later||[]).flat().map(r=>r?.id).filter(id=>id&&purchasableHexItem(data,id));
 
@@ -258,7 +334,15 @@ export function buildHexOwnedEquipmentPlan({data,hero,owned=[]}={}){
  const reason=matchedReasons.length
   ?`已按【${matchedReasons.slice(0,2).join('、')}】优先适配`
   :validRef?`当前 ${data.patch} 英雄核心出装`:'';
- return {hero:tierModel.hero,patch:data.patch,ownedAugments,items:items.slice(0,6),boot,reason};
+ const ownedIds=ownedAugments.map(({id})=>id);
+ const conflict=ownedIds.includes(1004)?pairInteractions(1004,ownedIds,catalog).conflicts[0]:null;
+ const radarPlays=conflict?[]:matchedOwnedRadarPlays(data,hero,ownedIds);
+ const signatureChoices=sigItems.map(({id,fromAugmentName})=>({
+  id,reason:`适配已选【${fromAugmentName}】`,
+ }));
+ const nextItem=ownedIds.length?nextMayhemItem(data,mayhemItems,signatureChoices,radarItemChoices(radarPlays)):null;
+ const cue=conflict||radarPlays.map(getRadarGameplayNote).find(Boolean)||null;
+ return {hero:tierModel.hero,patch:data.patch,ownedAugments,items:items.slice(0,6),boot,reason,nextItem,cue};
 }
 
 // Strictly current-patch combos by default (no cross-patch stale routes unless opted in).
@@ -318,16 +402,20 @@ export function evaluateHexOffers({data,hero,offers=[],owned=[]}){
  const combos=hexAdaptiveCombos({data,hero,owned,options:uniqueOffers,limit:12,allowCrossPatch:false});
  const ref=data?.hexBuilds?.[hero];
  const validRef=ref&&ref.patch===data?.patch?ref:null;
+ const mayhemItems=currentHexItemChoices(data,hero);
  const coreItemIds=(validRef?.core?.[0]?.items||[]).filter(id=>purchasableHexItem(data,id));
  const bootId=(validRef?.boots?.[0]?.items||[]).find(id=>purchasableHexItem(data,id));
- const defaultItemIds=[...coreItemIds,...(bootId&&!coreItemIds.includes(bootId)?[bootId]:[])].slice(0,4);
+ const defaultItemIds=[...coreItemIds,...(bootId?[bootId]:[]),...mayhemItems.firstItems.keys(),...(mayhemItems.coreBuilds[0]||[])];
 
  const itemsForAugment=(id,combo)=>{
-  if(combo?.items?.length)return combo.items.slice(0,4);
   const affinity=(AUGMENT_ITEM_AFFINITY[id]||[]).filter(itemId=>purchasableHexItem(data,itemId));
-  // Keep champion's own current-patch OP.GG core items, putting augment-signature items first without duplicates.
   const merged=[...new Set([...affinity,...defaultItemIds])].slice(0,4);
-  return merged.map(itemId=>({id:itemId,name:data.items[itemId].name,signature:affinity.includes(itemId)}));
+  const items=combo?.items?.length?combo.items.slice(0,4)
+   :merged.map(itemId=>({id:itemId,name:data.items[itemId].name,signature:affinity.includes(itemId)}));
+  return items.map(item=>{
+   const first=mayhemItems.firstItems.get(item.id);
+   return first?{...item,winRate:first.winRate,games:first.games}:item;
+  });
  };
 
  const catalog=new Map((data?.augments||[]).map(a=>[a.id,a]));
@@ -336,37 +424,52 @@ export function evaluateHexOffers({data,hero,offers=[],owned=[]}){
   const rawAug=catalog.get(id);
   const combo=combos.find(c=>c.augment.id===id)||combos.find(c=>c.optionalAugments.some(o=>o.id===id))||null;
   const comboStat=lookupAugmentComboStat({data,hero,offerId:id,ownedIds:owned,catalog});
+  const matchedOffer=findRadarOffer(data,hero,id,owned);
+  const radarMatch=describeRadarOffer(data,matchedOffer);
   const keyItems=itemsForAugment(id,combo);
+  const name=entry?.name||rawAug?.name||`未知强化 #${id}`;
+  const hasRouteItems=!!combo?.items.length;
+  const itemReason=hasRouteItems?`适配套路「${combo.title}」`:`适配【${name}】`;
+  const preferredItems=keyItems.filter(item=>item.signature||hasRouteItems).map(item=>({id:item.id,reason:itemReason}));
   const tier=entry?.tier||'—';
-  const conflicts=entry?.conflicts||[];
+  const conflicts=entry?.conflicts||pairInteractions(id,owned,catalog).conflicts;
+  const compatible=matchedOffer&&!conflicts.length&&compatibleRadarPlay(matchedOffer.play,owned);
+  const communityItems=compatible?radarItemChoices([matchedOffer.play]):[];
+  const nextItemHint=nextMayhemItem(data,mayhemItems,preferredItems,communityItems);
   const synergies=[...(entry?.synergies||[]),...(combo&&combo.augment.id===id?[`当版套路「${combo.title}」`]:[])];
+  if(compatible&&radarMatch.completesCombo){
+   synergies.push(`社区套路成型「${radarMatch.title}」`);
+  }
   const comboBonus=comboStat&&!conflicts.length?Math.max(-40,Math.min(90,comboStat.delta*(comboStat.scope==='hero'?4.5:2))):0;
   const score=(entry?.score??0)+(combo&&combo.augment.id===id?18:0)+comboBonus;
   return {
    slot:index,id,
-   name:entry?.name||rawAug?.name||`未知强化 #${id}`,
+   name,
    rarity:entry?.rarity||rawAug?.rarity||'kGold',
    rarityLabel:entry?.rarityLabel||HEX_RARITY_LABELS[rawAug?.rarity]||'强化',
    tier,tierLabel:conflicts.length?'冲突':TIER_LABELS[tier],
    winRate:entry?.winRate??null,baselineWinRate:entry?.baselineWinRate??null,
    delta:entry?.delta??null,smoothedDelta:entry?.smoothedDelta??null,
    games:entry?.games??0,pickRate:entry?.pickRate??null,
-   comboStat,
+   comboStat,radarMatch,radarConflict:!!matchedOffer&&!compatible,
    opggFeatured:entry?.opggFeatured===true,
    owned:owned.includes(id),
    synergies,conflicts,
    comboTitle:combo?.title||null,comboTip:combo?.summary||null,comboCrossPatch:false,
-   keyItems,description:entry?.description||cleanText(rawAug?.description),
+   keyItems,nextItemHint,description:entry?.description||cleanText(rawAug?.description),
    score:Math.round(score*100)/100,
    recommended:false,
   };
  });
 
- const viable=cards.filter(c=>!c.conflicts.length&&!c.owned).sort((a,b)=>b.score-a.score);
- const best=viable[0]||null;
+ const incompleteOffers=cards.length>0&&cards.length<3;
  const rerollSuggested=cards.length===3&&cards.every(c=>c.conflicts.length>0||c.tier==='C');
- if(best&&!rerollSuggested)best.recommended=true;
- const summary=rerollSuggested
+ const best=incompleteOffers||rerollSuggested?null:cards.filter(c=>!c.conflicts.length&&!c.owned).sort((a,b)=>b.score-a.score)[0];
+ if(best)best.recommended=true;
+ const conflictingCard=incompleteOffers?cards.find(c=>c.conflicts.length):null;
+ const summary=incompleteOffers
+  ?`${conflictingCard?`【${conflictingCard.name}】${conflictingCard.conflicts[0]}。`:''}仅识别到 ${cards.length}/3 张候选，请补全其余选项后再比较首选`
+  :rerollSuggested
   ?'三张均偏弱或冲突，建议重随'
   :best
    ?`推荐【${best.name}】${best.tier!=='—'?' · '+best.tier+'级':''}${best.winRate!==null?' · 胜率 '+best.winRate.toFixed(1)+'%':''}${best.delta!==null?' ('+(best.delta>=0?'+':'')+best.delta.toFixed(1)+'%)':''}`
@@ -375,6 +478,6 @@ export function evaluateHexOffers({data,hero,offers=[],owned=[]}){
  const ownedAugments=(owned||[]).map(id=>{const a=data?.augments?.find(x=>x.id===id);return a?{id:a.id,name:a.name}:null;}).filter(Boolean);
  return {
   hero:tierModel.hero,patch:tierModel.patch,mode:tierModel.mode,source:tierModel.source,
-  ownedAugments,cards,bestId:best&&!rerollSuggested?best.id:null,rerollSuggested,summary,
+  ownedAugments,cards,bestId:best?.id??null,incompleteOffers,rerollSuggested,summary,
  };
 }
