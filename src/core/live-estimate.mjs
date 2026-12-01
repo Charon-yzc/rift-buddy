@@ -3,6 +3,7 @@
 // static game numbers. It is a reference, never a prediction.
 
 import {championAttackType,percentHealthOnHits,canModelYone,yoneEvents,canModelVayneAttacks,vayneAttackEvents,canModelAsheAttacks,asheAttackEvents,COMBAT_PATCH} from './combat-models.mjs';
+import {isSeason2026CritPatch} from './patch-compatibility.mjs';
 export function statAtLevel(stats={},level=1){
  const L=Math.min(Math.max(Number(level)||1,1),18);
  const n=L-1,growth=n*(0.7025+0.0175*n);
@@ -40,12 +41,9 @@ export function itemStats(description=''){
 export function aggregateCombatStats(champion,level,items=[],data,context={}){
  const base=statAtLevel(champion.stats,level);
  const patch=data?.version?.split('.').slice(0,2).join('.');
- // Season 2026 restored standard crits to 200%; IE now adds 30%.
- // Independently checked 16.21 CharacterRecords/Root for all 173 heroes:
- // critDamageMultiplier is 2, except Ashe's 1. This narrow base-stat review
- // does not renew COMBAT_PATCH or any old skill/on-hit/item formula. Live
- // panel values take priority below, including temporary modifiers.
- const critBase=[COMBAT_PATCH,'16.21'].includes(patch)?champion.id==='Ashe'?1:2:1.75;
+ // The Season 2026 base multipliers were checked against the 16.21 CharacterRecords.
+ // Skill and item models keep their own review gates. Live panel values take priority.
+ const critBase=isSeason2026CritPatch(patch)?(champion.id==='Ashe'?1:2):1.75;
  const agg={ad:base.ad,ap:0,hp:base.hp,armor:base.armor,mr:base.mr,atkSpeed:base.atkSpeed,crit:0,critDamage:critBase,onHit:[],onHitApprox:false,combatPatch:patch};
  agg.combatMode=context.mode||'rift';
  let asPct=0;

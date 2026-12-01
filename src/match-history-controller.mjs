@@ -1,4 +1,5 @@
 import {filterMatches,looksLikePuuid} from './core/match-history/model.mjs';
+import {compileHistoryFilter} from './core/match-history/filters.mjs';
 export function createHistoryController({request,onChange=()=>{},analyze=null,setTimer=setInterval,clearTimer=clearInterval}){
  const state={tabs:[],current:null,query:'',source:'auto',server:'',servers:[],error:'',searchResults:[],searching:false};let next=0,searchTicket=0,observedName='',observedSession='',observedConnected=false,autoSession='';
  const current=()=>state.tabs.find(t=>t.id===state.current);
@@ -85,7 +86,9 @@ export function createHistoryController({request,onChange=()=>{},analyze=null,se
  }
  async function collect({champion=null,position='',expectedCount=500,useFilters=false,scanFromStart=false}={}){const tab=current();if(!tab?.page||tab.loading||tab.page.games.length>=500&&!scanFromStart)return;if(champion)tab.filter.champion=Number(champion);if(position)tab.filter.position=position;const expected=Math.min(500,Math.max(1,Number(expectedCount)||500));
    if(scanFromStart){cancelReplay(tab);tab.ticket++;tab.page={...tab.page,games:[],hasMore:true,start:0};tab.details={};tab.timelines={};tab.analysisLoading=false;tab.challengesLoading=false;}
-   const selectedFilter=useFilters?structuredClone(tab.filter):{...(champion?{champion}:{}),...(position?{position}:{})},enough=()=>filterMatches(tab.page.games,selectedFilter).length>=expected;
+   const selectedFilter=useFilters?{...tab.filter}:{...(champion?{champion}:{}),...(position?{position}:{})};
+   selectedFilter.advanced=compileHistoryFilter(selectedFilter.advanced);
+   const enough=()=>filterMatches(tab.page.games,selectedFilter).length>=expected;
    const ticket=tab.ticket,collection=(tab.collection||0)+1;tab.collection=collection;tab.collecting=true;tab.loading=true;tab.error='';tab.collectionResult=useFilters?{scanned:0,matched:0,limit:500}:null;onChange();let start=scanFromStart?0:tab.page.start+tab.page.count,scanned=0;
      try{for(let n=0;n<50&&tab.page.hasMore&&!enough()&&scanned<500;n++){
     const count=Math.min(20,500-tab.page.games.length),result=await request('page',{...tab.options,start,count});if(!alive(tab,ticket)||!tab.collecting||tab.collection!==collection)return;

@@ -11,6 +11,7 @@ import {validateCommunityRadar} from '../src/core/community-radar.mjs';
 
 const zip=promisify(gzip);
 export async function publishCommunityRadarFeed({radar,data,publicRoot,keyFile,keyId='data-20261014',keys=DATA_FEED_KEYS,clock=()=>new Date().toISOString()}){
+ if(radar?.schema!==1)throw Error('Community radar v1 feed requires a schema 1 payload');
  const privateKey=createPrivateKey(await fs.readFile(keyFile));
  if(privateKey.asymmetricKeyType!=='ed25519'||!Object.hasOwn(keys,keyId)||!createPublicKey(privateKey).export({format:'der',type:'spki'}).equals(createPublicKey(keys[keyId]).export({format:'der',type:'spki'})))throw Error('Community radar signing key does not match the pinned Ed25519 key');
  const {patch,plays,sourceCounts}=validateCommunityRadar(radar,data);

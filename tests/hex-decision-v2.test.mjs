@@ -87,7 +87,7 @@ test('HUD adds the exact first-item sample and passive cue, and clears them when
  const host=rendererHost(t,'hexHud');
  await import('../src/hex-hud.mjs');
  const args={data,hero:'Sett',owned:[1152]};
- host.render(buildHexOwnedEquipmentPlan(args));
+ host.render(buildHexOwnedEquipmentPlan({...args,liveInventory:[]}));
  assert.match(host.root.innerHTML,/下一件推荐.*?item\/3087\.png.*?斯塔缇克电刃.*?首件 50\.8% · 7,858 局/u);
  assert.match(host.root.innerHTML,/保留位移，贴近后再开团/u);
  assert.match(host.root.innerHTML,/data-remove-id="1152"/u);

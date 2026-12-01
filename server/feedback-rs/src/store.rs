@@ -33,6 +33,12 @@ pub fn is_record_name(name: &str) -> bool {
     body[14] == b'4' && matches!(body[19], b'8' | b'9' | b'a' | b'b')
 }
 
+fn is_staging_name(name: &str) -> bool {
+    name.strip_prefix('.')
+        .and_then(|file| file.strip_suffix(".tmp"))
+        .is_some_and(is_record_name)
+}
+
 #[derive(Debug)]
 pub enum StoreError {
     Full,
@@ -61,6 +67,14 @@ impl Store {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).await?;
         }
+        // No save has started in this service yet. Any owned temporary file
+        // here is an unfinished commit from a previous run.
+        let mut entries = fs::read_dir(&root).await?;
+        while let Some(entry) = entries.next_entry().await? {
+            if is_staging_name(&entry.file_name().to_string_lossy()) && entry.file_type().await?.is_file() {
+                fs::remove_file(entry.path()).await?;
+            }
+        }
         Ok(Self { root, max_count, max_bytes, lock: Mutex::new(()) })
     }
 
@@ -70,19 +84,25 @@ impl Store {
         let mut bytes = 0u64;
         while let Some(entry) = entries.next_entry().await? {
             let name = entry.file_name().to_string_lossy().to_string();
-            if !is_record_name(&name) {
+            let staged = is_staging_name(&name);
+            if !staged && !is_record_name(&name) {
                 continue;
             }
             let meta = fs::symlink_metadata(entry.path()).await?;
             if !meta.is_file() || meta.file_type().is_symlink() {
+                if staged {
+                    continue;
+                }
                 return Err(io::Error::new(io::ErrorKind::InvalidData, "Invalid feedback entry"));
             }
             if now_ms - modified_ms(&meta) > TTL_MS {
                 fs::remove_file(entry.path()).await?;
                 continue;
             }
-            rows.push((name, meta.len()));
-            bytes += meta.len();
+            bytes = bytes.saturating_add(meta.len());
+            if !staged {
+                rows.push((name, meta.len()));
+            }
         }
         Ok((rows, bytes))
     }
@@ -106,31 +126,37 @@ impl Store {
         let body = serde_json::to_vec(&record).map_err(|error| StoreError::Io(io::Error::other(error)))?;
 
         let (rows, bytes) = self.inventory(now_ms).await.map_err(StoreError::Io)?;
-        if rows.len() >= self.max_count || bytes + body.len() as u64 > self.max_bytes {
+        if rows.len() >= self.max_count || bytes.saturating_add(body.len() as u64) > self.max_bytes {
             return Err(StoreError::Full);
         }
 
-        let path = self.root.join(format!("{id}.json"));
+        let final_name = format!("{id}.json");
+        if rows.iter().any(|(name, _)| name == &final_name) {
+            return Err(StoreError::Io(io::ErrorKind::AlreadyExists.into()));
+        }
+        let final_path = self.root.join(&final_name);
+        let temp_path = self.root.join(format!(".{final_name}.tmp"));
         let mut options = fs::OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(&path).await.map_err(StoreError::Io)?;
-        let write: io::Result<()> = async {
+        options.mode(0o600);
+        let mut file = options.open(&temp_path).await.map_err(StoreError::Io)?;
+        let commit: io::Result<()> = async {
             file.write_all(&body).await?;
+            file.flush().await?;
             file.sync_all().await?;
-            Ok(())
+            drop(file);
+            fs::rename(&temp_path, &final_path).await
         }
         .await;
-        if let Err(error) = write {
-            drop(file);
-            let _ = fs::remove_file(&path).await;
+        if let Err(error) = commit {
+            let _ = fs::remove_file(&temp_path).await;
             return Err(StoreError::Io(error));
         }
-        drop(file);
+        #[cfg(unix)]
+        if let Ok(directory) = fs::File::open(&self.root).await {
+            let _ = directory.sync_all().await;
+        }
         Ok(id)
     }
 }
@@ -197,6 +223,60 @@ mod tests {
         assert!(store.save(&feedback(), 1_700_000_000_000).await.is_ok());
         assert!(matches!(store.save(&feedback(), 1_700_000_000_001).await, Err(StoreError::Full)));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn saves_complete_json_and_counts_staging_bytes_until_pruned() {
+        let dir = tempdir();
+        let mut store = Store::create(&dir, 2, 1 << 20).await.unwrap();
+        let now = 1_700_000_000_000;
+        let id = store.save(&feedback(), now).await.unwrap();
+        let name = format!("{id}.json");
+        let names: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(names, [std::ffi::OsString::from(name.as_str())]);
+        let body = fs::read(dir.join(&name)).await.unwrap();
+        let record: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(record["id"], id.as_str());
+        assert_eq!(record["text"], feedback().text);
+
+        let staged = dir.join(format!(".{name}.tmp"));
+        fs::write(&staged, b"incomplete").await.unwrap();
+        store.max_bytes = 2 * body.len() as u64;
+        let (rows, bytes) = store.inventory(now).await.unwrap();
+        assert_eq!(bytes, (body.len() + b"incomplete".len()) as u64);
+        assert_eq!(rows, [(name, body.len() as u64)]);
+        assert!(matches!(store.save(&feedback(), now).await, Err(StoreError::Full)));
+        let file = std::fs::File::options().write(true).open(&staged).unwrap();
+        file.set_modified(std::time::UNIX_EPOCH).unwrap();
+        drop(file);
+        store.prune(now).await.unwrap();
+        assert!(!staged.exists());
+        store.save(&feedback(), now).await.unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn startup_reclaims_only_orphan_staging_files() {
+        let dir = tempdir();
+        let name = format!("{}.json", uuid_v4());
+        let staged = dir.join(format!(".{name}.tmp"));
+        let committed = dir.join(name);
+        let unrelated = dir.join(".user.json.tmp");
+        let directory = dir.join(format!(".{}.json.tmp", uuid_v4()));
+        fs::write(&staged, b"partial").await.unwrap();
+        fs::write(&committed, b"complete").await.unwrap();
+        fs::write(&unrelated, b"keep").await.unwrap();
+        fs::create_dir(&directory).await.unwrap();
+
+        Store::create(&dir, 1, 1024).await.unwrap();
+        assert!(!staged.exists());
+        assert_eq!(fs::read(committed).await.unwrap(), b"complete");
+        assert_eq!(fs::read(unrelated).await.unwrap(), b"keep");
+        assert!(directory.is_dir());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[tokio::test]

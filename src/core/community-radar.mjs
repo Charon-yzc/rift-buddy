@@ -47,7 +47,10 @@ const hasConflict = ids => ids.includes(1004) && ids.some(id => ULTIMATE_AUGMENT
 const evidenceTier = (ids, stats) => hasConflict(ids) ? 'conflict-warning'
   : stats && stats.delta >= 0 ? 'stat-backed' : 'community-trending';
 const compareStats = (a, b) => b.delta - a.delta || b.winRate - a.winRate || b.pickRate - a.pickRate;
-const comboStats = ({ winRate, delta, pickRate }) => ({ source: STAT_SOURCE, kind: 'combo', winRate, delta, pickRate, games: null });
+const comboStats = ({ a, b, winRate, delta, pickRate }, includeComboIds) => ({
+  source: STAT_SOURCE, kind: 'combo', winRate, delta, pickRate, games: null,
+  ...(includeComboIds ? { augmentIds: [a, b] } : {}),
+});
 
 function enabledAugments(data) {
   return new Map(list(data.augments).filter(augment => isId(augment?.id) && !hexCatalogDisabled(data, augment))
@@ -62,11 +65,11 @@ function purchasableItems(data, ids, limit = ENTITY_LIMIT) {
   }).slice(0, limit);
 }
 
-function matchedStats(record, augmentIds) {
+function matchedStats(record, augmentIds, includeComboIds) {
   if (!record || !augmentIds.length) return null;
   const combo = (record.combos ?? []).filter(({ a, b }) => augmentIds.includes(a) && augmentIds.includes(b))
     .sort(compareStats)[0];
-  if (combo) return comboStats(combo);
+  if (combo) return comboStats(combo, includeComboIds);
 
   const best = record.rows.filter(row => !row.withheld && row.games >= 40 && augmentIds.includes(row.id))
     .map(({ id, winRate, baselineWinRate, pickRate, games }) => ({ augmentId: id, winRate, delta: winRate - baselineWinRate, pickRate, games }))
@@ -80,9 +83,12 @@ export function getRadarEvidenceAugmentIds(play, data) {
   const augmentIds = list(play?.augmentIds);
   if (stats?.kind === 'augment' && augmentIds.includes(stats.augmentId)) return [stats.augmentId];
   if (stats?.kind !== 'combo' || augmentIds.length < 2) return [];
+  if (Array.isArray(stats.augmentIds) && stats.augmentIds.length === 2 && stats.augmentIds.every(id => augmentIds.includes(id))) {
+    return [...stats.augmentIds];
+  }
   if (augmentIds.length === 2) return augmentIds.slice();
 
-  // Signed combo stats omit their pair IDs. Recover them only from an exact, unique match.
+  // Legacy signed combo stats omit their pair IDs. Recover them only from an exact, unique match.
   const record = validHexAugmentStats(data?.hexBuilds?.[play.hero]?.augmentStats, play.hero, data?.patch);
   const matches = list(record?.combos).filter(({ a, b, winRate, delta, pickRate }) =>
     augmentIds.includes(a) && augmentIds.includes(b) &&
@@ -131,7 +137,7 @@ export function getRadarGameplayNote(play) {
   return gameplayNote(summary, play?.title);
 }
 
-function verifyCandidate(candidate, data, cutoff, roster, catalog) {
+function verifyCandidate(candidate, data, cutoff, roster, catalog, { includeComboIds = false } = {}) {
   if (candidate?.mode !== 'hex' || !COMMUNITY_RADAR_SOURCES.includes(candidate.source) ||
       !isAllowedCommunityUrl(candidate.url) || !roster.has(candidate.hero)) return null;
   const { source, hero, url, patchMention } = candidate;
@@ -145,7 +151,7 @@ function verifyCandidate(candidate, data, cutoff, roster, catalog) {
   const itemIds = purchasableItems(data, candidate.itemIds);
   if ((requestedAugments.length && !augmentIds.length) || (!augmentIds.length && !itemIds.length && kind !== 'tier-list')) return null;
 
-  const stats = matchedStats(validHexAugmentStats(data.hexBuilds?.[hero]?.augmentStats, hero, data.patch), augmentIds);
+  const stats = matchedStats(validHexAugmentStats(data.hexBuilds?.[hero]?.augmentStats, hero, data.patch), augmentIds, includeComboIds);
   const tier = evidenceTier(augmentIds, stats);
   const baseSummary = VERIFICATION_SUMMARIES[tier === 'stat-backed' ? stats.kind : tier];
   const note = tier === 'conflict-warning' ? '' : gameplayNote(candidate.summary, title);
@@ -166,7 +172,7 @@ export function verifyCommunityCandidate(candidate, data, { maxAgeDays = 35, now
   return verifyCandidate(candidate, data, now - maxAgeDays * DAY_MS, championIds(data), enabledAugments(data));
 }
 
-export function generateStatisticalHexPlays(data, { hexItemStats = null, maxPerHero = 2, maxTotal = STATISTICAL_LIMIT } = {}) {
+export function generateStatisticalHexPlays(data, { hexItemStats = null, maxPerHero = 2, maxTotal = STATISTICAL_LIMIT, includeComboIds = false } = {}) {
   const catalog = enabledAugments(data);
   const itemStats = hexItemStats ?? data.hexItemStats;
   const currentItemStats = !itemStats?.patch || itemStats.patch === data.patch ? itemStats : null;
@@ -189,7 +195,7 @@ export function generateStatisticalHexPlays(data, { hexItemStats = null, maxPerH
         title: `${trimmed(catalog.get(a).name) || a} + ${trimmed(catalog.get(b).name) || b}`,
         author: STAT_SOURCE, url: record.sourceUrl, publishedAt: timestamp(dateMillis(record.fetchedAt)), views: null,
         augmentIds: [a, b], itemIds: core.slice(), kind: 'combo', evidenceTier: 'stat-backed',
-        stats: comboStats(combo), summary: STATISTICAL_SUMMARY,
+        stats: comboStats(combo, includeComboIds), summary: STATISTICAL_SUMMARY,
       });
     }
   }
@@ -210,13 +216,15 @@ function compareVideoEvidence(a, b) {
     || Number(a.play.evidenceTier === 'stat-backed') - Number(b.play.evidenceTier === 'stat-backed');
 }
 
-export function buildCommunityRadar({ data, hexItemStats = null, candidates = [], publishedAt, sequence = 1, maxAgeDays = 35, now = Date.now() }) {
+export function buildCommunityRadar({ data, hexItemStats = null, candidates = [], publishedAt, sequence = 1, maxAgeDays = 35, now = Date.now(), schema: requestedSchema = 1 }, { schema = requestedSchema } = {}) {
+  if (schema !== 1 && schema !== 2) throw Error('Invalid community radar schema');
+  const includeComboIds = schema === 2;
   const roster = championIds(data), catalog = enabledAugments(data);
   const cutoff = now - maxAgeDays * DAY_MS;
   const playsByKey = new Map();
 
   for (const candidate of list(candidates)) {
-    const play = verifyCandidate(candidate, data, cutoff, roster, catalog);
+    const play = verifyCandidate(candidate, data, cutoff, roster, catalog, { includeComboIds });
     if (!play) continue;
     const url = play.url.replace(/\/$/u, '');
     const isVideo = VIDEO_SOURCES.has(play.source);
@@ -237,9 +245,9 @@ export function buildCommunityRadar({ data, hexItemStats = null, candidates = []
 
   const community = [...backed, ...trending, ...warnings].slice(0, COMMUNITY_LIMIT);
   const split = Math.min(backed.length, community.length);
-  const statistical = generateStatisticalHexPlays(data, { hexItemStats });
+  const statistical = generateStatisticalHexPlays(data, { hexItemStats, includeComboIds });
   const plays = [...community.slice(0, split), ...statistical, ...community.slice(split)];
-  return { schema: 1, kind: 'community-radar', patch: data.patch, publishedAt, sequence, sourceCounts: countSources(plays), plays };
+  return { schema, kind: 'community-radar', patch: data.patch, publishedAt, sequence, sourceCounts: countSources(plays), plays };
 }
 
 const object = value => value && typeof value === 'object' && !Array.isArray(value);
@@ -250,10 +258,21 @@ const validTimestamp = value => typeof value === 'string' &&
 const validRate = (value, min = 0) => Number.isFinite(value) && value >= min && value <= 100;
 const validIds = ids => Array.isArray(ids) && ids.length <= ENTITY_LIMIT && [...ids].every(isId) && new Set(ids).size === ids.length;
 
-function validPlayStats(stats, augmentIds) {
+function validPlayStats({ stats, augmentIds, hero }, schema, patch, data) {
   if (stats === null) return true;
   const combo = stats?.kind === 'combo';
   const keys = ['source', 'kind', 'winRate', 'delta', 'pickRate', 'games'];
+  if (combo && Object.hasOwn(stats, 'augmentIds')) {
+    const pair = stats.augmentIds;
+    if (schema !== 2 || !validIds(pair) || pair.length !== 2 || pair[0] >= pair[1] || !pair.every(id => augmentIds.includes(id))) return false;
+    const record = data?.hexBuilds?.[hero]?.augmentStats;
+    if (record?.patch === patch) {
+      const combos = validHexAugmentStats(record, hero, patch)?.combos;
+      if (!combos?.some(({ a, b, winRate, delta, pickRate }) => a === pair[0] && b === pair[1] &&
+          winRate === stats.winRate && delta === stats.delta && pickRate === stats.pickRate)) return false;
+    }
+    keys.push('augmentIds');
+  }
   if (!combo) keys.push('augmentId');
   return exact(stats, keys) && stats.source === STAT_SOURCE && validRate(stats.winRate) &&
     validRate(stats.delta, -100) && validRate(stats.pickRate) && (combo
@@ -263,7 +282,7 @@ function validPlayStats(stats, augmentIds) {
 
 export function validateCommunityRadar(payload, data) {
   const keys = ['schema', 'kind', 'patch', 'publishedAt', 'sequence', 'sourceCounts', 'plays'];
-  if (!exact(payload, keys) || payload.schema !== 1 || payload.kind !== 'community-radar' ||
+  if (!exact(payload, keys) || (payload.schema !== 1 && payload.schema !== 2) || payload.kind !== 'community-radar' ||
       typeof payload.patch !== 'string' || !/^[1-9]\d{0,2}\.[1-9]\d{0,2}$/u.test(payload.patch) ||
       !validTimestamp(payload.publishedAt) || !isId(payload.sequence) || (data && payload.patch !== data.patch) ||
       !Array.isArray(payload.plays) || payload.plays.length > COMMUNITY_LIMIT + STATISTICAL_LIMIT) {
@@ -280,7 +299,7 @@ export function validateCommunityRadar(payload, data) {
         !isAllowedCommunityUrl(play.url) || (play.author !== null && !text(play.author)) ||
         (play.publishedAt !== null && !validTimestamp(play.publishedAt)) || (play.views !== null && !isCount(play.views)) ||
         !validIds(play.augmentIds) || !validIds(play.itemIds) || (play.kind !== 'tier-list' && !play.augmentIds.length && !play.itemIds.length) ||
-        !validPlayStats(play.stats, play.augmentIds) || play.evidenceTier !== evidenceTier(play.augmentIds, play.stats)) {
+        !validPlayStats(play, payload.schema, payload.patch, data) || play.evidenceTier !== evidenceTier(play.augmentIds, play.stats)) {
       throw Error('Invalid community radar play');
     }
   }

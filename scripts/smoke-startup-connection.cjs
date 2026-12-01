@@ -20,6 +20,7 @@ async function until(check,message){for(let n=0;n<120;n++){if(await check())retu
 function observe(){if(scenario==='noobserver')return;const game=scenario.startsWith('game-')?{x:0,y:0,width:1920,height:1080,foreground:false,minimized:scenario==='game-minimized'}:null;if(detected&&!game&&!safeObservedAt)safeObservedAt=Date.now();observer?.stdout.emit('data',JSON.stringify({client:detected?{x:30,y:30,width:900,height:700,foreground:false,minimized:false}:null,game})+'\n');}
 async function run(){
  assert(['client-first','app-first'].includes(order));const source=process.env.RIFT_BUDDY_SOURCE==='1',release=source?null:JSON.parse(await fs.readFile('release/latest.json')),base=source?process.cwd():path.join(release.directory,'resources/app.asar');
+ require('./smoke-room-relay.cjs')(base);
  app.getVersion=()=>JSON.parse(require('node:fs').readFileSync(path.join(base,'package.json'))).version;
  global.__startupManager=(factory,startHelper,options)=>{
   manager=factory({...options,readClient:async()=>detected?{connected:false,phase:'Offline',needsElevation:true,message:'隔离测试：需要 Windows 权限'}:{connected:false,phase:'Offline',message:'隔离测试：未发现客户端'},launch:async launch=>{

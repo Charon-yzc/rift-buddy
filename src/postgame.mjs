@@ -58,18 +58,21 @@ function renderPlayerRow(p, streamer) {
   </div>`;
 }
 
-function renderTeamCard(team, isWinTeam, streamer) {
+function renderTeamCard(team, isWinTeam, streamer, isAram) {
   const teamClass = isWinTeam ? 'win-team' : 'loss-team';
   const teamTitleClass = isWinTeam ? 'win-text' : 'loss-text';
   const teamName = team.teamId === 100 ? '蓝色方' : '红色方';
   const resultText = isWinTeam ? '胜方' : '败方';
   const goldK = ((Number(team.totalGold) || 0) / 1000).toFixed(1);
   const totalKills = Number(team.totalKills) || 0;
+  const objectives = isAram
+    ? `推塔 ${num(team.objectives?.tower)}`
+    : `小龙 ${num(team.objectives?.dragon)} · 大龙 ${num(team.objectives?.baron)} · 塔 ${num(team.objectives?.tower)}`;
 
   return `<div class="postgame-team-card ${teamClass}">
     <div class="postgame-team-bar">
       <span class="team-title ${teamTitleClass}">${teamName} ${resultText} · ${totalKills} 击杀 · ${goldK}k 经济</span>
-      <span class="team-objectives">小龙 ${num(team.objectives?.dragon)} · 大龙 ${num(team.objectives?.baron)} · 塔 ${num(team.objectives?.tower)}</span>
+      <span class="team-objectives">${objectives}</span>
     </div>
     <div class="postgame-player-list">
       ${(team.players || []).map(p => renderPlayerRow(p, streamer)).join('')}
@@ -87,6 +90,7 @@ export function render(report) {
   }
 
   const isWin = report.isWin;
+  const isAram = report.gameMode === 'ARAM' || report.gameMode === 'KIWI';
   const isRemake = Number(report.gameDuration) > 0 && Number(report.gameDuration) < 300;
   const resultTagClass = isRemake ? 'remake' : isWin ? 'win' : 'loss';
   const resultTagText = isRemake ? '重开 REMAKE' : isWin ? '胜利 VICTORY' : '失败 DEFEAT';
@@ -110,8 +114,8 @@ export function render(report) {
       </div>
     </header>
     <main class="postgame-content">
-      ${renderTeamCard(winTeam, true, streamer)}
-      ${renderTeamCard(lossTeam, false, streamer)}
+      ${renderTeamCard(winTeam, true, streamer, isAram)}
+      ${renderTeamCard(lossTeam, false, streamer, isAram)}
     </main>
     <footer class="postgame-footer">
       <span class="postgame-footer-hint">本地规则评分 · 非官方评分 · Esc 关闭</span>

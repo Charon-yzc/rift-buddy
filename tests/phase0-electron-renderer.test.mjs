@@ -146,7 +146,8 @@ test('fresh Hex scanner context reaches OCR while guide projection is waiting on
     publishHexRound() {}, syncHexGuide: () => { projecting = true; return pending.promise; },
     clientPlaying: () => true, readClientStatus: async () => client('101', 'Lux')
   });
-  const scanner = section(mainProcessSource, ' const syncHexScannerContext=', ' const syncScannedHexOffers=');
+  const scanner = section(mainProcessSource, ' const activeHexLive=', ' const resolveActiveHexHero=') +
+    section(mainProcessSource, ' const syncHexScannerContext=', ' const syncScannedHexOffers=');
   const observer = section(mainProcessSource, ' const observeHexRound=', ' const reconcileKnownGuide=');
   const firstStatusRead = section(mainProcessSource, 'const previousClient=latestClient,previousPhase=', '   // Reading public client data');
   const {observe, read} = vm.runInContext(scanner + observer + '({observe:observeHexRound,read:async()=>{' + firstStatusRead + '}})', context);

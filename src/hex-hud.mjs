@@ -42,7 +42,7 @@ function render(value){
   <header class="hud-head"><span>已选海克斯 · ${owned.length}</span><button type="button" class="hud-control" data-action="clear">清空</button></header>
   <div class="hud-augs">${augsHtml}</div>
   ${next||value.cue?`<div class="hud-hints">
-   ${next?`<div class="hud-next" title="${e(next.reason)}"><span>下一件推荐</span><img src="${e(imgSrc('item',next.id))}" alt=""><b>${e(next.name)}</b>${firstItemStats?`<small>${e(firstItemStats)}</small>`:''}</div>`:''}
+   ${next?`<div class="hud-next" title="${e(next.reason)}"><span>${value.inventoryKnown?'下一件推荐':'首件参考'}</span><img src="${e(imgSrc('item',next.id))}" alt=""><b>${e(next.name)}</b>${firstItemStats?`<small>${e(firstItemStats)}</small>`:''}</div>`:''}
    ${value.cue?`<p class="hud-cue" title="${e(value.cue)}">${e(value.cue)}</p>`:''}
   </div>`:''}
   ${itemsHtml?`<div class="hud-gear">

@@ -81,8 +81,11 @@ test('an unread public inventory never becomes a bare-stat damage comparison',()
 });
 
 test('reviewed 16.21 crit fallback includes IE and uses the live multiplier without stacking it twice',async()=>{
- const current=data,reviewed=JSON.parse(await fs.readFile(new URL('./fixtures/snapshot-16.21/game.json',import.meta.url)));
- const c=reviewed.champions.find(c=>c.id==='Jinx'),yone=reviewed.champions.find(c=>c.id==='Yone');assert.equal(aggregateCombatStats(current.champions.find(c=>c.id==='Jinx'),11,[],current).critDamage,1.75,'Unreviewed 16.22 does not inherit the 16.21 static fallback');
+ const reviewed=JSON.parse(await fs.readFile(new URL('./fixtures/snapshot-16.21/game.json',import.meta.url)));
+ const c=reviewed.champions.find(c=>c.id==='Jinx'),yone=reviewed.champions.find(c=>c.id==='Yone');
+ assert.equal(aggregateCombatStats(hero('Jinx'),11,[],data).critDamage,2,'The bundled patch uses the Season 2026 base crit multiplier');
+ const currentYone=hero('Yone');
+ assert.equal(canModelYone(currentYone,11,aggregateCombatStats(currentYone,11,[],data),{Q:5,W:1,E:2,R:2}),false,'Champion skill models require their own patch review');
  const bare=aggregateCombatStats(c,11,[],reviewed),edge=aggregateCombatStats(c,11,[{id:'3031',count:1}],reviewed);
  assert.equal(bare.critDamage,2);assert.ok(Math.abs(edge.critDamage-2.3)<1e-12);
  assert.equal(edge.crit,0.25);

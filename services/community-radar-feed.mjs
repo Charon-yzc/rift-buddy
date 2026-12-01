@@ -41,7 +41,7 @@ export async function decodeCommunityRadarAsset(bytes,manifest,data){
  validateCommunityRadarManifest(manifest);
  const payload=validateCommunityRadar(await decodeFeedFile(bytes,manifest.file,{maxRawBytes:COMMUNITY_RADAR_MAX_RAW,maxPackedBytes:COMMUNITY_RADAR_MAX_PACKED}),data);
  const sources=Object.entries(manifest.sourceCounts);
- if(payload.patch!==manifest.patch||payload.plays.length!==manifest.playsCount||Object.keys(payload.sourceCounts).length!==sources.length||sources.some(([source,count])=>payload.sourceCounts[source]!==count))throw Error('Community radar asset does not match manifest');
+ if(payload.schema!==manifest.schema||payload.patch!==manifest.patch||payload.plays.length!==manifest.playsCount||Object.keys(payload.sourceCounts).length!==sources.length||sources.some(([source,count])=>payload.sourceCounts[source]!==count))throw Error('Community radar asset does not match manifest');
  return payload;
 }
 function isFresh(publishedAt,now){

@@ -139,16 +139,26 @@ async function checkPublishBudget(publicRoot,channels,maxBytes){
  if(!Number.isSafeInteger(maxBytes)||bytes>maxBytes)throw Error('公开资料目录达到存储上限');
 }
 const resultFor=(channel,removed)=>({changed:channel.changed,refreshed:channel.refreshed,manifest:channel.manifest,removed});
+export async function readServerDataSigningKey(keyFile,expectedPublicKey){
+ const privateKey=createPrivateKey(await fs.readFile(keyFile));
+ if(expectedPublicKey!==undefined){
+  const pinnedKey=expectedPublicKey?.type==='public'?expectedPublicKey:createPublicKey(expectedPublicKey);
+  const encoding={type:'spki',format:'der'};
+  if(!createPublicKey(privateKey).export(encoding).equals(pinnedKey.export(encoding)))throw Error('发布私钥与固定公钥不匹配');
+ }
+ if(privateKey.asymmetricKeyType!=='ed25519')throw Error('资料发布密钥类型无效');
+ return privateKey;
+}
 // Run under the same flock as collection. A separate immutable public tree
 // exposes only signed references, never operational logs or signing material.
-export async function publishServerData({root,publicRoot,keyFile,keyId='data-20261014',clock=()=>Date.now(),maxBytes=256*1024*1024,generations=false,promote=renameSync}){
+export async function publishServerData({root,publicRoot,keyFile,keyId='data-20261014',expectedPublicKey,clock=()=>Date.now(),maxBytes=256*1024*1024,generations=false,promote=renameSync}){
  const outputRoot=path.resolve(publicRoot),sourceRoot=path.resolve(root),privateFile=path.resolve(keyFile);
  if(outputRoot===sourceRoot||sourceRoot.startsWith(outputRoot+path.sep)||outputRoot.startsWith(sourceRoot+path.sep)||privateFile===outputRoot||privateFile.startsWith(outputRoot+path.sep))throw Error('公开目录必须与候选和密钥分离');
  const candidate=await loadServerData(root);if(!candidate)throw Error('没有可发布的资料');
  const status=JSON.parse(await fs.readFile(path.join(root,'status.json'),'utf8'));
  const full=status.state==='ok',partial=generations&&status.state==='partial'&&status.publishableV3===true;
  if((!full&&!partial)||status.limited||status.generationError||status.release!==candidate.pointer.release||Object.keys(status.network?.blocked||{}).length||status.interruption||Object.values(status.datasets||{}).some(dataset=>dataset.interruption)||status.datasets?.game&&status.datasets.game.state!=='ok')throw Error('本轮采集未完整完成，保留已发布资料');
- const privateKey=createPrivateKey(await fs.readFile(keyFile));if(privateKey.asymmetricKeyType!=='ed25519')throw Error('资料发布密钥类型无效');
+ const privateKey=await readServerDataSigningKey(keyFile,expectedPublicKey);
  const keys={[keyId]:createPublicKey(privateKey).export({type:'spki',format:'pem'})};
  const legacy=full?await prepareLegacy(candidate,status,root,publicRoot,privateKey,keyId,keys,clock):null;
  const v2=full&&generations?await prepareGeneration(candidate,status,publicRoot,privateKey,keyId,keys,clock,{schema:2}):null;

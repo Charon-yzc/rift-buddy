@@ -6,11 +6,17 @@ const id=value=>/^[1-9]\d{0,19}$/.test(String(value??''))?String(value):'';
 const samePlayer=(p,own)=>!!(own.puuid&&p.puuid===own.puuid||id(own.summonerId)&&id(p.summonerId)===id(own.summonerId));
 
 // Raw results never leave the authenticated local connection. No match is saved.
-// Only complete, standard two-team Rift games are eligible for this local model.
+// Only complete 5v5 Rift and Howling Abyss games are eligible for this local model.
 export function parsePostGameReport(raw,{own,game={},champions=[]}={}){
- if(!raw||!id(raw.gameId)||game.gameId!==undefined&&id(game.gameId)!==id(raw.gameId))return null;
- const mode=raw.gameMode??game.gameMode,queue=raw.queueId??game.queueId,map=raw.mapId??game.mapId;
- if(mode!=='CLASSIC'||![400,420,430,440,480,490,700].includes(Number(queue))||map!==undefined&&Number(map)!==11||raw.queueId!==undefined&&game.queueId!==undefined&&Number(raw.queueId)!==Number(game.queueId))return null;
+ if(!raw||game.modeConflict===true||!id(raw.gameId)||game.gameId!==undefined&&id(game.gameId)!==id(raw.gameId))return null;
+ const mode=raw.gameMode??game.gameMode,queue=Number(raw.queueId??game.queueId),map=raw.mapId??game.mapId;
+ if(raw.mapId!=null&&game.mapId!=null&&Number(raw.mapId)!==Number(game.mapId))return null;
+ const mayhemModeAlias=raw.gameMode==='KIWI'&&game.gameMode==='ARAM'&&queue===2400&&Number(map)===12;
+ if(raw.gameMode&&game.gameMode&&raw.gameMode!==game.gameMode&&!mayhemModeAlias)return null;
+ const isAram=mode==='ARAM'||mode==='KIWI';
+ const supportedQueue=mode==='CLASSIC'&&[400,420,430,440,480,490,700].includes(queue)||
+  mode==='ARAM'&&queue===450||mode==='KIWI'&&queue===2400;
+ if(!supportedQueue||map!==undefined&&Number(map)!==(isAram?12:11)||raw.queueId!==undefined&&game.queueId!==undefined&&Number(raw.queueId)!==Number(game.queueId))return null;
  const duration=stat(raw,'gameLength','gameDuration');
  if(duration===null||duration<300||duration>21600||!Array.isArray(raw.teams)||raw.teams.length!==2)return null;
  const teams=raw.teams;
@@ -26,14 +32,15 @@ export function parsePostGameReport(raw,{own,game={},champions=[]}={}){
    cs:stat(s,'MINIONS_KILLED','minionsKilled','totalMinionsKilled'),visionScore:stat(s,'VISION_SCORE','visionScore'),
    turretDamage:stat(s,'DAMAGE_DEALT_TO_TURRETS','damageDealtToTurrets'),heal:stat(s,'TOTAL_HEAL','totalHeal'),ccTime:stat(s,'TIME_CCING_OTHERS','timeCCingOthers'),isAfk:p.leaver===true||p.isLeaver===true||p.wasAfk===true||stat(s,'WAS_AFK')===1,
    items:Array.from({length:7},(_,i)=>Array.isArray(p.items)&&Number.isSafeInteger(p.items[i])&&p.items[i]>=0?p.items[i]:stat(s,'ITEM'+i,'item'+i))};
+  if(isAram&&row.visionScore===null)row.visionScore=0;
   if(['kills','deaths','assists','damageDealt','damageTaken','goldEarned','cs','visionScore'].some(k=>row[k]===null))return null;
   const neutral=stat(s,'NEUTRAL_MINIONS_KILLED','neutralMinionsKilled');if(neutral!==null)row.cs+=neutral;
   players.push(row);
  }
  if(players.filter(p=>p.isSelf).length!==1)return null;
  const winningTeamId=teams.find(t=>t.isWinningTeam).teamId;
- const scored=calculatePerformanceScores({players,winningTeamId,gameDuration:duration});
- return {gameId:raw.gameId,gameMode:mode,queueId:Number(queue),queueName:queueName(Number(queue)),gameDuration:duration,isWin:scored.find(p=>p.isSelf).teamId===winningTeamId,
+ const scored=calculatePerformanceScores({players,winningTeamId,gameDuration:duration,mode:isAram?'aram':'rift'});
+ return {gameId:raw.gameId,gameMode:mode,queueId:queue,queueName:queueName(queue),gameDuration:duration,isWin:scored.find(p=>p.isSelf).teamId===winningTeamId,
   teams:teams.map(t=>{const rows=scored.filter(p=>p.teamId===t.teamId);return {teamId:t.teamId,isWin:t.isWinningTeam,totalKills:rows.reduce((n,p)=>n+p.kills,0),totalDamage:rows.reduce((n,p)=>n+p.damageDealt,0),totalGold:rows.reduce((n,p)=>n+p.goldEarned,0),objectives:{dragon:stat(t.stats||{},'DRAGON_KILLS','dragonKills'),baron:stat(t.stats||{},'BARON_KILLS','baronKills'),tower:stat(t.stats||{},'TURRETS_KILLED','towerKills')},players:rows};})};
 }
 export async function fetchPostGameReport({installPath='',own,game={},ownPuuid='',champions=[]}={}, {discover=discoverClient,request=lcuRequest}={}){

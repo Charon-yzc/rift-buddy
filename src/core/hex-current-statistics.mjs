@@ -63,6 +63,7 @@ function liveMayhemAugmentStats(data){
  return {
   patch:data.patch,source:'Mayhem:Meta',sourceUrl:'https://mayhemmeta.com',licenseUrl:'https://mayhemmeta.com',
   regionScope:'全球统计',windowStart:latestFetched,windowEndExclusive:latestFetched,validMatches:null,
+  shareBasis:'augment-pick-share',shareLabel:'全英雄选取份额',
   attribution:'海克斯大乱斗统计：Mayhem:Meta（全球当前版本强化胜率汇总）。',rows,
  };
 }
@@ -86,7 +87,7 @@ export function currentHexAugmentStatistics(data){
    if(!augment||augment.catalogEnabled===false)return [];
    return [{...row,name:augment.name,winRate:row.wins/row.games,holdingShare:row.games/snapshot.validPlayerAppearances}];
   }).sort((a,b)=>b.winRate-a.winRate||b.games-a.games||a.id-b.id);
-  if(rows.length)return {...metadata,rows};
+  if(rows.length)return {...metadata,shareBasis:'player-appearance',shareLabel:'对局结算持有占比',rows};
  }
  return liveMayhemAugmentStats(data);
 }

@@ -7,7 +7,7 @@ export const OBJECTIVE_RULES={patch:'16.20',reviewedAt:'2026-10-08',sources:[
  'https://www.leagueoflegends.com/en-us/news/game-updates/patch-26-1-notes/'
 ]};
 const normalQueues=new Set([400,420,430,440,490]);
-const objectiveNames={DragonKill:'元素亚龙',BaronKill:'纳什男爵',HeraldKill:'峡谷先锋',HordeKill:'虚空巢虫'};
+const objectiveNames={DragonKill:'元素亚龙',BaronKill:'纳什男爵',HeraldKill:'峡谷先锋',HordeKill:'虚空巢虫',AtakhanKill:'厄塔汗',TurretKilled:'防御塔'};
 export function clockLabel(seconds){if(!Number.isFinite(seconds)||seconds<0)return '—';const n=Math.ceil(seconds);return `${Math.floor(n/60)}:${String(n%60).padStart(2,'0')}`;}
 const prepare={jungle:'先规划刷野方向和惩戒，确认队友能否先到；不要独自开资源。',support:'先与队友处理兵线，再一起布置河道视野；避免独自探草。',top:'先处理边线，确认传送与队友是否需要你；不要为了资源白丢整波线。',mid:'先处理兵线，再和打野一起进入河道；确认对方是否先到。',bottom:'提前补给并处理兵线，跟队友进入河道；先保证安全输出位置。'};
 export function objectiveRhythm({live,role,patch,plan,champion,confirmed=false,protectId,data}={}){

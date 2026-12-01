@@ -1,6 +1,6 @@
 // Adapted from League Akari 60f1584c (MIT, Copyright 2026 Hanxven).
 // Keep an explicit unknown value: an absent field is never a measured zero.
-import {matchesRules} from './filters.mjs';
+import {compileHistoryFilter,matchesRules} from './filters.mjs';
 import {cleanHistoricalStats,cleanVictimDamage} from './stats.mjs';
 import {cleanPublicStats} from './public-stats.mjs';
 export const number=value=>typeof value==='number'&&Number.isFinite(value)&&value>=0?value:null;
@@ -73,9 +73,10 @@ function localMidnight(value,nextDay=false){
 export function filterMatches(games,filter={}){
  const from=filter.from?localMidnight(filter.from):null,to=filter.to?localMidnight(filter.to,true):null;
  if(Number.isNaN(from)||Number.isNaN(to))return [];
+ const advanced=compileHistoryFilter(filter.advanced);
  return games.filter(m=>{
   if((from!==null||to!==null)&&!Number.isFinite(m.created))return false;
   const p=m.self;
-  return (!filter.result||p?.result===filter.result)&&(!filter.champion||p?.champion===Number(filter.champion))&&(!filter.queue||m.queue===Number(filter.queue))&&(!filter.position||p?.position===filter.position)&&(!filter.minKda||p?.kda!==null&&p?.kda>=Number(filter.minKda))&&(from===null||m.created>=from)&&(to===null||m.created<to)&&(!filter.excludePve||!m.pve)&&matchesRules(m,filter.advanced);
+  return (!filter.result||p?.result===filter.result)&&(!filter.champion||p?.champion===Number(filter.champion))&&(!filter.queue||m.queue===Number(filter.queue))&&(!filter.position||p?.position===filter.position)&&(!filter.minKda||p?.kda!==null&&p?.kda>=Number(filter.minKda))&&(from===null||m.created>=from)&&(to===null||m.created<to)&&(!filter.excludePve||!m.pve)&&matchesRules(m,advanced);
  });
 }

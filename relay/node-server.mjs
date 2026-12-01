@@ -3,16 +3,15 @@
 import {createServer} from 'node:http';
 import {pathToFileURL} from 'node:url';
 import {WebSocketServer,WebSocket} from 'ws';
-import {ROOM_PROTOCOL,PACKED_STATES_VERSION,MAX_FRAME,validateLeave} from '../src/core/room.mjs';
-import {MAX_RELAY_MEMBERS,RELAY_PING,RELAY_PONG,validateRelayHello,relayWelcome,relayJoin,relayLeave,sanitizeRelayState} from '../src/core/room-relay.mjs';
+import {PACKED_STATES_VERSION,MAX_FRAME,validateLeave} from '../src/core/room.mjs';
+import {MAX_RELAY_MEMBERS,RELAY_HEALTH,RELAY_PING,RELAY_PONG,validateRelayHello,relayWelcome,relayJoin,relayLeave,sanitizeRelayStateFrame} from '../src/core/room-relay.mjs';
 import {MAX_SOCKETS,HANDSHAKE_TIMEOUT_MS,takeRelayBudget} from './room-hub.mjs';
-import {CHAMPION_USAGE_VERSION} from '../src/core/room-champion-usage.mjs';
 
 export function createRelayServer(){
  const rooms=new Map();
  const server=createServer((req,res)=>{
   if(req.method!=='GET'&&req.method!=='HEAD'){res.writeHead(405,{Allow:'GET, HEAD'});res.end();return;}
-  if(req.url==='/healthz'){res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify({ok:true,service:'rift-buddy-relay',version:'0.54.2',protocol:ROOM_PROTOCOL,ballots:1,multiVotes:1,adoptions:1,packedStates:PACKED_STATES_VERSION,receiverCapabilities:1,championUsage:CHAMPION_USAGE_VERSION}));return;}
+  if(req.url==='/healthz'){res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(RELAY_HEALTH));return;}
   res.writeHead(req.url==='/'?200:404,{'Content-Type':'text/plain; charset=utf-8'});res.end(req.url==='/'?'rift-buddy room relay\n':'not found');
  });
  server.headersTimeout=10000;server.requestTimeout=15000;server.keepAliveTimeout=5000;server.maxConnections=300;
@@ -57,8 +56,11 @@ export function createRelayServer(){
    fanout(peer.state,peer,JSON.stringify(relayJoin(peer.nick,peer.packedStates)));return;
   }
   if(frame?.kind==='state'){
-   const clean=sanitizeRelayState(text,peer.nick);
-   if(clean){const large=JSON.parse(clean).encoding!==undefined;if(large&&(peer.packedStates!==PACKED_STATES_VERSION||joined(peer.state,peer).some(other=>other.packedStates!==PACKED_STATES_VERSION))){close(peer,4010,'Update required for complete plans');return;}peer.large=large;fanout(peer.state,peer,clean);}return;
+   const clean=sanitizeRelayStateFrame(frame,peer.nick);
+   if(!clean)return;
+   const {line,large}=clean;
+   if(large&&(peer.packedStates!==PACKED_STATES_VERSION||joined(peer.state,peer).some(other=>other.packedStates!==PACKED_STATES_VERSION))){close(peer,4010,'Update required for complete plans');return;}
+   peer.large=large;fanout(peer.state,peer,line);return;
   }
   const leave=validateLeave(frame);if(leave&&leave.from===peer.nick)close(peer,1000,'Leaving');
  };
@@ -95,6 +97,6 @@ if(import.meta.url===pathToFileURL(process.argv[1]||'').href){
  const args=process.argv.slice(2),arg=(name,fallback)=>args.includes(name)?args[args.indexOf(name)+1]:fallback;
  const host=arg('--host','127.0.0.1'),port=Number(arg('--port','8787'));
  if(host!=='127.0.0.1'||!Number.isInteger(port)||port<1||port>65535)throw Error('Use loopback and a valid port behind the TLS proxy');
- const relay=createRelayServer();relay.server.listen(port,host,()=>console.log(`Rift Buddy relay 0.54.1 listening on ${host}:${port}`));
+ const relay=createRelayServer();relay.server.listen(port,host,()=>console.log(`Rift Buddy relay ${RELAY_HEALTH.version} listening on ${host}:${port}`));
  let stopping=false;for(const signal of ['SIGTERM','SIGINT'])process.on(signal,()=>{if(stopping)return;stopping=true;relay.stop().then(()=>process.exit(0));setTimeout(()=>process.exit(1),5000).unref();});
 }

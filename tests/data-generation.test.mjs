@@ -8,7 +8,7 @@ import {gzipSync} from 'node:zlib';
 import {renameSync} from 'node:fs';
 import {parseArgs} from 'node:util';
 import {collectServerData,loadServerSeed,serverBuildJobs} from '../services/server-data-collector.mjs';
-import {feedHash,verifyFeedEnvelope,validateFeedBundle} from '../services/data-feed.mjs';
+import {DATA_FEED_KEYS,feedHash,verifyFeedEnvelope,validateFeedBundle} from '../services/data-feed.mjs';
 import {defaultBuildJobs} from '../src/core/default-build-jobs.mjs';
 import {BUILD_REGIONS,BUILD_TIERS,DEFAULT_BUILD_SOURCE,buildSourceKey} from '../src/core/build-source.mjs';
 import {rankingKey} from '../src/core/rankings.mjs';
@@ -187,10 +187,11 @@ test('failed rollback retains original manifest bytes and every old asset for re
 
 test('production collection entry publishes both protocols by default, with an explicit legacy-only escape hatch',async()=>{
  const source=await fs.readFile('scripts/collect-server-data.mjs','utf8'),unit=await fs.readFile('deploy/data/rift-buddy-data.service','utf8');assert.match(unit,/ExecStart=.*scripts\/collect-server-data\.mjs/);
- const body=source.replace(/^import .*;\r?\n/gm,''),run=new (Object.getPrototypeOf(async function(){}).constructor)('path','parseArgs','collectServerData','publishServerData','process','console',body);
+ const body=source.replace(/^import .*;\r?\n/gm,''),run=new (Object.getPrototypeOf(async function(){}).constructor)('path','parseArgs','collectServerData','publishServerData','process','console','DATA_FEED_KEYS','readServerDataSigningKey',body);
  for(const legacyOnly of [false,true]){
   const calls=[],processState={argv:['node','scripts/collect-server-data.mjs','--root',path.resolve('candidate'),'--seed',path.resolve('seed'),'--public-root',path.resolve('public'),'--key',path.resolve('private.pem'),...(legacyOnly?['--legacy-only']:[])]};
-  await run(path,options=>parseArgs({...options,args:processState.argv.slice(2)}),async()=>({state:'ok',datasets:{},network:{requests:0,bytes:0}}),async options=>{calls.push(options);return {changed:true,manifest:{release:'test',patch:seed.game.patch},generation:{changed:true,manifest:{version:seed.game.version,release:'test'}}};},processState,{log:()=>{}});
+  await run(path,options=>parseArgs({...options,args:processState.argv.slice(2)}),async()=>({state:'ok',datasets:{},network:{requests:0,bytes:0}}),async options=>{calls.push(options);return {changed:true,manifest:{release:'test',patch:seed.game.patch},generation:{changed:true,manifest:{version:seed.game.version,release:'test'}}};},processState,{log:()=>{}},DATA_FEED_KEYS,async()=>{});
   assert.equal(processState.exitCode,0);assert.equal(calls.length,1);assert.equal(calls[0].generations,!legacyOnly);
+  assert.equal(calls[0].expectedPublicKey,DATA_FEED_KEYS[calls[0].keyId]);
  }
 });

@@ -366,7 +366,9 @@ export function matchupPlan({data,champion,role,enemyId,combo=null,focus='teamfi
    enemy.id==='Yuumi'?'莎弥拉与控制者集中同一宿主，以普攻/Q 交替建立评价；S 和安全近身条件都成立才考虑 R。':
    enemy.id==='Soraka'?'莎弥拉先离开 E 沉默区，再继续技能衔接；仍在结界中不预设能施放或完整维持 R。':
    '莎弥拉先确认 S 评价和能可靠打断自己的威胁；能接 E 不代表现在可以安全开 R。';
-  sequence[2]=follow;fight+=' '+follow;teamCondition=follow;
+  teamCondition=follow;
+  if(own.id==='Samira')sequence[2]=follow;
+  fight+=' '+follow;
  }
  return {enemy:{id:enemy.id,name:enemy.name},title:rule.title,reason:rule.reason,opening,fight,priority:own.id==='Samira'&&enemy.id==='Janna'?'W 不能阻止风女 R 的近身击退；Q/R 打断威胁未处理时不急着 E/R。':priorities[enemy.id]||rule.priority,sequence,teamCondition,exit:rule.exit,
   equipment:rule.equipment,runes:rule.runes,runeCondition:rule.runeCondition||null,equipmentCondition:rule.equipmentCondition||null,coverage:pair?'pair':rule.generic===true?'generic':'enemy',generic:rule.generic===true,skillKeys:[...rule.skills],focus:focus==='lane'?'lane':'teamfight',

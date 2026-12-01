@@ -11,12 +11,9 @@
 // Runtime never fetches these. Generated entries are experimental and do not
 // replace the heuristic until a supported champion cast model is reviewed.
 import fs from 'node:fs/promises';
-import {getJSON,atomicJSON} from '../services/data.mjs';
+import {pathToFileURL} from 'node:url';
 import {landedTicks} from './spell-ticks.mjs';
 
-const game=JSON.parse(await fs.readFile('data/game.json','utf8'));
-const patch=game.version.split('.').slice(0,2).join('.');
-const CD=`https://raw.communitydragon.org/${patch}`;
 // bin paths use the lowercase alias; a few champions differ.
 const BIN_OVERRIDES={MonkeyKing:'monkeyking',Kaisa:'kaisa',Chogath:'chogath',KogMaw:'kogmaw',RekSai:'reksai',TahmKench:'tahmkench',TwistedFate:'twistedfate',XinZhao:'xinzhao',JarvanIV:'jarvaniv',LeeSin:'leesin',MasterYi:'masteryi',MissFortune:'missfortune',DrMundo:'drmundo',Belveth:'belveth',KSante:'ksante',Aurora:'aurora',Ambessa:'ambessa',Mel:'mel',Yunara:'yunara'};
 
@@ -124,8 +121,15 @@ function resolveCalc(objs,wantName,maxRank,damageType,ctx,unresolved,mageLike=fa
   })[0]||null;
  if(!primary)return {calc:null,partial:false};
  const owner=ordered.find(o=>o.calcs[primary])||ordered[0];
- const calc=owner.calcs[primary],values=valuesOf(owner);
+ const {unresolved:diagnostics,...result}=extractFormulaFromCalc(owner.calcs[primary],valuesOf(owner),maxRank,{damageType,mageLike,ctx,primary});
+ unresolved.push(...diagnostics);
+ return result;
+}
+
+export function extractFormulaFromCalc(calc,values,maxRank,{damageType,mageLike,ctx,primary=null,unresolved=[]}={}){
  const base=[],ratios=[];
+ // Return diagnostics without mutating the caller's collection.
+ const diagnostics=[...unresolved];
  let partial=false;
  for(let rank=1;rank<=maxRank;rank++){
   let flat=null;const parts=[];
@@ -133,7 +137,7 @@ function resolveCalc(objs,wantName,maxRank,damageType,ctx,unresolved,mageLike=fa
    if(part.__type==='NamedDataValueCalculationPart'){
     const v=perRank(values[part.mDataValue],rank,maxRank);
     if(v===null){partial=true;continue;}
-    if(flat===null)flat=v;else parts.push({flat:v});
+    flat=(flat??0)+v;
    }else if(part.__type==='StatByCoefficientCalculationPart'){
     let stat=statName(part.mStat);
     if(stat===null&&part.mStat==null&&damageType==='physical')stat='ad';
@@ -142,7 +146,7 @@ function resolveCalc(objs,wantName,maxRank,damageType,ctx,unresolved,mageLike=fa
     // champion's damage type; only trust it for clear mages (Ahri), never
     // for bruisers (Cho'Gath Feast stays unresolved and partial).
     else if(stat===null&&part.mStat==null&&damageType==='true'&&mageLike)stat='ap';
-    if(stat===null){partial=true;unresolved.push(`${ctx}.${primary}: mStat=${part.mStat}`);continue;}
+    if(stat===null){partial=true;diagnostics.push(`${ctx}.${primary}: mStat=${part.mStat}`);continue;}
     parts.push({stat,coeff:part.mCoefficient,formula:formulaOf(part.mStatFormula)});
    }else if(part.__type==='StatByNamedDataValueCalculationPart'){
     const coeff=perRank(values[part.mDataValue],rank,maxRank);
@@ -150,26 +154,29 @@ function resolveCalc(objs,wantName,maxRank,damageType,ctx,unresolved,mageLike=fa
     let stat=part.mStat!=null?statName(part.mStat):inferStatFromName(part.mDataValue);
     if(stat===null&&damageType==='physical')stat='ad';
     else if(stat===null&&damageType==='magic')stat='ap';
-    if(stat===null){partial=true;unresolved.push(`${ctx}.${primary}: mStat=${part.mStat}(${part.mDataValue})`);continue;}
+    if(stat===null){partial=true;diagnostics.push(`${ctx}.${primary}: mStat=${part.mStat}(${part.mDataValue})`);continue;}
     parts.push({stat,coeff,formula:formulaOf(part.mStatFormula,part.mDataValue)});
    }else if(part.__type==='NumberCalculationPart'){
-    if(flat===null)flat=part.mNumber||0;else parts.push({flat:part.mNumber||0});
+    flat=(flat??0)+(part.mNumber||0);
    }else{partial=true;}
   }
   if(flat===null){partial=true;base.push(0);}else base.push(Math.round(flat*100)/100);
-  if(rank>=1)for(const p of parts){
-   if(!p.stat)continue;
-   let slot=ratios.find(r=>r&&r.stat===p.stat&&r.formula===p.formula);
-   if(!slot){slot={stat:p.stat,coeff:null,formula:p.formula,byRank:{}};ratios.push(slot);}
-   if(typeof p.coeff==='number')slot.byRank[rank]=Math.round(p.coeff*1e4)/1e4;
+  for(const p of parts){
+   if(!Number.isFinite(p.coeff)){partial=true;continue;}
+   let slot=ratios.find(r=>r.stat===p.stat&&r.formula===p.formula);
+   if(!slot){slot={stat:p.stat,formula:p.formula,byRank:{}};ratios.push(slot);}
+   slot.byRank[rank]=(slot.byRank[rank]??0)+p.coeff;
   }
  }
- const finalRatios=ratios.filter(Boolean).map(r=>{
-  const vals=Array.from({length:maxRank},(_,i)=>r.byRank[i+1]);
+ const finalRatios=ratios.map(r=>{
+  const vals=Array.from({length:maxRank},(_,i)=>{
+   const value=r.byRank[i+1];
+   return value===undefined?undefined:Math.round(value*1e4)/1e4;
+  });
   const coeff=vals.every(v=>v===vals[0])?vals[0]:vals;
   return {stat:r.stat,coeff,formula:r.formula};
  });
- return {calc:primary,base,ratios:finalRatios,partial};
+ return {calc:primary,base,ratios:finalRatios,partial,unresolved:diagnostics};
 }
 function flatMax(calc,values,maxRank){
  let best=null;
@@ -180,9 +187,7 @@ function flatMax(calc,values,maxRank){
  return best;
 }
 
-const champions={},unresolved=[],failures=[];
-let queue=game.champions.map(c=>c);
-await Promise.all(Array.from({length:6},async()=>{
+async function collectFromQueue(queue,{game,CD,champions,unresolved,failures,getJSON}){
  while(queue.length){
   const c=queue.pop();
   try{
@@ -329,25 +334,36 @@ await Promise.all(Array.from({length:6},async()=>{
    champions[c.id]=out;
   }catch(error){failures.push(`${c.id}: ${error.message}`);}
  }
-}));
-const withDamage=Object.values(champions).filter(s=>Object.values(s).some(v=>v?.damage)).length;
-// Pinned live values: trip the gate if the parser silently shifts a whole
-// field class (this once moved every cooldown/cost by one rank).
-const PINNED=[
- ['Annie','Q',{cost:[60,65,70,75,80]}],
- ['Garen','R',{cooldown:[120,100,80]}],
- ['Jinx','W',{cooldown:[8,7,6,5,4]}],
-];
-const pinFailures=[];
-for(const [id,slot,expect] of PINNED)for(const [field,nums] of Object.entries(expect)){
- if(JSON.stringify(champions[id]?.[slot]?.[field])!==JSON.stringify(nums))pinFailures.push(`${id}.${slot}.${field}`);
 }
-const maxFailures=Math.max(5,Math.ceil(Object.keys(champions).length*0.1));
-if(failures.length>maxFailures||Object.keys(champions).length<170||withDamage<150||pinFailures.length){
- console.error(`Spell enrichment below bar (failures ${failures.length}, coverage ${withDamage}/${Object.keys(champions).length}, pins ${pinFailures.join(',')||'ok'}); keeping the previous data/spells.json.`);
- process.exitCode=1;
-}else{
- await atomicJSON('data/spells.json',{version:game.version,patch,fetchedAt:new Date().toISOString(),champions,coverage:{champions:Object.keys(champions).length,withDamage},unresolved:[...new Set(unresolved)],failures});
+
+if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
+ const {getJSON,atomicJSON}=await import('../services/data.mjs');
+ const game=JSON.parse(await fs.readFile('data/game.json','utf8'));
+ const patch=game.version.split('.').slice(0,2).join('.');
+ const CD=`https://raw.communitydragon.org/${patch}`;
+ const champions={},unresolved=[],failures=[];
+ const queue=[...game.champions];
+ const context={game,CD,champions,unresolved,failures,getJSON};
+ await Promise.all(Array.from({length:6},()=>collectFromQueue(queue,context)));
+ const withDamage=Object.values(champions).filter(s=>Object.values(s).some(v=>v?.damage)).length;
+ // Pinned live values: trip the gate if the parser silently shifts a whole
+ // field class (this once moved every cooldown/cost by one rank).
+ const PINNED=[
+  ['Annie','Q',{cost:[60,65,70,75,80]}],
+  ['Garen','R',{cooldown:[120,100,80]}],
+  ['Jinx','W',{cooldown:[8,7,6,5,4]}],
+ ];
+ const pinFailures=[];
+ for(const [id,slot,expect] of PINNED)for(const [field,nums] of Object.entries(expect)){
+  if(JSON.stringify(champions[id]?.[slot]?.[field])!==JSON.stringify(nums))pinFailures.push(`${id}.${slot}.${field}`);
+ }
+ const maxFailures=Math.max(5,Math.ceil(Object.keys(champions).length*0.1));
+ if(failures.length>maxFailures||Object.keys(champions).length<170||withDamage<150||pinFailures.length){
+  console.error(`Spell enrichment below bar (failures ${failures.length}, coverage ${withDamage}/${Object.keys(champions).length}, pins ${pinFailures.join(',')||'ok'}); keeping the previous data/spells.json.`);
+  process.exitCode=1;
+ }else{
+  await atomicJSON('data/spells.json',{version:game.version,patch,fetchedAt:new Date().toISOString(),champions,coverage:{champions:Object.keys(champions).length,withDamage},unresolved:[...new Set(unresolved)],failures});
+ }
+ console.log(JSON.stringify({champions:Object.keys(champions).length,withDamage,failures:failures.length,unresolved:[...new Set(unresolved)]},null,1));
+ if(failures.length)console.log('failures:\n'+failures.join('\n'));
 }
-console.log(JSON.stringify({champions:Object.keys(champions).length,withDamage,failures:failures.length,unresolved:[...new Set(unresolved)]},null,1));
-if(failures.length)console.log('failures:\n'+failures.join('\n'));

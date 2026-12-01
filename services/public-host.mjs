@@ -12,6 +12,7 @@ const hostname=value=>value.length<=253&&value.split('.').every(part=>/^[a-z0-9]
 const providers=['https://cloudflare-dns.com/dns-query','https://dns.google/resolve'];
 const MAX_RESPONSE=32768,MAX_CACHE=64,MAX_FLIGHTS=4;
 const cancelled=()=>Object.assign(Error('下载已取消'),{name:'AbortError'});
+const badResponse=message=>Object.assign(Error(message),{code:'EBADRESP'});
 
 // Bootstrap only these fixed public DNS HTTPS services through the user's
 // normal route (including TUN). TLS still authenticates the resolver hostname;
@@ -29,20 +30,20 @@ function dnsJSON(endpoint,host,{request,signal,timeout}){
    req=request(url,{method:'GET',agent:false,rejectUnauthorized:true,headers:{Accept:'application/dns-json'},signal},response=>{
     res=response;res.on('error',error=>finish(error));res.on('aborted',()=>finish(Error('公共 DNS 响应中断')));
     if(res.statusCode!==200){finish(Error('公共 DNS 服务未返回数据'));return;}
-    res.on('data',chunk=>{bytes+=chunk.length;if(bytes>MAX_RESPONSE)finish(Error('公共 DNS 响应过大'));else parts.push(chunk);});
-    res.on('end',()=>{try{finish(null,JSON.parse(Buffer.concat(parts).toString('utf8')));}catch{finish(Error('公共 DNS 响应无效'));}});
+    res.on('data',chunk=>{bytes+=chunk.length;if(bytes>MAX_RESPONSE)finish(badResponse('公共 DNS 响应过大'));else parts.push(chunk);});
+    res.on('end',()=>{try{finish(null,JSON.parse(Buffer.concat(parts).toString('utf8')));}catch{finish(badResponse('公共 DNS 响应无效'));}});
    });
-   req.on('error',error=>finish(error));timer=setTimeout(()=>finish(Error('公共 DNS 请求超时')),timeout);timer.unref?.();req.end();
+   req.on('error',error=>finish(error));timer=setTimeout(()=>finish(Object.assign(Error('公共 DNS 请求超时'),{code:'ETIMEDOUT'})),timeout);timer.unref?.();req.end();
   }catch(error){finish(error);}
  });
 }
 function publicAnswers(body,host){
- if(body?.Status!==0||body.TC===true||!Array.isArray(body.Question)||body.Question.length!==1||name(body.Question[0].name)!==host||body.Question[0].type!==1||!Array.isArray(body.Answer)||body.Answer.length>64)throw Error('公共 DNS 解析结果无效');
+ if(body?.Status!==0||body.TC===true||!Array.isArray(body.Question)||body.Question.length!==1||name(body.Question[0]?.name)!==host||body.Question[0].type!==1||!Array.isArray(body.Answer)||body.Answer.length>64||body.Answer.some(answer=>!answer||typeof answer!=='object'))throw badResponse('公共 DNS 解析结果无效');
  const owners=new Set([host]);
  for(let hop=0;hop<8;hop++)for(const answer of body.Answer)if(answer.type===5&&owners.has(name(answer.name))&&hostname(name(answer.data)))owners.add(name(answer.data));
  const answers=body.Answer.filter(answer=>answer.type===1&&owners.has(name(answer.name))),chain=body.Answer.filter(answer=>answer.type===5&&owners.has(name(answer.name)));
- if(!answers.length||answers.length>16||answers.some(answer=>net.isIP(answer.data)!==4||!publicAddress(answer.data)||!Number.isSafeInteger(answer.TTL)||answer.TTL<0))throw Error('公共 DNS 未返回有效公网地址');
- if(chain.some(answer=>!Number.isSafeInteger(answer.TTL)||answer.TTL<0))throw Error('公共 DNS 别名有效期无效');
+ if(!answers.length||answers.length>16||answers.some(answer=>net.isIP(answer.data)!==4||!publicAddress(answer.data)||!Number.isSafeInteger(answer.TTL)||answer.TTL<0))throw badResponse('公共 DNS 未返回有效公网地址');
+ if(chain.some(answer=>!Number.isSafeInteger(answer.TTL)||answer.TTL<0))throw badResponse('公共 DNS 别名有效期无效');
  return {records:[...new Set(answers.map(answer=>answer.data))].map(address=>({address,family:4})),ttl:Math.min(60,...answers.map(answer=>answer.TTL),...chain.map(answer=>answer.TTL))*1000};
 }
 
@@ -65,16 +66,21 @@ export function createPublicResolver({lookup=dns.lookup,dohRequest=lookup===dns.
     const query=name(host);
     if(!dohRequest||net.isIP(query)||!hostname(query)||!records.length||!records.every(record=>fakeAddress(record.address)))throw Error(deniedMessage);
     const saved=cache.get(query);if(saved&&saved.expires>clock())return saved.records.map(record=>({...record}));cache.delete(query);
-    let lastError;
+    let lastError,invalidAnswer;
     for(const endpoint of providers){
      try{
       const answer=publicAnswers(await dnsJSON(endpoint,query,{request:dohRequest,signal:controller.signal,timeout:5000}),query);
       if(controller.signal.aborted)throw controller.signal.reason;
       if(answer.ttl){cache.set(query,{records:answer.records,expires:clock()+answer.ttl});while(cache.size>MAX_CACHE)cache.delete(cache.keys().next().value);}
       return answer.records.map(record=>({...record}));
-     }catch(error){if(controller.signal.aborted)throw controller.signal.reason;lastError=error;}
+     }catch(error){
+      if(controller.signal.aborted)throw controller.signal.reason;
+      if(error?.name==='AbortError')throw error;
+      if(error?.code==='EBADRESP')invalidAnswer=error;
+      lastError=error;
+     }
     }
-    throw Error('代理 DNS 未能解析有效公网更新地址，请稍后重试',{cause:lastError});
+    throw Error('代理 DNS 未能解析有效公网更新地址，请稍后重试',{cause:invalidAnswer||lastError});
    };
    return await Promise.race([work(),aborted]);
   }finally{clearTimeout(timer);signal?.removeEventListener('abort',onAbort);controller.signal.removeEventListener('abort',rejectAbort);flights--;}

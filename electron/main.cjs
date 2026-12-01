@@ -7,7 +7,7 @@ const {isDeepStrictEqual}=require('node:util');
 const {pathToFileURL}=require('node:url');
 const root=path.join(__dirname,'..');
 function diagnostic(message){if(process.env.RIFT_BUDDY_DIAGNOSTICS)fs.appendFile(process.env.RIFT_BUDDY_DIAGNOSTICS,`${new Date().toISOString()} ${message}\n`).catch(()=>{});}
-let postgame,postgameLifecycle;
+let postgame,postgameLifecycle,lcuEvents;
 let win,tray,state,data,storeRoot,dataService,storage,lcu,helper,guide,guideCore,hexScanner,companion,roomService,roomUsagePublisher,windowObserver,usageCollector,usageCache,latestHistoryTransport,updating=false,quitting=false,applyingRunes=false,cleanupDone=false,cleaningUp=false,hotkeyAvailable=false,guideHotkeyAvailable=false,hexScanHotkeyAvailable=false;
 let latestClient={connected:false,phase:'Offline',message:'正在检查客户端…'},latestLive=null,statusTask=null,liveTask=null,lastStatus=0,statusTimer,liveTimer,dataFeedTimer,dataFeedStartup,rendererReady=false,pendingBuild=null,pendingMainPage=null,elevatedReadAttempted=false;
 let observedWindows=null,observedAt=0,clientWakePending=false;
@@ -129,7 +129,17 @@ const guard=(name,handler,withContext=false)=>ipcMain.handle(name,async(event,..
  const context={surface:sender===win?'main':'companion',window:sender,sender:event.sender};
  const id=sender.webContents.id;if(context.surface==='main'){mainRequests.set(id,(mainRequests.get(id)||0)+1);mainRelease.activity(sender);}
  try{return await (withContext?handler(...args,context):handler(...args));}
- finally{if(context.surface==='main'){const remaining=(mainRequests.get(id)||1)-1;if(remaining)mainRequests.set(id,remaining);else mainRequests.delete(id);mainRelease.activity(sender);}}
+ finally{
+  if(context.surface==='main'){
+   const remaining=(mainRequests.get(id)||1)-1;
+   if(remaining)mainRequests.set(id,remaining);else mainRequests.delete(id);
+   mainRelease.activity(sender);
+   // Electron serializes the reply after this handler settles.
+   const afterReply=()=>{if(!sender.isDestroyed()&&sender===win)mainRelease.activity(sender);};
+   globalThis.setImmediate?.(afterReply);
+   if(name==='bootstrap'||name==='data-snapshot')globalThis.setTimeout?.(afterReply,0)?.unref?.();
+  }
+ }
 });
 const dialogParent=(senderWin=null)=>{
  if(senderWin&&!senderWin.isDestroyed()&&senderWin.isVisible())return senderWin;
@@ -169,7 +179,25 @@ async function boot(){
   helper=createHelperManager({userData:storeRoot,bundleRoot:root,executable:process.execPath,isPackaged:app.isPackaged,getInstallPath:()=>state.preferences?.installPath,
   ...(app.isPackaged?{helperExecutable:path.join(helperRoot,'node.exe'),helperEntry:path.join(helperRoot,'electron/client-helper-entry.mjs'),helperBundleRoot:helperRoot,launcherExecutable:path.join(helperRoot,'connection-launcher.exe')}:{}) ,
    onProgress:message=>{usageCollector?.observe({connected:false},null);publishWindows('client-update',{connected:false,connecting:true,phase:'Offline',message});}});
-  const readClientStatus=async()=>{const read=await helper.statusWithTransport(state.preferences?.installPath,state.preferences?.partyIds);latestHistoryTransport=read.transport;return read.client;};
+ const directClientEventsEnabled=()=>!quitting&&state.preferences.autoSync!==false&&!helper.active();
+ let eventAuthRevision=0;
+ const syncClientEvents=async(read,installPath)=>{
+  const revision=++eventAuthRevision;
+  if(!lcuEvents||!read?.client.connected||!directClientEventsEnabled()){lcuEvents?.disconnect();return;}
+  const auth=await lcu.discoverClient(installPath,{reuseSnapshot:true}).catch(()=>null);
+  if(revision===eventAuthRevision){
+   lcuEvents.sync(directClientEventsEnabled()&&helper.transportCurrent(read.transport)?auth:null);
+  }
+ };
+ const readClientStatus=async()=>{
+  const installPath=state.preferences?.installPath;
+  try{
+   const read=await helper.statusWithTransport(installPath,state.preferences?.partyIds);
+   latestHistoryTransport=read.transport;
+   syncClientEvents(read,installPath).catch(()=>{});
+   return read.client;
+  }catch(error){syncClientEvents(null).catch(()=>{});throw error;}
+ };
  const {canSetGameDisplay,readGameDisplayMode,saveBorderless}=await import('../services/game-display.mjs');
  let gameDisplay=null,gameDisplayScan=null,gameDisplaySaving=false,ignoredGameDisplay=null;
  const wantsGameDisplay=client=>client.connected&&canSetGameDisplay(client.phase)&&state.preferences.guideAutoShow!==false&&
@@ -617,9 +645,11 @@ async function boot(){
   if(expected?.context!==record.context||expected?.revision!==record.revision)throw Error('本局强化记录已变化，请按当前页面重试');
   const next=hexRounds.reset(expected);publishHexRound();syncHexGuide({from:record.context,to:next.context,hero:record.hero}).catch(error=>diagnostic('hex guide projection unavailable: '+error.message));return next.context;
  };
+ const activeHexLive=()=>state.preferences?.autoLive===false?null:clientPlaying()&&latestLive?.available?latestLive:
+  !clientPlaying()&&!publicClientGameId(latestClient)&&observedGuideLive?.available?observedGuideLive:null;
  const resolveActiveHexHero=(heroOverride=null)=>{
   if(heroOverride&&data.champions.some(c=>c.id===heroOverride))return heroOverride;
-  const liveHero=latestLive?.available&&latestLive.champion?latestLive.champion:null;
+  const liveHero=activeHexLive()?.champion;
   const selHero=liveOnlyGuide?.selection?.id||actualGuideSelection()?.id||state.guide?.selection?.id||null;
   const snap=hexRounds.snapshot();
   return liveHero||selHero||snap.live?.hero||snap.manual?.hero||null;
@@ -650,7 +680,7 @@ async function boot(){
   if(!hexScanner)return;
   const gameId=publicClientGameId(latestClient);
   const own=currentGame.current(latestClient,latestLive,data.champions,state.draft?.slots||[]);
-  const activeLive=latestLive?.available?latestLive:!gameId&&observedGuideLive?.available?observedGuideLive:null;
+  const activeLive=activeHexLive();
   const hero=activeLive?.champion||own?.id||(!gameId?resolveActiveHexHero():null);
   const snap=hexRounds.snapshot();
   const mode=activeLive?.mode||latestClient.mode?.id||own?.mode||actualGuideSelection()?.mode||(snap.live?.hero?'hex':null);
@@ -687,6 +717,11 @@ async function boot(){
  hexScanner=require('./hex-card-scanner.cjs')({
   root,getData:()=>data,getHero:()=>resolveActiveHexHero(),
   getOwned:(hero=resolveActiveHexHero())=>hexRoundForHero(hexRounds.snapshot(),hero)?.owned||[],
+  getLiveInventory:(hero=resolveActiveHexHero())=>{
+   const live=activeHexLive();
+   return live&&live.champion===hero&&hero===resolveActiveHexHero()
+    ?{inventory:live.inventory,inventoryKnown:live.inventoryKnown!==false}:null;
+  },
   getGameBounds:()=>guide?.getGameBounds?.()||null,isQuitting:()=>quitting,
   onPick:async(id,hero)=>{await addHexOwnedAugment(id,hero);},
   onRemove:(id,hero)=>removeHexOwnedAugments(hero,id),
@@ -1241,7 +1276,7 @@ async function boot(){
    let scanGameId=publicClientGameId(previousClient);
    const refreshScanContext=()=>{
     const gameId=publicClientGameId(latestClient);
-    if(latestClient.connected&&(!clientPlaying()||gameId&&gameId!==scanGameId))latestLive=null;
+    if(!latestClient.connected||!clientPlaying()||(gameId&&gameId!==scanGameId))latestLive=null;
     scanGameId=gameId;
     currentGame.observe(latestClient,data.champions,state.draft?.slots||[]);
     syncHexScannerContext();
@@ -1297,7 +1332,10 @@ async function boot(){
    const previousGuide=state.guide,reconcileGame=publicClientGameId(latestClient),reconciled=reconcileKnownGuide(previousGuide,{phase:latestClient.phase,gameId:reconcileGame,enemyIds});
    if(guideSelectionChanged(previousGuide,reconciled.guide)){try{await setGuideState(reconciled.guide,previousGuide,undefined,false,true,()=>publicClientGameId(latestClient)===reconcileGame);}catch(error){if(error.code!=='GUIDE_CONTEXT_CHANGED')throw error;}}
    else if(reconciled.changed)await saveCurrentState(current=>({...current,guide:reconcileKnownGuide(current.guide,{phase:latestClient.phase,gameId:publicClientGameId(latestClient),enemyIds}).guide}));
-   if(observedGuideActive&&confirmedGameExit()){guide.hide();observedGuideActive=false;observedGuideEnded=true;observedGuideLive=null;liveOnlyGuide=null;}
+   if((observedGuideActive||typeof observedGuideLive!=='undefined'&&observedGuideLive)&&confirmedGameExit()){
+    observedGuideLive=null;
+    if(observedGuideActive){guide.hide();observedGuideActive=false;observedGuideEnded=true;liveOnlyGuide=null;}
+   }
    if(liveOnlyGuide&&latestClient.connected&&!observedGuideActive){
     if(!inGame()){guide.hide();liveOnlyGuide=null;}
     else if(reconcileGame&&await prepareCurrentGuide())liveOnlyGuide=null;
@@ -1318,8 +1356,10 @@ async function boot(){
  });
  const pollLive=async(force=false)=>{
   while(liveTask){await liveTask;if(!force)return;}
-  const windowFallback=()=>!clientPlaying()&&!confirmedGameExit()&&hasGameWindow()&&!observedGuideEnded&&state.preferences.guideAutoShow!==false&&(!observedGuideActive||liveOnlyGuide&&(guide.isVisible()||guide.needsAutoShow()));
-  const canRead=()=>state.preferences.autoLive!==false&&(force||guide.isVisible()||guide.needsAutoShow()||windowFallback());
+  const windowFallback=()=>!clientPlaying()&&!confirmedGameExit()&&hasGameWindow()&&!observedGuideEnded&&state.preferences.guideAutoShow!==false&&(
+   !observedGuideActive||liveOnlyGuide?.selection?.mode==='hex'||observedGuideLive?.mode==='hex'||liveOnlyGuide&&(guide.isVisible()||guide.needsAutoShow())
+  );
+  const canRead=()=>state.preferences.autoLive!==false&&(force||guide.isVisible()||guide.needsAutoShow()||latestClient.mode?.id==='hex'&&clientPlaying()||windowFallback());
   if(!canRead())return;
   if(observedGuideActive&&!clientPlaying()&&!windowFallback())return;
   const fromWindow=windowFallback(),revision=gameWindowRevision;
@@ -1329,13 +1369,18 @@ async function boot(){
    if(!canRead()||!sameContext())return;
    if(fromWindow){
     if(revision!==gameWindowRevision||!windowFallback())return;
+    const inventoryChanged=hexInventoryChanged(observedGuideLive,result);
     observedGuideLive=result;
     const autoShow=syncLiveOnlyGuide(result,true);if(autoShow)observedGuideActive=true;
     if(typeof syncHexScannerContext==='function')syncHexScannerContext();
+    if(inventoryChanged)hexScanner?.syncHud?.().catch(()=>{});
     if(autoShow)await observeGuidePhase();else guide.publish();
     return;
    }
-   latestLive=result;syncLiveOnlyGuide(result);await observeHexRound();
+   const inventoryChanged=hexInventoryChanged(latestLive,result);
+   latestLive=result;
+   if(inventoryChanged)hexScanner?.syncHud?.().catch(()=>{});
+   syncLiveOnlyGuide(result);await observeHexRound();
    if(await prepareCurrentGuide()&&sameContext()){liveOnlyGuide=null;observedGuideActive=false;observedGuideLive=null;}
    if(!sameContext())return;
    const options={phase,gameId,live:result};
@@ -1344,9 +1389,14 @@ async function boot(){
    guide.publish();if(guide.needsAutoShow())await observeGuidePhase();
   }).finally(()=>liveTask=null);await liveTask;
  };
+ const hexInventoryChanged=(previous,result)=>result?.available&&result.mode==='hex'&&(
+  !previous?.available||previous.mode!=='hex'||previous.champion!==result.champion||
+  (previous.inventoryKnown!==false)!==(result.inventoryKnown!==false)||
+  result.inventoryKnown!==false&&!isDeepStrictEqual(previous.inventory,result.inventory)
+ );
  const observeGameWindow=(present,observerLost=false)=>{
   if(present)gameWindowLostAt=0;
-  else if(!observerLost&&observedGuideActive&&gameWindowAt){
+  else if(!observerLost&&(observedGuideActive||observedGuideLive)&&gameWindowAt){
    // One missing sample can be a display-mode switch or a minimized game.
    gameWindowLostAt||=Date.now();if(Date.now()-gameWindowLostAt<OBSERVATION_MAX_AGE_MS)return;
   }
@@ -1355,10 +1405,15 @@ async function boot(){
   gameWindowAt=present?Date.now():0;
   if(present){if(changed)pollLive().catch(()=>diagnostic('game window live read failed'));return;}
   observedGuideEnded=false;
-  if(!observedGuideActive)return;
+  const hadObservedLive=!!observedGuideLive;
+  observedGuideLive=null;
+  if(!observedGuideActive){
+   if(hadObservedLive&&typeof syncHexScannerContext==='function')syncHexScannerContext();
+   return;
+  }
   if(!clientPlaying()){if(liveOnlyGuide)guide.hide();liveOnlyGuide=null;}
   observedGuideActive=false;
-  observedGuideLive=null;
+  if(typeof syncHexScannerContext==='function')syncHexScannerContext();
   const update=clientPlaying()?observeGuidePhase():guide.phase('EndOfGame',true);
   update.catch(()=>diagnostic('game window guide phase failed'));
  };
@@ -1775,7 +1830,11 @@ async function boot(){
  guide.setInteractionHotkey(globalShortcut.register('Control+Shift+H',()=>guide.interact().catch(()=>{})));
  hexScanHotkeyAvailable=globalShortcut.register('Alt+Q',()=>triggerHexScan().catch(()=>{}));
  diagnostic(`hex-scan-hotkey-registered ${hexScanHotkeyAvailable}`);
- statusTimer=setInterval(()=>{if(state.preferences.autoSync!==false)status().catch(()=>{});},1000);
+ const {createLcuEventSubscriber}=await import('../services/lcu-events.mjs');
+ lcuEvents=createLcuEventSubscriber({onEvent:()=>{
+  if(directClientEventsEnabled()&&latestClient.connected)status(true).catch(()=>{});
+ }});
+ statusTimer=setInterval(()=>{if(state.preferences.autoSync!==false)status().catch(()=>{});else lcuEvents.disconnect();},1000);
  liveTimer=setInterval(()=>{if(state.preferences.autoLive===false&&latestLive){latestLive=null;guide.publish();}else pollLive().catch(()=>{});},3000);
  if(state.preferences.autoSync!==false)status().catch(()=>{});
  const checkStatistics=()=>{if(state.preferences.autoCheck!==false&&!quitting)dataFeed.check().catch(()=>{});};
@@ -1787,7 +1846,7 @@ async function boot(){
 }
 if(lock)app.whenReady().then(boot).catch(error=>{diagnostic(`startup error ${error.message}`);dialog.showErrorBox('开黑搭子启动失败',error.message);app.quit();});
 app.on('window-all-closed',()=>{if(!tray||quitting)app.quit();});
-app.on('will-quit',()=>{postgameLifecycle?.dispose();postgame?.destroy();hexScanner?.destroy();mainRelease.cancel();mainPeek.destroy();clearInterval(statusTimer);clearInterval(liveTimer);clearTimeout(dataFeedStartup);clearInterval(dataFeedTimer);roomUsagePublisher?.dispose();windowObserver?.stop();companion?.destroy();guide?.destroy();try{roomService?.leave();}catch{}globalShortcut.unregisterAll();});
+app.on('will-quit',()=>{lcuEvents?.disconnect();postgameLifecycle?.dispose();postgame?.destroy();hexScanner?.destroy();mainRelease.cancel();mainPeek.destroy();clearInterval(statusTimer);clearInterval(liveTimer);clearTimeout(dataFeedStartup);clearInterval(dataFeedTimer);roomUsagePublisher?.dispose();windowObserver?.stop();companion?.destroy();guide?.destroy();try{roomService?.leave();}catch{}globalShortcut.unregisterAll();});
 app.on('before-quit',event=>{
  if(cleanupDone||!helper)return;
  event.preventDefault();if(cleaningUp)return;cleaningUp=true;quitting=true;postgameLifecycle?.dispose();

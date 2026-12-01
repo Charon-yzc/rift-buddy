@@ -8,6 +8,10 @@
 
 import net from 'node:net';
 import dgram from 'node:dgram';
+import dns from 'node:dns/promises';
+import https from 'node:https';
+import os from 'node:os';
+import tls from 'node:tls';
 import {randomInt} from 'node:crypto';
 import {StringDecoder} from 'node:string_decoder';
 import {
@@ -18,6 +22,8 @@ import {
 } from '../src/core/room.mjs';
 import {MAX_RELAY_MEMBERS,RELAY_PING,hashPin,normalizeRelayUrl,relayEndpoint,relayHello,relayCloseReason,frameTooLarge} from '../src/core/room-relay.mjs';
 import {CHAMPION_USAGE_VERSION} from '../src/core/room-champion-usage.mjs';
+import {createPublicResolver,publicAddress} from './public-host.mjs';
+import {PinnedRelayWebSocket} from './pinned-relay-websocket.mjs';
 
 export const DISCOVERY_GROUP='239.255.77.77';
 export const DISCOVERY_PORT=47833;
@@ -50,6 +56,33 @@ export const RELAY_FRAME_REFILL_PER_SECOND=60;
 // Mirrors the manual-invite host pattern so the IPC boundary accepts only
 // invite-shaped targets (hostnames/IPv4), never arbitrary payloads.
 const HOST_NAME=/^[A-Za-z0-9.-]{1,253}$/;
+const openRelaySocket=url=>new WebSocket(url);
+const lookupRelayHost=host=>dns.lookup(host,{all:true,verbatim:true});
+const relayDnsDenied='中继地址必须解析为公网 IP';
+const relayDnsTimeout='中继地址解析超时';
+
+function publicRelayAddress(address){
+ const family=net.isIP(address);
+ if(family===4)return publicAddress(address)?{address,family}:null;
+ if(family!==6||address.includes('%'))return null;
+ // Canonicalize IPv6 so every spelling of a mapped IPv4 address uses the
+ // same checks as a native IPv4 address.
+ const canonical=new URL(`https://[${address}]`).hostname.slice(1,-1);
+ const mapped=/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(canonical);
+ if(mapped){
+  const hi=Number.parseInt(mapped[1],16),lo=Number.parseInt(mapped[2],16);
+  return publicRelayAddress([hi>>>8,hi&255,lo>>>8,lo&255].join('.'));
+ }
+ // The shared policy rules out Teredo (2001:0::/32). Canonical IPv6 can
+ // compress that second hextet into the adjacent run of zeroes.
+ return !canonical.startsWith('2001::')&&publicAddress(canonical)?{address:canonical,family}:null;
+}
+
+function publicRelayRecords(addresses){
+ if(!Array.isArray(addresses)||!addresses.length)return null;
+ const records=Array.from(addresses,entry=>publicRelayAddress(entry?.address));
+ return records.every(Boolean)?records:null;
+}
 
 // One member as the UI sees it: online status plus the latest sanitized share.
 const memberView=({nick,share,packedStates})=>({nick,online:true,share:share||null,packedStates:packedStates===true});
@@ -59,7 +92,7 @@ const send=(socket,frame)=>{const line=encodeFrame(frame);if(!line)return false;
 const frameBudget=()=>{let start=Date.now(),count=0;return n=>{const now=Date.now();if(now-start>=1000){start=now;count=0;}count+=n;return count<=60;};};
 
 export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>{},now=Date.now,announceMs=ANNOUNCE_MS,handshakeTimeoutMs=HANDSHAKE_TIMEOUT_MS,listenHost='0.0.0.0',discovery=true,
- webSocketFactory=url=>new WebSocket(url),relayPingMs=RELAY_PING_MS,relaySilenceMs=RELAY_SILENCE_MS,relayOpenTimeoutMs=RELAY_OPEN_TIMEOUT_MS,relayBackoffMs=1000,relayJoinAttempts=3,relayStableMs=RELAY_STABLE_MS}={}){
+ webSocketFactory=openRelaySocket,resolveHost=lookupRelayHost,tlsConnect=tls.connect,relayPingMs=RELAY_PING_MS,relaySilenceMs=RELAY_SILENCE_MS,relayOpenTimeoutMs=RELAY_OPEN_TIMEOUT_MS,relayBackoffMs=1000,relayJoinAttempts=3,relayStableMs=RELAY_STABLE_MS}={}){
  const display=sanitizeNick(nick);
  if(!display)throw Error('昵称格式不正确');
  nick=display;
@@ -67,19 +100,25 @@ export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>
  let server=null,announceSocket=null,announceTimer=null;
  const guests=new Map(); // host: socket -> {nick,share}; client: 'nick:'+nick -> {nick,share}
  const waiting=new Set(); // host: accepted sockets that have not completed the handshake
- let upstream=null;
+ let upstream=null,joinSession=0;
  let ownShare=null,ballots=false,multiVotes=false,adoptions=false,packedStates=false,championUsage=false,warning='';
  const failures=new Map(); // remote address -> consecutive failed handshakes
  // An address that keeps failing waits before its next hello is even read, so
  // one machine cannot guess pins at full LAN speed. The table is bounded so
  // spoofed sources cannot grow it without limit.
  const failDelay=remote=>Math.min((failures.get(remote)||0)*250,1500);
- const noteFailure=remote=>{if(failures.size>256)failures.clear();failures.set(remote,(failures.get(remote)||0)+1);};
+ const noteFailure=remote=>{
+  const count=(failures.get(remote)||0)+1;
+  failures.delete(remote);
+  while(failures.size>=256)failures.delete(failures.keys().next().value);
+  failures.set(remote,count);
+ };
  const secureCode=()=>makeRoomCode(()=>randomInt(0,1000000)/1000000);
   // Relay link state: a relay room has no host, so the UI needs the transport
   // and the link to tell "connected" apart from "still trying".
   let transport=null,relayUrl=null,relayLink='idle',relaySocket=null,relayTimer=null,relayPinHash=null;
  let relayStopped=false,relayFailures=0,relayRenamed=false,relayActiveNick=nick,relaySettleFail=null,relayJoinWait=null,relaySession=0;
+ const activeRelaySession=session=>session===relaySession&&mode==='client'&&transport==='relay'&&!relayStopped;
 
  const emit=()=>{try{onUpdate(snapshot());}catch{}};
  function snapshot(){
@@ -89,6 +128,7 @@ export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>
  }
 
  function teardown({graceful=false}={}){
+  joinSession++;relaySession++;
   if(announceTimer){clearInterval(announceTimer);announceTimer=null;}
   if(announceSocket){try{announceSocket.close();}catch{}announceSocket=null;}
   for(const socket of guests.keys())if(typeof socket!=='string'){try{socket.destroy();}catch{}}
@@ -239,6 +279,7 @@ export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>
   if(mode!=='idle')throw Error('请先离开当前房间');
   const targetCode=String(targetRoom??''),targetSecret=String(targetPin??'');
   if(typeof target!=='string'||!HOST_NAME.test(target)||!Number.isInteger(targetPort)||targetPort<1||targetPort>65535||!validRoomCode(targetCode)||!validPin(targetSecret))throw Error('房间地址格式不正确');
+  const session=++joinSession;
   mode='client';transport='lan';
   try{
    const socket=net.connect(targetPort,target);
@@ -263,6 +304,7 @@ export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>
     if(socket===upstream?.socket&&mode==='client'){teardown();emit();}
    });
    socket.on('connect',()=>{
+    if(session!==joinSession){socket.destroy();return;}
     const hello=encodeFrame({kind:'hello',v:ROOM_PROTOCOL,room:targetCode,pin:targetSecret,nick,packedStates:PACKED_STATES_VERSION});
     if(hello)socket.write(hello);else socket.destroy();
     // A wall-clock deadline: a chatty peer that never welcomes must not reset
@@ -272,7 +314,7 @@ export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>
     if(deadline.unref)deadline.unref();
    });
    socket.on('data',chunk=>{
-    if(dead)return;
+    if(dead||session!==joinSession)return;
     buffer+=decoder.write(chunk);
     const {lines,rest}=splitFrames(buffer);
     if(Buffer.byteLength(rest)>MAX_FRAME||lines.some(line=>Buffer.byteLength(line)>MAX_FRAME)||!budget(lines.length)){dead=true;failReason=Error('房间连接异常：收到无法解析的数据');socket.destroy();return;}
@@ -308,7 +350,7 @@ export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>
     }
    });
    await handshake;
-  }catch(error){teardown();throw Error(error.message?.startsWith('未能加入房间')?error.message:'未能加入房间：'+error.message);}
+  }catch(error){if(session===joinSession)teardown();throw Error(error.message?.startsWith('未能加入房间')?error.message:'未能加入房间：'+error.message);}
   emit();
   return snapshot();
  }
@@ -350,13 +392,13 @@ export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>
  // Liveness is evidence of *inbound* traffic only. Arming this from a sent ping
  // would be worse than useless: a link that swallows everything we send would
  // keep re-arming its own deadline and never be declared dead.
- function relayArmSilence(deadline,ms=relaySilenceMs){
+ function relayArmSilence(deadline,session){
   if(deadline.timer)clearTimeout(deadline.timer);
   deadline.timer=setTimeout(()=>{
-   if(relaySocket!==deadline.socket)return;
+   if(!activeRelaySession(session)||relaySocket!==deadline.socket)return;
    diagnostic('relay silent, reconnecting');
-   retireSocket(deadline.socket);
-  },ms);
+   if(activeRelaySession(session)&&relaySocket===deadline.socket)retireSocket(deadline.socket);
+  },relaySilenceMs);
   if(deadline.timer.unref)deadline.timer.unref();
  }
 
@@ -379,18 +421,20 @@ export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>
  // Retrying forever is not free: every attempt is a billable request against
  // the owner's relay quota, and a broken or hostile relay can refuse forever.
  // After enough consecutive failures the link stops and the UI says so.
- function relayRetry(delay){
-  if(relayStopped||mode!=='client'||relayTimer)return;
+ function relayRetry(delay,session){
+  if(!activeRelaySession(session)||relayTimer)return;
   relayTimer=setTimeout(()=>{
+   if(!activeRelaySession(session))return;
    relayTimer=null;
-   relayConnect().catch(error=>{
+   relayConnect({session}).catch(error=>{
+    if(!activeRelaySession(session))return;
     diagnostic(`relay reconnect failed: ${error.message}`);
-    if(relayStopped||mode!=='client')return;
+    if(!activeRelaySession(session))return;
     if(error.final){warning=error.message;relayStopped=true;relayLink='failed';emit();return;}
     // A failure the socket already charged must not be charged again, or the
     // breaker would trip at half its documented threshold.
     if(!error.charged&&++relayFailures>=RELAY_MAX_FAILURES){relayStopped=true;relayLink='failed';emit();return;}
-    relayRetry(Math.min(relayBackoffMs*2**Math.max(relayFailures-1,0),RELAY_BACKOFF_MAX_MS));
+    relayRetry(Math.min(relayBackoffMs*2**Math.max(relayFailures-1,0),RELAY_BACKOFF_MAX_MS),session);
    });
   },delay);
   if(relayTimer.unref)relayTimer.unref();
@@ -420,19 +464,69 @@ export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>
   socket.relayOnClose?.({code:code??1006});
  }
 
- function relayConnect({initial=false}={}){
-  if(mode!=='client'||!relayUrl||relayStopped)return Promise.reject(relayTransportError('房间已离开'));
+ async function relayResolveHost(host,session){
+  const controller=new AbortController();
+  const {signal}=controller;
+  let timer,cancel;
+  const deadline=new Promise((_,reject)=>{
+   cancel=error=>{controller.abort(error);reject(error);};
+   relaySettleFail=cancel;
+   timer=setTimeout(()=>cancel(relayTransportError(relayDnsTimeout)),relayOpenTimeoutMs);
+   timer.unref?.();
+  });
+  async function lookup(){
+   if(!activeRelaySession(session))throw relayTransportError('已离开房间');
+   const addresses=await resolveHost(host);
+   signal.throwIfAborted();
+   const records=publicRelayRecords(addresses);
+   if(records){
+    // Node bypasses lookup for IP literals, so the dial must match that literal.
+    if(net.isIP(host)&&records.some(record=>record.address!==host))throw relayRefusal(relayDnsDenied);
+    return records;
+   }
+   // Only a complete Fake-IP answer from the OS can signify a TUN proxy.
+   if(resolveHost!==lookupRelayHost||net.isIP(host)||!Array.isArray(addresses)||!addresses.length||
+      !Array.from(addresses).every(entry=>net.isIP(entry?.address)===4&&/^198\.(?:18|19)\./.test(entry.address)))throw relayRefusal(relayDnsDenied);
+   const verify=createPublicResolver({lookup:async()=>addresses,dohRequest:(...args)=>https.request(...args)});
+   const verified=publicRelayRecords(await verify(host,{signal,timeout:relayOpenTimeoutMs,deniedMessage:relayDnsDenied,timeoutMessage:relayDnsTimeout}));
+   if(!verified)throw relayRefusal(relayDnsDenied);
+   return verified;
+  }
+  try{return await Promise.race([deadline,lookup()]);}
+  catch(error){
+   if(!activeRelaySession(session))throw relayTransportError('已离开房间');
+   if(signal.aborted)throw signal.reason;
+   if(error?.name==='AbortError')throw relayTransportError('已离开房间');
+   if(error?.final||error?.transport)throw error;
+   const code=error?.cause?.code??error?.code;
+   if(code==='EBADRESP'||error?.message===relayDnsDenied)throw relayRefusal(relayDnsDenied);
+   if(code==='ETIMEDOUT'||code==='ETIMEOUT'||error?.message===relayDnsTimeout)throw relayTransportError(relayDnsTimeout);
+   throw relayTransportError('无法解析中继地址');
+  }finally{
+   clearTimeout(timer);
+   if(relaySettleFail===cancel)relaySettleFail=null;
+  }
+ }
+
+ async function relayConnect({initial=false,session}){
+  if(!activeRelaySession(session)||!relayUrl)throw relayTransportError('已离开房间');
   // Replacing a live socket must also stop what it was doing: a half-open
   // link whose close never arrives would keep pinging and keep forgiving
   // the failure streak of the connection that replaced it.
-  if(relaySocket){disposeSocket(relaySocket);relaySocket=null;}
+  if(relaySocket){const previous=relaySocket;relaySocket=null;disposeSocket(previous);}
   relayLink=relayFailures||relayRenamed?'reconnecting':'connecting';
   emit();
+  if(!activeRelaySession(session))throw relayTransportError('已离开房间');
   const endpoint=relayEndpoint(relayUrl,room);
-  if(!endpoint){relayLink='failed';emit();return Promise.reject(relayTransportError('中继地址格式不正确'));}
+  if(!endpoint){relayLink='failed';emit();throw relayTransportError('中继地址格式不正确');}
+  const records=webSocketFactory===openRelaySocket&&endpoint.startsWith('wss://')
+   ?await relayResolveHost(new URL(endpoint).hostname,session):null;
+  if(!activeRelaySession(session))throw relayTransportError('已离开房间');
   let socket;
-  try{socket=webSocketFactory(endpoint);}catch{return Promise.reject(relayTransportError('无法打开中继连接'));}
+  try{socket=records?new PinnedRelayWebSocket(endpoint,records,tlsConnect):webSocketFactory(endpoint);}catch{throw relayTransportError('无法打开中继连接');}
+  if(!activeRelaySession(session)){disposeSocket(socket);throw relayTransportError('已离开房间');}
   relaySocket=socket;
+  const activeSocket=()=>activeRelaySession(session)&&relaySocket===socket;
   // Per-socket timers live in this closure: a socket that closes late must
   // never disarm the heartbeat or the deadline of the connection that
   // replaced it.
@@ -465,7 +559,7 @@ export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>
   const armWelcome=()=>{
    if(timers.welcome)clearTimeout(timers.welcome);
    timers.welcome=setTimeout(()=>{
-    if(relaySocket!==socket)return;
+    if(!activeSocket())return;
     // The close below is what charges this attempt; marking it here keeps the
     // rejection from being charged a second time on its way out.
     markCharged();
@@ -476,23 +570,23 @@ export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>
   };
   armWelcome();
   socket.onopen=()=>{
-   if(relaySocket!==socket)return;
+   if(!activeSocket())return;
    armWelcome();
    const hello=relayHello(room,relayPinHash,relayNickFor(renamed));
    if(!hello||!relaySend(hello)){settleFail(relayRefusal('中继握手格式不正确'));disposeSocket(socket);return;}
    // The ping is byte-matched and auto-answered by the relay, so liveness costs
    // nothing even while the room sleeps. One goes out right away so a link that
    // is already broken shows up now rather than a full interval later.
-   timers.ping=setInterval(()=>{relaySend({kind:'ping',v:ROOM_PROTOCOL});},relayPingMs);
+   timers.ping=setInterval(()=>{if(activeSocket())relaySend({kind:'ping',v:ROOM_PROTOCOL});},relayPingMs);
    if(timers.ping.unref)timers.ping.unref();
    relaySend({kind:'ping',v:ROOM_PROTOCOL});
-   if(relaySocket===socket)relayArmSilence(timers.silence);
+   if(activeSocket())relayArmSilence(timers.silence,session);
   };
   socket.onmessage=event=>{
-   if(relaySocket!==socket)return;
+   if(!activeSocket())return;
    const text=typeof event?.data==='string'?event.data:'';
    if(!text||frameTooLarge(text))return;
-   relayArmSilence(timers.silence);
+   relayArmSilence(timers.silence,session);
    const frame=decodeFrame(text);
    if(!frame)return;
    // The auto-answered heartbeat is not room traffic: charging it to the
@@ -518,7 +612,7 @@ export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>
     settleOk();
     if(timers.welcome){clearTimeout(timers.welcome);timers.welcome=null;}
     // Forgive the streak only once this link has actually held for a while.
-    timers.stable=setTimeout(()=>{if(relaySocket===socket)relayFailures=0;},relayStableMs);
+    timers.stable=setTimeout(()=>{if(activeSocket())relayFailures=0;},relayStableMs);
     if(timers.stable.unref)timers.stable.unref();
     relayLink='connected';relayActiveNick=relayNickFor(renamed);
     // welcome.members is a list of sanitized display names, not objects.
@@ -551,9 +645,8 @@ export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>
    clearTimers();
    // A late close from a socket we already replaced must not clear the member
    // table, count a failure or schedule a retry against the live connection.
-   if(relaySocket!==socket)return;
+   if(!activeSocket())return;
    relaySocket=null;
-   if(mode!=='client'||relayStopped)return;
    const code=event?.code;
    if(welcomed&&code===4010){warning=relayCloseReason(code);relayStopped=true;relayLink='failed';guests.clear();emit();diagnostic(warning);return;}
    if(!welcomed){
@@ -570,7 +663,7 @@ export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>
      // Nobody awaits this promise any more, so it cannot carry the news: the
      // nick still being held is a fact the player has to be told about.
      charge();
-     if(!renamed){renamed=true;relayRenamed=true;relayRetry(relayBackoffMs);return;}
+     if(!renamed){renamed=true;relayRenamed=true;relayRetry(relayBackoffMs,session);return;}
      relayStopped=true;relayLink='failed';emit();
      diagnostic('relay stopped: nickname still in use');
      return;
@@ -585,7 +678,7 @@ export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>
     if(relayFailures>=RELAY_MAX_FAILURES){relayStopped=true;relayLink='failed';emit();diagnostic('relay stopped after repeated failures');return;}
     // Falling through here would count this drop a second time and halve the
     // breaker, which a laptop waking from sleep would trip on its own.
-    relayRetry(Math.min(relayBackoffMs*2**(relayFailures-1),RELAY_BACKOFF_MAX_MS));
+    relayRetry(Math.min(relayBackoffMs*2**(relayFailures-1),RELAY_BACKOFF_MAX_MS),session);
     return;
    }
    // An established link dropped: the member list is stale, so rebuild it from
@@ -594,9 +687,10 @@ export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>
    welcomed=false;
    relayLink='reconnecting';
    emit();
+   if(!activeRelaySession(session))return;
    charge();
    if(relayFailures>=RELAY_MAX_FAILURES){relayStopped=true;relayLink='failed';emit();diagnostic('relay stopped after repeated failures');return;}
-   relayRetry(Math.min(relayBackoffMs*2**(relayFailures-1),RELAY_BACKOFF_MAX_MS));
+   relayRetry(Math.min(relayBackoffMs*2**(relayFailures-1),RELAY_BACKOFF_MAX_MS),session);
   };
   return handshake;
  }
@@ -610,23 +704,30 @@ export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>
   mode='client';transport='relay';room=code;pin=secret;port=null;upstream=null;
   relayUrl=base;relayLink='connecting';relayFailures=0;relayRenamed=false;relayStopped=false;relayActiveNick=nick;
   const session=++relaySession;
-  relayPinHash=await hashPin(secret);
-  if(mode!=='client'||relayStopped||session!==relaySession)throw Error('已离开房间');
+  const pinHash=await hashPin(secret);
+  if(!activeRelaySession(session))throw relayTransportError('已离开房间');
+  relayPinHash=pinHash;
   // Measured on a lossy link: roughly one in six handshakes stalls before the
   // welcome, so a single attempt would fail a join that would have worked.
   for(let attempt=1;;attempt++){
-   try{await relayConnect({initial:true});break;}
+   try{await relayConnect({initial:true,session});break;}
    catch(error){
-    if(mode!=='client'||relayStopped||session!==relaySession)throw Object.assign(error,{message:'已离开房间'});
+    if(!activeRelaySession(session))throw relayTransportError('已离开房间');
     if(!error.transport||attempt>=relayJoinAttempts){teardown();emit();throw error;}
     diagnostic(`relay join attempt ${attempt} failed: ${error.message}`);
+    if(!activeRelaySession(session))throw relayTransportError('已离开房间');
     relayLink='connecting';emit();
     // Wait out the backoff, but stop immediately if the room was left or
     // replaced meanwhile: a stale loop must never touch a newer connection.
-    await new Promise(resolve=>{relayJoinWait=resolve;setTimeout(()=>{if(relayJoinWait===resolve)relayJoinWait=null;resolve();},relayBackoffMs*attempt);});
-    if(mode!=='client'||relayStopped||session!==relaySession)throw Object.assign(error,{message:'已离开房间'});
+    if(!activeRelaySession(session))throw relayTransportError('已离开房间');
+    await new Promise(resolve=>{
+     const finish=()=>{clearTimeout(timer);if(relayJoinWait===finish)relayJoinWait=null;resolve();};
+     const timer=setTimeout(finish,relayBackoffMs*attempt);
+     relayJoinWait=finish;
+    });
    }
   }
+  if(!activeRelaySession(session))throw relayTransportError('已离开房间');
   emit();
   return snapshot();
  }
@@ -690,16 +791,35 @@ export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>
   return new Promise(resolve=>{
    const found=new Map();
    const socket=dgram.createSocket({type:'udp4',reuseAddr:true});
-   const finish=()=>{try{socket.close();}catch{}resolve([...found.values()]);};
+   let done=false;
+   const finish=()=>{
+    if(done)return;
+    done=true;
+    clearTimeout(timer);
+    try{socket.close();}catch{}
+    resolve([...found.values()]);
+   };
+   const timer=setTimeout(finish,timeoutMs);
+   timer.unref?.();
    socket.on('message',(msg,rinfo)=>{
     const info=decodeDiscovery(msg.toString('utf8'));
     if(!info||info.room===room||found.size>=64)return;
     found.set(info.room,{room:info.room,port:info.port,host:rinfo.address});
    });
    socket.on('error',finish);
-   try{socket.bind(listenPort,()=>{try{socket.addMembership(DISCOVERY_GROUP);}catch{}});}catch{finish();return;}
-   const timer=setTimeout(finish,timeoutMs);
-   if(timer.unref)timer.unref();
+   try{
+    socket.bind(listenPort,()=>{
+     if(done)return;
+     let joined=false;
+     let interfaces=[];
+     try{interfaces=Object.values(os.networkInterfaces()).flat();}catch{}
+     for(const {family,internal,address} of interfaces){
+      if(family!=='IPv4'||internal)continue;
+      try{socket.addMembership(DISCOVERY_GROUP,address);joined=true;}catch{}
+     }
+     if(!joined)try{socket.addMembership(DISCOVERY_GROUP);}catch{}
+    });
+   }catch{finish();}
   });
  }
 
