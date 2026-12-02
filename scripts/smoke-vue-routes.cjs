@@ -46,10 +46,38 @@ app.whenReady().then(async()=>{
   Object.assign(data,{patch:'16.21',version:'16.21.1',sources:{augmentDescriptions:'https://raw.communitydragon.org/16.21/game/maps/modespecificdata/kiwi.bin.json'},augments:[{id:1002,key:'fixture-current',name:'当前强化'}]});
   update([obsolete,two,{...obsolete,id:'current',title:'当前收藏',version:'16.21.1'},team]);await nextTick();
   const currentHex=!!root.querySelector('[data-favorite-id="current"]')&&!root.querySelector('[data-favorite-id="obsolete"]')&&root.querySelector('[data-favorite-id="current"] [data-action="open-favorite"]').dataset.index==='2';
+  // Phase 6A: ChampionLibrary (builds) and PatchNotes (patches) Vue 3 SFC routes
+  const libData={
+   version:'16.21.1',patch:'16.21',
+   champions:[
+    {id:'Ahri',key:103,name:'阿狸',title:'九尾妖狐',tags:['Mage','Assassin'],keywords:'ahri,ali,fox'},
+    {id:'Jinx',key:222,name:'金克丝',title:'暴走萝莉',tags:['Marksman'],keywords:'jinx,jks'},
+   ],
+   builds:{},buildSources:{},
+   patchNotes:{patches:[{
+    patch:'16.21',officialPatch:'26.21',publishedAt:'2026-10-15T00:00:00Z',sourceURL:'https://www.leagueoflegends.com/en-us/news/game-updates/',
+    champions:[{champion:'Ahri',direction:'buff',changes:[{skill:'Q',field:'伤害',direction:'buff',before:'40',after:'50'}]}],
+    items:[{item:'<img src=x onerror=alert(2)>',direction:'adjust',changes:[{field:'价格',direction:'adjust',before:'3000',after:'2900'}]}],
+    systems:[],
+   }]},
+  };
+  const buildsShell='<aside>导航</aside><main><div data-vue-route="builds"></div></main>';
+  routes.render(root,buildsShell,{route:'builds',props:{data:libData,query:'',role:'all'}});await nextTick();
+  const libInput=root.querySelector('#library-search'),ahriTile=root.querySelector('.hero-tile[data-id="Ahri"]');
+  libInput.focus();
+  routes.update('builds',{data:libData,query:'阿狸',role:'all'});await nextTick();
+  const buildsReactive=root.querySelector('.hero-tile[data-id="Ahri"]')===ahriTile&&!root.querySelector('.hero-tile[data-id="Jinx"]')&&document.activeElement===libInput;
+  const patchesShell='<aside>导航</aside><main><div data-vue-route="patches"></div></main>';
+  routes.render(root,patchesShell,{route:'patches',props:{data:libData,patch:'16.21',query:''}});await nextTick();
+  const patchDetail=root.querySelector('details.patch-entry');patchDetail.open=true;
+  const patchSearch=root.querySelector('#patch-search');patchSearch.focus();
+  const patchSafe=!root.querySelector('details.patch-entry h3 img')&&root.textContent.includes('<img src=x onerror=alert(2)>');
+  routes.update('patches',{data:libData,patch:'16.21',query:'阿狸'});await nextTick();
+  const patchesReactive=root.querySelector('details.patch-entry')===patchDetail&&patchDetail.open===true&&document.activeElement===patchSearch;
   routes.unmount();
-  return {safe,retained,disclosure,focus,memberIndex,index,delegated,unmounted,empty,remounted,hiddenObsolete,obsoleteEmpty,currentHex};
+  return {safe,retained,disclosure,focus,memberIndex,index,delegated,unmounted,empty,remounted,hiddenObsolete,obsoleteEmpty,currentHex,buildsReactive,patchSafe,patchesReactive};
  })()`,true);
- assert.deepEqual(result,{safe:true,retained:true,disclosure:true,focus:true,memberIndex:'1',index:'0',delegated:true,unmounted:true,empty:true,remounted:true,hiddenObsolete:true,obsoleteEmpty:true,currentHex:true});
+ assert.deepEqual(result,{safe:true,retained:true,disclosure:true,focus:true,memberIndex:'1',index:'0',delegated:true,unmounted:true,empty:true,remounted:true,hiddenObsolete:true,obsoleteEmpty:true,currentHex:true,buildsReactive:true,patchSafe:true,patchesReactive:true});
  assert.deepEqual(errors,[]);
  console.log(JSON.stringify({status:'passed',packaged,...result}));
  app.quit();

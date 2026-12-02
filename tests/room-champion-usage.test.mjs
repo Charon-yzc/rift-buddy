@@ -88,6 +88,7 @@ test('unavailable own history retry cycles do not change room recommendation inp
  for(const status of ['loading','ready','partial','error'])assert.equal(ownSharedChampionUsage({...f.summary,status},.85),null);
 });
 
+import {createRoomActionHandler} from '../src/controllers/room-actions.mjs';
 test('actual app room RPC and notifications clear changed candidates once and reject a late worker in either IPC order',async()=>{
  const source=fs.readFileSync(new URL('../src/app.mjs',import.meta.url),'utf8'),extract=(a,b)=>{const from=source.indexOf(a),to=source.indexOf(b,from);assert.ok(from>=0&&to>from);return source.slice(from,to);};
  for(const change of ['counts','revoke','role','leave'])for(const notificationFirst of [false,true]){
@@ -101,7 +102,9 @@ test('actual app room RPC and notifications clear changed candidates once and re
    recommendationKey,recommendationConditionsKey,performance,recommendationFactoryGeneration:1,recommendationSearchActive:false,recommendationRunner:null,communityAfter:'',roomFamiliarityContext,results:[{id:'visible-old'}],offset:6,generating:false,recommendationRun:0,autoRecommendationKey:'old',activeRecommendation:null,autoRecommendTimer:null,recommendationError:'',resultsSignature:'',showAllCandidates:false,clearTimeout,render(){},markResultStale(){},cancelRecommendationReveal(){},toast(){},scheduleRoomPublish(){},queueCompanionRecommendation(){queued++;},roomSharePayload:()=>({lineup:[],pick:null}),resultCreativePlan(){throw Error('A stale worker was committed');},
    calculateRecommendation(_input,accept){c.activeRecommendation={cancel(){cancelled++;}};return new Promise(resolve=>finish=rows=>{assert.equal(accept(rows),false,'The worker acceptance gate must reject the old room context');resolve({rows});});},
    recommendationInput(){return {factoryGeneration:c.recommendationFactoryGeneration,slots:c.slots,...roomFamiliarityContext({client:c.client,room:c.room,slots:c.slots,scope:'party',ownRole:'mid',summary:c.championUsage,mass:.85})};},api:{roomPublish:async()=>next,roomLeave:async()=>next}});
-  vm.runInContext(extract('function applyRoomSnapshot(','function rememberPreparation(')+extract('async function publishRoomShare(','function scheduleRoomPublish(')+source.split('\n').find(line=>line.startsWith('function cancelRecommendation('))+extract('async function generate(next=false,automatic=false){','const sync=createClientSync')+`async function leaveRoom(){const action='room-leave';${extract("if(action==='room-leave'){","if(action==='room-transport')")}}`,c);
+  vm.runInContext(extract('function applyRoomSnapshot(','function rememberPreparation(')+extract('async function publishRoomShare(','function scheduleRoomPublish(')+source.split('\n').find(line=>line.startsWith('function cancelRecommendation('))+extract('async function generate(next=false,automatic=false){','const sync=createClientSync'),c);
+  const roomActions=createRoomActionHandler({api:c.api,overlay:{},state:c,applyRoomSnapshot:s=>c.applyRoomSnapshot(s),render:()=>c.render(),toast:()=>c.toast()});
+  c.leaveRoom=()=>roomActions.handleAction('room-leave',{dataset:{}});
   const pending=c.generate(),metadata=structuredClone(f.room);metadata.members[1].share.at=99999;metadata.members[1].lastSeen=99999;
   c.applyRoomSnapshot(metadata);assert.equal(cancelled,0);assert.equal(queued,0);assert.equal(c.results[0].id,'visible-old');
   if(notificationFirst)c.applyRoomSnapshot(next);

@@ -77,16 +77,25 @@ test('only actual public bans or incompatible locks invalidate a frozen proposal
  assert.equal(room.members[0].share.ballot.proposal,proposal,'Invalidate availability without rewriting the submitted snapshot');
 });
 
+import {createRoomActionHandler} from '../src/controllers/room-actions.mjs';
 const app=fs.readFileSync(new URL('../src/app.mjs',import.meta.url),'utf8');
 const proposalFunction=app.slice(app.indexOf('const resultProposalSnapshots='),app.indexOf('function roomSharePayload(){'));
-const proposeAction=app.slice(app.indexOf(" if(action==='propose-result'){"),app.indexOf(" if(action==='room-ballot-details'){"));
 function application(){
  const row=candidate(),received=[];
  const context=vm.createContext({structuredClone,data,results:[row],resultsSignature:'current',recommendationKey:()=> 'current',recommendationInput:()=>({}),
   room:{mode:'client',room:'123456',transport:'relay',relayUrl:'wss://example.test'},client:{connected:true,phase:'ChampSelect',session:{gameId:'100'}},publicClientGameId,windowLayout:{docked:false},preparations:{},guideSelection:null,resultCreativePlan:()=>null,recommendationMembers,shareFromSlots,
   captureRoomConfigurations:()=>structuredClone(context.configurations),roomCompatiblePlan:value=>value,configurations:[{champion:'Lux',role:'support',mode:'rift',patch:game.patch,start:[1056],items:[6655],boots:[3020],runes:null,spells:['SummonerFlash','SummonerExhaust'],skills:'QWE',priority:'QWE',first:'QWE'}],
-  proposalKey,api:{roomBallot:async value=>{received.push(structuredClone(value));return {mode:'client'};}},applyRoomSnapshot(){},render(){},toast(){}});
- vm.runInContext(proposalFunction+`async function propose(){const action='propose-result',el={dataset:{index:'0'}};${proposeAction}}`,context);
+  proposalKey,api:{roomBallot:async value=>{received.push(structuredClone(value));return {mode:'client'};}},applyRoomSnapshot(){},render(){},toast(){},closeOverlay(){}});
+ vm.runInContext(proposalFunction,context);
+ const snapshots=vm.runInContext('resultProposalSnapshots',context);
+ const resultProposalContext=vm.runInContext('resultProposalContext',context);
+ const handler=createRoomActionHandler({
+  get api(){return context.api;},overlay:{},state:context,resultProposalSnapshots:snapshots,
+  recommendationKey:context.recommendationKey,recommendationInput:context.recommendationInput,
+  roomResultProposal:r=>context.roomResultProposal(r),resultProposalContext,
+  applyRoomSnapshot:s=>context.applyRoomSnapshot(s),render:()=>context.render(),toast:()=>context.toast(),closeOverlay:()=>context.closeOverlay(),
+ });
+ context.propose=()=>handler.handleAction('propose-result',{dataset:{index:'0'}});
  return {context,row,received};
 }
 test('the actual propose action freezes only the successfully sent configuration and rerenders reuse its identity',async()=>{

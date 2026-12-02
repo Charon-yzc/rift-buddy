@@ -1675,6 +1675,7 @@ test('streamer room members, proposals, voters, adopters and setup dialogs use m
   }
 });
 
+import {createRoomActionHandler} from '../src/controllers/room-actions.mjs';
 function roomAdoptionFixture(kind,{publishReply,confirmationReply}={}){
   const saving=Promise.withResolvers(), published=Promise.withResolvers(), confirmed=Promise.withResolvers();
   const writes=[], saves=[];
@@ -1695,12 +1696,22 @@ function roomAdoptionFixture(kind,{publishReply,confirmationReply}={}){
     adoptRoomLineup:()=>({slots:proposal.lineup,unassigned:[],creativePlan:null,configurations:[],conflicts:[],configurationErrors:[],loadedMembers:1}),
     activeCreativePlan:null,lastTaskSelection:null,draftComparing:true,creativePlanNotice:'',cancelRecommendation:appTestNoop,
     results:[],offset:0,companionPreview:null,companionTab:'room',closeOverlay:appTestNoop,lastAdoptedRoomShare:'',companionScroll:new Map(),
-    render:appTestNoop,toast:appTestNoop,
+    render:appTestNoop,toast:appTestNoop,preparations:{remember:appTestNoop},
   });
-  const [start,end]=kind==='ballot'?["if(action==='room-adopt-ballot'){","if(action==='room-copy-relay')"]:["if(action==='room-adopt-lineup'){","if(action==='room-build')"];
-  vm.runInContext(appRendererSlice('async function confirmRoomAdoption(', 'function scheduleRoomPublish(){')+
-    `async function adopt(el){const action='room-adopt-${kind}';${appRendererSlice(start,end)}}`,context);
-  const adoption=context.adopt({dataset:{key:row.key,member:row.from,share:'origin-share'}});
+  vm.runInContext(appRendererSlice('async function confirmRoomAdoption(', 'function scheduleRoomPublish(){'),context);
+  const roomActions=createRoomActionHandler({
+    api:context.api,overlay:{},state:context,preparations:context.preparations,companionScroll:context.companionScroll,
+    roomBallotBoard:context.roomBallotBoard,adoptRoomLineup:context.adoptRoomLineup,
+    roomLineupIdentity:context.roomLineupIdentity,localPickEligibility:context.localPickEligibility,
+    publicDraftContext:context.publicDraftContext,taskOwnRole:context.taskOwnRole,currentParty:context.currentParty,
+    includePublicPreselection:context.includePublicPreselection,preservePlayerPosition:context.preservePlayerPosition,
+    clientSyncOptions:context.clientSyncOptions,cancelRecommendation:context.cancelRecommendation,
+    persist:context.persist,publishRoomShare:opts=>context.publishRoomShare(opts),
+    confirmRoomAdoption:(cur,adopted)=>context.confirmRoomAdoption(cur,adopted),
+    closeOverlay:context.closeOverlay,render:context.render,toast:context.toast,
+    champ:()=>null,roleName:r=>r,
+  });
+  const adoption=roomActions.handleAction(`room-adopt-${kind}`,{dataset:{key:row.key,member:row.from,share:'origin-share'}});
   return {adoption,saving,published,confirmed,context,origin,writes,saves};
 }
 

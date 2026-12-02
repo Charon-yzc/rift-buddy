@@ -10,13 +10,15 @@ test('every room IPC channel exposed by preload has a guarded handler in main',a
  const main=await fs.readFile(new URL('../electron/main.cjs',import.meta.url),'utf8');
  const roomKernel=await fs.readFile(new URL('../electron/kernel/room-coordinator.cjs',import.meta.url),'utf8');
  const app=await fs.readFile(new URL('../src/app.mjs',import.meta.url),'utf8');
+ const roomActions=await fs.readFile(new URL('../src/controllers/room-actions.mjs',import.meta.url),'utf8');
+ const rendererRoom=app+'\n'+roomActions;
  const exposed=[...preload.matchAll(/ipcRenderer\.invoke\('([a-z-]+)'/g)].map(m=>m[1]).filter(name=>name.startsWith('room-'));
  assert.deepEqual(exposed.sort(),['room-addresses','room-ballot','room-host','room-join','room-leave','room-publish','room-reconnect','room-relay','room-scan','room-status']);
  assert.match(main,/createRoomCoordinator\(\{/,'main must mount room-coordinator kernel');
  for(const channel of exposed)assert.match(roomKernel,new RegExp(`'${channel}':`),`${channel} is exposed but not registered in room-coordinator`);
  assert.match(main,/publishWindows\('room-update'/,'main must broadcast room updates to both app windows');
  assert.match(preload,/ipcRenderer\.on\('room-update'/,'preload must subscribe to room updates');
- const used=[...new Set([...app.matchAll(/api\.(room[A-Z]\w*|onRoomUpdate)/g)].map(m=>m[1]))];
+ const used=[...new Set([...rendererRoom.matchAll(/api\.(room[A-Z]\w*|onRoomUpdate)/g)].map(m=>m[1]))];
  assert.ok(used.length>=8,`expected the renderer to use the full room API, saw ${used.join(',')}`);
  for(const name of used)assert.match(preload,new RegExp(`\\b${name}:`),`${name} is used by the renderer but not exposed in preload`);
 });
@@ -71,15 +73,16 @@ test('only this process keeps the lobby identifier and the auto room closes with
 });
 test('the renderer wires the automatic room toggle, copy text and quiet hint',async()=>{
  const app=await fs.readFile(new URL('../src/app.mjs',import.meta.url),'utf8');
+ const roomActions=await fs.readFile(new URL('../src/controllers/room-actions.mjs',import.meta.url),'utf8');
  assert.match(app,/if\(el\.id==='room-auto'\)\{saved\.preferences\.roomAuto=el\.checked;persist\(\);render\(\);(?:return;)?\}/);
  assert.match(app,/autoEnabled:saved\.preferences\.roomAuto===true/);
  assert.match(app,/autoQuiet:roomAutoQuiet&&\(room\?\.members\?\.length\?\?0\)<=1/);
- assert.match(app,/room\?\.auto\?`开黑搭子组队房间/);
+ assert.match(roomActions,/s\.room\?\.auto[\s\S]{0,40}`开黑搭子组队房间/);
  assert.match(app,/noteRoomSnapshot\(snapshot\)|applyRoomSnapshot\(snapshot\)/,'room updates must feed the quiet hint');
  assert.match(app,/onRoomUpdate\?\.\(snapshot=>\{[^}]*?\bapplyRoomSnapshot\(snapshot\);/,'live updates must go through the shared snapshot handler');
  assert.match(app,/applyRoomSnapshot\(room\)/,'a rebuilt window must start the quiet hint from its boot snapshot');
  assert.match(app,/if\(identity!==roomShareRoom\|\|\(\!wasActive&&identity\)\)\{roomShareRoom=identity;roomShareSig='';if\(identity\)scheduleRoomPublish\(\);\}/,'a rebuilt or reconnected room must hear the current share again');
  assert.match(app,/roomQuietTimer=setTimeout\(\(\)=>\{roomQuietTimer=null;roomAutoQuiet=true;/,'the quiet hint needs its timer');
- assert.match(app,/地址、房间码和口令已复制；可直接发给队友手动加入/,'the automatic copy toast is part of the contract');
+ assert.match(roomActions,/地址、房间码和口令已复制；可直接发给队友手动加入/,'the automatic copy toast is part of the contract');
  assert.match(app,/autoSync:saved\.preferences\.autoSync!==false/,'the panel must know whether client sync is on');
 });

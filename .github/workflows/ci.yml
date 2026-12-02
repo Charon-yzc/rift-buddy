@@ -34,9 +34,10 @@ jobs:
         run: cargo build --locked --manifest-path server/feedback-rs/Cargo.toml
       - name: Check isolated Rust and Node feedback parity
         run: node scripts/check-feedback-rust.mjs
-  verify:
+
+  unit-and-checks:
     runs-on: windows-latest
-    timeout-minutes: 55
+    timeout-minutes: 20
     defaults:
       run:
         shell: pwsh
@@ -62,22 +63,47 @@ jobs:
         run: cargo build --locked --manifest-path server/feedback-rs/Cargo.toml
       - name: Check isolated Rust and Node feedback parity
         run: node scripts/check-feedback-rust.mjs
+      - name: Check source and bundled data
+        run: pnpm check
+      - name: Validate combination catalog
+        run: pnpm catalog:validate
+      - name: Run regression tests
+        run: pnpm test
+
+  smoke-current:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      ELECTRON_MIRROR: https://github.com/electron/electron/releases/download/
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node.js 24
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Install pnpm
+        run: npm install --global pnpm@11.25.0
+      - name: Install locked dependencies
+        run: pnpm install --frozen-lockfile
       - name: Cache pinned Electron from the official release API
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/cache-ci-electron.mjs
       - name: Verify development Electron runtime
         run: pnpm exec electron --version
-      - name: Run regression tests
-        run: pnpm test
-      - name: Check source and bundled data
-        run: pnpm check
-      - name: Validate combination catalog
-        run: pnpm catalog:validate
       - name: Package Windows application
         run: pnpm package
       - name: Verify package contents
         run: node scripts/inspect-package.mjs --verify-current
+      - name: Check packaged Vue 3 SFC routes lifecycle and strict CSP
+        run: node scripts/smoke-vue-routes.mjs --packaged
       - name: Check application startup and automatic connection in both launch orders
         run: node scripts/smoke-package-startup-connection.mjs
       - name: Check signed complete-data adoption and deferred restart with isolated sources
@@ -94,84 +120,39 @@ jobs:
         run: node scripts/smoke-package-hex-shared-bench.mjs
       - name: Check compact in-game cards, pinning, native hover and short displays
         run: node scripts/smoke-package-compact-ingame.mjs
-      - name: Prepare separate historical 16.20 interaction package
-        run: node scripts/prepare-historical-smoke.mjs
-      - name: Verify historical fixture package and source identity
-        working-directory: .local/smoke-snapshot-16.20
+
+  smoke-platform:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      ELECTRON_MIRROR: https://github.com/electron/electron/releases/download/
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node.js 24
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Install pnpm
+        run: npm install --global pnpm@11.25.0
+      - name: Install locked dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Cache pinned Electron from the official release API
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/cache-ci-electron.mjs
+      - name: Verify development Electron runtime
+        run: pnpm exec electron --version
+      - name: Package Windows application
+        run: pnpm package
+      - name: Verify package contents
         run: node scripts/inspect-package.mjs --verify-current
-      - name: "Historical 16.20: Check automatic pregame startup, unknown party lanes and one-click preparation"
-        working-directory: .local/smoke-snapshot-16.20
-        run: node scripts/smoke-package-pregame-startup.mjs
-      - name: "Historical 16.20: Check optional hover context, lock navigation, participant proposals and compact pages"
-        working-directory: .local/smoke-snapshot-16.20
-        run: node scripts/smoke-package-recommendation-experience.mjs
-      - name: "Historical 16.20: Check accepted trio hover, explicit preparation and cross-window configuration"
-        working-directory: .local/smoke-snapshot-16.20
-        run: |
-          node scripts/smoke-package-party-preparation.mjs
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node scripts/smoke-package-party-preparation.mjs --unadopted
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node scripts/smoke-package-party-preparation.mjs --loading-transition
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node scripts/smoke-package-party-preparation.mjs --loading-new-game
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node scripts/smoke-package-party-preparation.mjs --custom
-      - name: "Historical 16.20: Check compact complete gear, conditional alternatives and jungle routes"
-        working-directory: .local/smoke-snapshot-16.20
-        run: |
-          node scripts/smoke-package-useful-guide.mjs
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node scripts/smoke-package-useful-guide.mjs --dpi-1
-      - name: "Historical 16.20: Check independent equipment import and sidebar receipt replay"
-        working-directory: .local/smoke-snapshot-16.20
-        run: node scripts/smoke-package-party-preparation.mjs --standalone-items
-      - name: "Historical 16.20: Check six scrollable choices and keyboard details at main and sidebar sizes"
-        working-directory: .local/smoke-snapshot-16.20
-        run: pnpm exec electron scripts/smoke-selection-layout.cjs
-      - name: "Historical 16.20: Check selection, loading and in-game transitions"
-        working-directory: .local/smoke-snapshot-16.20
-        run: node scripts/smoke-package-game-transition.mjs
-      - name: "Historical 16.20: Check manual positions, preparation writes and explicit version refresh"
-        working-directory: .local/smoke-snapshot-16.20
-        run: node scripts/smoke-package-journey.mjs
-      - name: "Historical 16.20: Check interleaved configuration and guide edits preserve accepted fields"
-        working-directory: .local/smoke-snapshot-16.20
-        run: |
-          foreach ($delay in @(0,180,500)) {
-            $env:RIFT_GUIDE_SYNC_DELAY = "$delay"
-            node scripts/smoke-package-user-flow.mjs
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
-      - name: "Historical 16.20: Check guide interaction and live-data fallback"
-        working-directory: .local/smoke-snapshot-16.20
-        run: node scripts/smoke-package-guide-input.mjs
-      - name: "Historical 16.20: Check live situation advice and explanations"
-        working-directory: .local/smoke-snapshot-16.20
-        run: node scripts/smoke-package-live-situation.mjs
-      - name: "Historical 16.20: Check build choices and combination database"
-        working-directory: .local/smoke-snapshot-16.20
-        run: node scripts/smoke-package-database.mjs
-      - name: "Historical 16.20: Check arbitrary-role personal pairs, editor scrolling and saved member guides"
-        working-directory: .local/smoke-snapshot-16.20
-        run: node scripts/smoke-package-catalog.mjs
-      - name: "Historical 16.20: Check saved preparations and member configurations across restarts"
-        working-directory: .local/smoke-snapshot-16.20
-        run: node scripts/smoke-package-preparations.mjs
-      - name: "Historical 16.20: Check in-guide late choices, support reservation, favorites and restart"
-        working-directory: .local/smoke-snapshot-16.20
-        run: node scripts/smoke-package-guide-continuation.mjs
-      - name: "Historical 16.20: Check favorites preserve current public picks, manual positions and member choices"
-        working-directory: .local/smoke-snapshot-16.20
-        run: node scripts/smoke-package-favorite-context.mjs
-      - name: "Historical 16.20: Check saved non-control cooperation without invented combo edges"
-        working-directory: .local/smoke-snapshot-16.20
-        run: |
-          node scripts/smoke-package-cooperation.mjs --poke-guard
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: "Historical 16.20: Check prepared D/F spells, compact controls and saved member choices"
-        working-directory: .local/smoke-snapshot-16.20
-        run: node scripts/smoke-package-summoners.mjs
       - name: Check backup merge capacity and explicit rune writes in isolated clients
         run: |
           node scripts/smoke-package-import.mjs
@@ -180,56 +161,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node scripts/smoke-package-rune-replacement.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: "Historical 16.20: Check creative action order preserves saved members and configurations"
-        working-directory: .local/smoke-snapshot-16.20
-        run: node scripts/smoke-package-creative-plan-continuity.mjs --reordered
-      - name: "Historical 16.20: Check public-opponent plans and duo phases in packaged windows"
-        working-directory: .local/smoke-snapshot-16.20
-        run: |
-          node scripts/smoke-package-matchups.mjs
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node scripts/smoke-package-role-preparation.mjs
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node scripts/smoke-package-role-preparation.mjs --matchup-choices
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: "Historical 16.20: Check public-opponent conditions preserve accepted team order and own skill gates"
-        working-directory: .local/smoke-snapshot-16.20
-        run: node scripts/smoke-package-matchups.mjs --team-order
-      - name: "Historical 16.20: Check explicit opponent sources, independent statistics and saved member choices"
-        working-directory: .local/smoke-snapshot-16.20
-        run: node scripts/smoke-package-opponent-builds.mjs
-      - name: "Historical 16.20: Check accepted mechanism plans across member guides and restarts"
-        working-directory: .local/smoke-snapshot-16.20
-        run: node scripts/smoke-package-cooperation.mjs
-      - name: "Historical 16.20: Check old curated identity, explicit routes, member stages and custom runes"
-        working-directory: .local/smoke-snapshot-16.20
-        run: |
-          node scripts/smoke-package-curated-plan.mjs
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node scripts/smoke-package-curated-plan.mjs --routes
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node scripts/smoke-package-curated-plan.mjs --duo-stages
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node scripts/smoke-package-curated-plan.mjs --custom-runes
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: "Historical 16.20: Check locked cross-lane plans and complete late-item choices across restarts"
-        working-directory: .local/smoke-snapshot-16.20
-        run: node scripts/smoke-package-cooperation.mjs --cross-lane
-      - name: "Historical 16.20: Check retained pair order and third-member follow-ups across restarts"
-        working-directory: .local/smoke-snapshot-16.20
-        run: node scripts/smoke-package-cooperation.mjs --retained-pair
-      - name: "Historical 16.20: Check member statistics refresh, offline caches and quest-only synchronization"
-        working-directory: .local/smoke-snapshot-16.20
-        run: node scripts/smoke-package-pair-refresh.mjs
-      - name: "Historical 16.20: Check sidebar choices survive uncached sources and individual edits"
-        working-directory: .local/smoke-snapshot-16.20
-        run: node scripts/smoke-package-companion-workflow.mjs
-      - name: "Historical 16.20: Check public picks and source refresh invalidate recommendations"
-        working-directory: .local/smoke-snapshot-16.20
-        run: node scripts/smoke-package-recommendation-fit.mjs
-      - name: "Historical 16.20: Check partial settings recovery and locked friend continuity"
-        working-directory: .local/smoke-snapshot-16.20
-        run: node scripts/smoke-package-state-recovery.mjs
       - name: Check own selectable heroes, public draft restrictions and locked favorites
         run: node scripts/smoke-package-pick-eligibility.mjs
       - name: Check standalone connection helper
@@ -247,3 +178,230 @@ jobs:
           node scripts/smoke-package-app-update.mjs --handoff
       - name: Check physical ASAR incremental updates in real Electron
         run: node scripts/smoke-package-incremental-update.mjs
+
+  smoke-historical:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      ELECTRON_MIRROR: https://github.com/electron/electron/releases/download/
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node.js 24
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Install pnpm
+        run: npm install --global pnpm@11.25.0
+      - name: Install locked dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Cache pinned Electron from the official release API
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/cache-ci-electron.mjs
+      - name: Verify development Electron runtime
+        run: pnpm exec electron --version
+      - name: Package Windows application for historical comparison
+        run: pnpm package
+      - name: Prepare separate historical 16.20 interaction package
+        run: node scripts/prepare-historical-smoke.mjs
+      - name: Verify historical fixture package and source identity
+        working-directory: .local/smoke-snapshot-16.20
+        run: node scripts/inspect-package.mjs --verify-current
+      - name: "Historical 16.20 (shard 1): Check automatic pregame startup, unknown party lanes and one-click preparation"
+        if: matrix.shard == 1
+        working-directory: .local/smoke-snapshot-16.20
+        run: node scripts/smoke-package-pregame-startup.mjs
+      - name: "Historical 16.20 (shard 1): Check optional hover context, lock navigation, participant proposals and compact pages"
+        if: matrix.shard == 1
+        working-directory: .local/smoke-snapshot-16.20
+        run: node scripts/smoke-package-recommendation-experience.mjs
+      - name: "Historical 16.20 (shard 1): Check accepted trio hover, explicit preparation and cross-window configuration"
+        if: matrix.shard == 1
+        working-directory: .local/smoke-snapshot-16.20
+        run: |
+          node scripts/smoke-package-party-preparation.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/smoke-package-party-preparation.mjs --unadopted
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/smoke-package-party-preparation.mjs --loading-transition
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/smoke-package-party-preparation.mjs --loading-new-game
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/smoke-package-party-preparation.mjs --custom
+      - name: "Historical 16.20 (shard 1): Check compact complete gear, conditional alternatives and jungle routes"
+        if: matrix.shard == 1
+        working-directory: .local/smoke-snapshot-16.20
+        run: |
+          node scripts/smoke-package-useful-guide.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/smoke-package-useful-guide.mjs --dpi-1
+      - name: "Historical 16.20 (shard 1): Check independent equipment import and sidebar receipt replay"
+        if: matrix.shard == 1
+        working-directory: .local/smoke-snapshot-16.20
+        run: node scripts/smoke-package-party-preparation.mjs --standalone-items
+      - name: "Historical 16.20 (shard 1): Check six scrollable choices and keyboard details at main and sidebar sizes"
+        if: matrix.shard == 1
+        working-directory: .local/smoke-snapshot-16.20
+        run: pnpm exec electron scripts/smoke-selection-layout.cjs
+      - name: "Historical 16.20 (shard 1): Check selection, loading and in-game transitions"
+        if: matrix.shard == 1
+        working-directory: .local/smoke-snapshot-16.20
+        run: node scripts/smoke-package-game-transition.mjs
+      - name: "Historical 16.20 (shard 1): Check manual positions, preparation writes and explicit version refresh"
+        if: matrix.shard == 1
+        working-directory: .local/smoke-snapshot-16.20
+        run: node scripts/smoke-package-journey.mjs
+      - name: "Historical 16.20 (shard 1): Check interleaved configuration and guide edits preserve accepted fields"
+        if: matrix.shard == 1
+        working-directory: .local/smoke-snapshot-16.20
+        run: |
+          foreach ($delay in @(0,180,500)) {
+            $env:RIFT_GUIDE_SYNC_DELAY = "$delay"
+            node scripts/smoke-package-user-flow.mjs
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - name: "Historical 16.20 (shard 1): Check guide interaction and live-data fallback"
+        if: matrix.shard == 1
+        working-directory: .local/smoke-snapshot-16.20
+        run: node scripts/smoke-package-guide-input.mjs
+      - name: "Historical 16.20 (shard 1): Check live situation advice and explanations"
+        if: matrix.shard == 1
+        working-directory: .local/smoke-snapshot-16.20
+        run: node scripts/smoke-package-live-situation.mjs
+      - name: "Historical 16.20 (shard 2): Check build choices and combination database"
+        if: matrix.shard == 2
+        working-directory: .local/smoke-snapshot-16.20
+        run: node scripts/smoke-package-database.mjs
+      - name: "Historical 16.20 (shard 2): Check arbitrary-role personal pairs, editor scrolling and saved member guides"
+        if: matrix.shard == 2
+        working-directory: .local/smoke-snapshot-16.20
+        run: node scripts/smoke-package-catalog.mjs
+      - name: "Historical 16.20 (shard 2): Check saved preparations and member configurations across restarts"
+        if: matrix.shard == 2
+        working-directory: .local/smoke-snapshot-16.20
+        run: node scripts/smoke-package-preparations.mjs
+      - name: "Historical 16.20 (shard 2): Check in-guide late choices, support reservation, favorites and restart"
+        if: matrix.shard == 2
+        working-directory: .local/smoke-snapshot-16.20
+        run: node scripts/smoke-package-guide-continuation.mjs
+      - name: "Historical 16.20 (shard 2): Check favorites preserve current public picks, manual positions and member choices"
+        if: matrix.shard == 2
+        working-directory: .local/smoke-snapshot-16.20
+        run: node scripts/smoke-package-favorite-context.mjs
+      - name: "Historical 16.20 (shard 2): Check saved non-control cooperation without invented combo edges"
+        if: matrix.shard == 2
+        working-directory: .local/smoke-snapshot-16.20
+        run: |
+          node scripts/smoke-package-cooperation.mjs --poke-guard
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: "Historical 16.20 (shard 2): Check prepared D/F spells, compact controls and saved member choices"
+        if: matrix.shard == 2
+        working-directory: .local/smoke-snapshot-16.20
+        run: node scripts/smoke-package-summoners.mjs
+      - name: "Historical 16.20 (shard 2): Check creative action order preserves saved members and configurations"
+        if: matrix.shard == 2
+        working-directory: .local/smoke-snapshot-16.20
+        run: node scripts/smoke-package-creative-plan-continuity.mjs --reordered
+      - name: "Historical 16.20 (shard 2): Check public-opponent plans and duo phases in packaged windows"
+        if: matrix.shard == 2
+        working-directory: .local/smoke-snapshot-16.20
+        run: |
+          node scripts/smoke-package-matchups.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/smoke-package-role-preparation.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/smoke-package-role-preparation.mjs --matchup-choices
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: "Historical 16.20 (shard 2): Check public-opponent conditions preserve accepted team order and own skill gates"
+        if: matrix.shard == 2
+        working-directory: .local/smoke-snapshot-16.20
+        run: node scripts/smoke-package-matchups.mjs --team-order
+      - name: "Historical 16.20 (shard 2): Check explicit opponent sources, independent statistics and saved member choices"
+        if: matrix.shard == 2
+        working-directory: .local/smoke-snapshot-16.20
+        run: node scripts/smoke-package-opponent-builds.mjs
+      - name: "Historical 16.20 (shard 2): Check accepted mechanism plans across member guides and restarts"
+        if: matrix.shard == 2
+        working-directory: .local/smoke-snapshot-16.20
+        run: node scripts/smoke-package-cooperation.mjs
+      - name: "Historical 16.20 (shard 2): Check old curated identity, explicit routes, member stages and custom runes"
+        if: matrix.shard == 2
+        working-directory: .local/smoke-snapshot-16.20
+        run: |
+          node scripts/smoke-package-curated-plan.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/smoke-package-curated-plan.mjs --routes
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/smoke-package-curated-plan.mjs --duo-stages
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/smoke-package-curated-plan.mjs --custom-runes
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: "Historical 16.20 (shard 2): Check locked cross-lane plans and complete late-item choices across restarts"
+        if: matrix.shard == 2
+        working-directory: .local/smoke-snapshot-16.20
+        run: node scripts/smoke-package-cooperation.mjs --cross-lane
+      - name: "Historical 16.20 (shard 2): Check retained pair order and third-member follow-ups across restarts"
+        if: matrix.shard == 2
+        working-directory: .local/smoke-snapshot-16.20
+        run: node scripts/smoke-package-cooperation.mjs --retained-pair
+      - name: "Historical 16.20 (shard 2): Check member statistics refresh, offline caches and quest-only synchronization"
+        if: matrix.shard == 2
+        working-directory: .local/smoke-snapshot-16.20
+        run: node scripts/smoke-package-pair-refresh.mjs
+      - name: "Historical 16.20 (shard 2): Check sidebar choices survive uncached sources and individual edits"
+        if: matrix.shard == 2
+        working-directory: .local/smoke-snapshot-16.20
+        run: node scripts/smoke-package-companion-workflow.mjs
+      - name: "Historical 16.20 (shard 2): Check public picks and source refresh invalidate recommendations"
+        if: matrix.shard == 2
+        working-directory: .local/smoke-snapshot-16.20
+        run: node scripts/smoke-package-recommendation-fit.mjs
+      - name: "Historical 16.20 (shard 2): Check partial settings recovery and locked friend continuity"
+        if: matrix.shard == 2
+        working-directory: .local/smoke-snapshot-16.20
+        run: node scripts/smoke-package-state-recovery.mjs
+
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: always()
+    needs:
+      - feedback-linux
+      - unit-and-checks
+      - smoke-current
+      - smoke-platform
+      - smoke-historical
+    steps:
+      - name: Verify all parallel check jobs succeeded
+        env:
+          FEEDBACK_LINUX: ${{ needs.feedback-linux.result }}
+          UNIT_AND_CHECKS: ${{ needs.unit-and-checks.result }}
+          SMOKE_CURRENT: ${{ needs.smoke-current.result }}
+          SMOKE_PLATFORM: ${{ needs.smoke-platform.result }}
+          SMOKE_HISTORICAL: ${{ needs.smoke-historical.result }}
+        run: |
+          for pair in \
+            "feedback-linux=$FEEDBACK_LINUX" \
+            "unit-and-checks=$UNIT_AND_CHECKS" \
+            "smoke-current=$SMOKE_CURRENT" \
+            "smoke-platform=$SMOKE_PLATFORM" \
+            "smoke-historical=$SMOKE_HISTORICAL"; do
+            name="${pair%%=*}"
+            result="${pair#*=}"
+            echo "$name: $result"
+            if [ "$result" != "success" ]; then
+              echo "::error::Required CI job '$name' did not succeed (result: $result)"
+              exit 1
+            fi
+          done

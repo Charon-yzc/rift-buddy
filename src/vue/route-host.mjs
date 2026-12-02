@@ -11,8 +11,10 @@
 import {createApp, h, shallowRef} from '../generated/vue.runtime.mjs';
 import FavoriteList from '../generated/FavoriteList.mjs';
 import HistoryCards from '../generated/HistoryCards.mjs';
+import ChampionLibrary from '../generated/ChampionLibrary.mjs';
+import PatchNotes from '../generated/PatchNotes.mjs';
 
-const COMPONENTS = {favorites: FavoriteList, history: HistoryCards};
+const COMPONENTS = {favorites: FavoriteList, history: HistoryCards, builds: ChampionLibrary, patches: PatchNotes};
 
 export function createVueRouteHost() {
   let app = null;

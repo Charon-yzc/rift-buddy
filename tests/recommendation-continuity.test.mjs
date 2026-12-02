@@ -680,6 +680,8 @@ test('a failed or outdated representative hover cannot migrate stored plans',asy
  }
 });
 
+import {createRoomActionHandler} from '../src/controllers/room-actions.mjs';
+import {createReferenceActionHandler} from '../src/controllers/reference-actions.mjs';
 test('adopting either a room proposal or a shared lineup exits comparison and exposes the accepted plan without client writes',async()=>{
  for(const kind of ['ballot','lineup']){
   const s=setup(),c=s.context,plan={id:'friend-plan',members:[{role:'bottom',champion:'Ashe'}]},selection={id:'Ashe',role:'bottom',mode:'rift'};
@@ -687,9 +689,18 @@ test('adopting either a room proposal or a shared lineup exits comparison and ex
   Object.assign(c,{draftComparing:true,room:{members:[{nick:'朋友',share}]},roomBallotBoard:()=>[row],roomLineupIdentity:()=> 'friend-share',
    adoptRoomLineup:()=>({slots:c.slots,unassigned:[],creativePlan:plan,configurations:[selection],conflicts:[],configurationErrors:[],loadedMembers:3}),
    publishRoomShare:async()=>{},companionScroll:new Map(),lastAdoptedRoomShare:'',roleName:r=>r});
-  const body=kind==='ballot'?extract("if(action==='room-adopt-ballot'){","if(action==='room-copy-relay')"):extract("if(action==='room-adopt-lineup'){","if(action==='room-build')");
-  vm.runInContext(`async function adoptFromRoom(el){const action='room-adopt-${kind}';${body}}`,c);
-  await c.adoptFromRoom({dataset:{key:'friend-key',member:'朋友',share:'friend-share'}});
+  const roomActions=createRoomActionHandler({
+   api:c.api,overlay:{},state:c,preparations:c.preparations,companionScroll:c.companionScroll,
+   roomBallotBoard:c.roomBallotBoard,adoptRoomLineup:c.adoptRoomLineup,roomLineupIdentity:c.roomLineupIdentity,
+   publicDraftContext:()=>c.publicDraftContext(),taskOwnRole:()=>c.taskOwnRole(),currentParty:()=>c.currentParty(),
+   includePublicPreselection:()=>c.includePublicPreselection?.()??false,sync:(m,o)=>c.sync(m,o),
+   preservePlayerPosition:()=>c.preservePlayerPosition(),clientSyncOptions:()=>c.clientSyncOptions(),
+   cancelRecommendation:()=>c.cancelRecommendation(),persist:opts=>c.persist(opts),
+   publishRoomShare:opts=>c.publishRoomShare(opts),confirmRoomAdoption:()=>Promise.resolve(),
+   closeOverlay:()=>c.closeOverlay(),render:()=>c.render(),toast:(m,e)=>c.toast(m,e),
+   champ:id=>c.champ(id),roleName:r=>c.roleName(r),
+  });
+  await roomActions.handleAction(`room-adopt-${kind}`,{dataset:{key:'friend-key',member:'朋友',share:'friend-share'}});
   assert.equal(c.draftComparing,false,kind);assert.equal(c.activeCreativePlan.id,'friend-plan');assert.equal(c.companionTab,'recommend');
   assert.equal(c.results.length,0);assert.equal(c.preparations.recall(selection).id,'Ashe');assert.equal(s.calls.prepared.length,0);
  }
@@ -765,8 +776,8 @@ test('one ranking-avatar click moves an old unbound hero plan only after success
   c.companionPreparation=()=>c.companionPreview?{selection:c.companionPreview,build:getBuild(hero(c.companionPreview.id),c.companionPreview.role,data,c.companionPreview)}:null;
   c.persist=async()=>{writes.push(validateState({...defaultState(),draft:{slots:c.slots,scope:'party',style:'wild',soloRole:'bottom'}}));};
   if(!hovered)c.api.prepareSelection=async value=>{calls.hovered.push(value);assert.equal(value.preselectOnly,true);return {complete:false,steps:{hover:{status:'error',message:'暂不可选'}}};};
-  vm.runInContext(`async function clickRanking(el){const action='ranking-hero';${extract("if(action==='ranking-hero'){","if(action==='task-compare')")}}`,c);
-  await c.clickRanking({dataset:{id:'Ashe',role:'bottom'}});
+  const referenceActions=createReferenceActionHandler({state:c,rankingReference:c.rankingReference,currentCombo:c.currentCombo,champ:id=>c.champ(id),prepareHeroClick:input=>c.prepareHeroClick(input)});
+  await referenceActions.handleClick('ranking-hero',{dataset:{id:'Ashe',role:'bottom'}});
   assert.equal(calls.hovered.length,1,'One click dispatches one hero preselection');assert.equal(calls.prepared.length,Number(hovered),'Only a confirmed hover proceeds to a full preparation');
   assert.equal(c.slots.filter(s=>s.champion==='Ashe').length,1);
   assert.equal(c.slots.find(s=>s.role==='mid').champion,hovered?null:'Ashe');
@@ -990,9 +1001,12 @@ test('both room reference entry points make other roles and unknown ownership re
   const {context:c,calls}=setup();c.taskOwnRole=()=>ownRole;
   c.roomConfigurationView={config:{champion:'Ahri',role:'mid',mode:'rift'},strategy:null,localStrategy:null};
   c.captureRoomStrategy=()=>null;c.roomPreparation=()=>({id:'Ahri',role:'mid',mode:'rift'});
-  const branch=action==='room-local-reference'?extract("if(action==='room-local-reference')","if(action==='room-copy-configuration')"):extract("if(action==='room-adopt-configuration')","if(action.startsWith('catalog-')");
-  vm.runInContext(`async function roomReference(action,el){${branch}}`,c);
-  await c.roomReference(action,{dataset:{id:'Ahri',role:'mid',mode:'rift'}});
+  const roomActions=createRoomActionHandler({
+   api:c.api,overlay:{},state:c,captureRoomStrategy:c.captureRoomStrategy,roomPreparation:c.roomPreparation,
+   taskOwnRole:c.taskOwnRole,closeOverlay:()=>c.closeOverlay(),
+   showBuild:(id,role,mode,opts)=>c.showBuild(id,role,mode,opts),toast:(m,e)=>c.toast(m,e),
+  });
+  await roomActions.handleAction(action,{dataset:{id:'Ahri',role:'mid',mode:'rift'}});
   assert.equal(calls.opened.length,1);assert.equal(calls.opened[0].selection.readOnly,ownRole!=='mid',action+': '+ownRole);
   if(ownRole!=='mid'){
    c.buildView={id:'Ahri',role:'mid',...calls.opened[0].selection};
