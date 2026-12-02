@@ -1,13 +1,18 @@
 html,body{margin:0;padding:0;background:transparent;overflow:hidden;font-family:var(--rb-font-sans);user-select:none}
+#hex-scan-root{
+ --fs-meta:max(12px,calc(12px * var(--text-scale)));
+ --fs-body:max(12px,calc(13px * var(--text-scale)));
+ font-size:var(--fs-body);
+}
 #hex-scan-root :where(div,article,button,img){box-sizing:border-box}
-.scan-wrap{display:grid;gap:6px;padding:2px 2px 8px}
+.scan-wrap{display:grid;gap:4px;padding:2px 2px 4px}
 .scan-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));justify-items:center}
 .scan-card{
  --scan-bg:var(--hud-bg);
  --scan-border:var(--hud-border);
  width:calc(100% - 12px);max-width:calc(212px * var(--text-scale));
- display:flex;flex-direction:column;gap:7px;
- padding:8px 9px;border-radius:8px;
+ display:flex;flex-direction:column;gap:5px;
+ padding:6px 8px;border-radius:8px;
  background:var(--scan-bg);border-color:var(--scan-border);
 }
 .scan-card.is-best{
@@ -29,7 +34,7 @@ html,body{margin:0;padding:0;background:transparent;overflow:hidden;font-family:
 .scan-tier[data-tier=C]{background:color-mix(in srgb,var(--rb-danger) 42%,var(--hud-header));color:var(--hud-ink)}
 .scan-tier small{display:block;text-align:center;color:var(--hud-ink)}
 .scan-stats{
- display:grid;gap:3px;padding:5px 6px;border-radius:6px;
+ display:grid;gap:2px;padding:4px 6px;border-radius:6px;
  background:color-mix(in srgb,var(--hud-bg),black 20%);border:1px solid var(--hud-border-pass);
  font-size:var(--fs-meta);line-height:1.35;
 }

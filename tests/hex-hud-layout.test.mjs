@@ -1,13 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import vm from 'node:vm';
 import {EventEmitter} from 'node:events';
 import {createRequire} from 'node:module';
 import {fileURLToPath} from 'node:url';
 import {computeHexHudBounds} from '../src/core/hex-hud-layout.mjs';
 import {hexMicroPlacement} from '../src/core/hex-micro.mjs';
-import {defaultState,mergeState,validateState} from '../services/storage.mjs';
+import {defaultState,mergeState,readState,saveState,validateState} from '../services/storage.mjs';
 
 const area={x:0,y:0,width:1920,height:1040};
 const game={x:0,y:0,width:1920,height:1080};
@@ -51,7 +53,16 @@ test('the owned HUD reserves equipment rows above six icons and caps their combi
  }
 });
 
-test('the owned HUD stays top-right with routes hidden and avoids both visible windows',()=>{
+test('the owned HUD defaults below the official coach popup on the right edge',()=>{
+ const anchor={x:30,y:10,width:1800,height:1000};
+ const hud=computeHexHudBounds(4,6,anchor,area);
+ assert.equal(hud.x,anchor.x+anchor.width-hud.width-14);
+ assert.equal(hud.y,anchor.y+Math.max(40,Math.round(anchor.height*0.34)));
+ assert.ok(hud.y>anchor.y+anchor.height*0.33);
+ assert.ok(hud.y+hud.height<anchor.y+anchor.height*0.64);
+});
+
+test('the owned HUD avoids both visible micro windows at its default position',()=>{
  const scale=1.25;
  const displays=[{bounds:area,anchor:game},{bounds:{x:0,y:0,width:853,height:480}},
   {bounds:{x:-1920,y:-1040,width:1920,height:1040}},{bounds:{x:-853,y:-480,width:853,height:480}}];
@@ -61,7 +72,7 @@ test('the owned HUD stays top-right with routes hidden and avoids both visible w
   const hints={scale,nextItem:{winRate:53},cue:'强化说明'};
   const unblocked=computeHexHudBounds(8,6,anchor,bounds,{...hints,microWindows:{economy:surface(economy),routes:surface(routes,'full',false)}});
   assert.equal(unblocked.x,anchor.x+anchor.width-unblocked.width-14);
-  assert.equal(unblocked.y,Math.round(anchor.y+Math.max(40,anchor.height*0.044)));
+  assert.equal(unblocked.y,anchor.y+Math.max(40,Math.round(anchor.height*0.34)));
   assert.ok(!overlaps(unblocked,economy));
   assert.deepEqual(computeHexHudBounds(8,6,anchor,bounds,hints),unblocked);
 
@@ -80,12 +91,31 @@ test('the owned HUD stays top-right with routes hidden and avoids both visible w
  }
 });
 
-test('the owned HUD clamps the game-relative top-right position inside the display work area',()=>{
+test('the owned HUD clamps its default position inside the display work area',()=>{
  const display={x:-1280,y:-700,width:1280,height:680};
- const oversizedGame={x:-1280,y:-770,width:1320,height:770};
+ const oversizedGame={x:-1280,y:-970,width:1320,height:770};
  const hud=computeHexHudBounds(2,6,oversizedGame,display,{microWindows:{}});
  assert.equal(hud.x+hud.width,display.x+display.width);
  assert.equal(hud.y,display.y);
+});
+
+test('the owned HUD honors a saved offset and clamps it on a negative-coordinate display',()=>{
+ const display={x:-1920,y:-1040,width:1920,height:1040};
+ const anchor={x:-1700,y:-1000,width:1600,height:900};
+ const economy=surface({x:-1660,y:-940,width:300,height:230});
+ const hud=computeHexHudBounds(4,6,anchor,display,{offset:{x:40,y:60},microWindows:{economy}});
+ assert.deepEqual(hud,{x:-1660,y:-940,width:256,height:237});
+ assert.ok(overlaps(hud,economy.bounds));
+ const lower=computeHexHudBounds(30,30,anchor,display,{offset:{x:2000,y:1500}});
+ assert.equal(lower.height,Math.round(display.height*0.56));
+ assert.equal(lower.x+lower.width,display.x+display.width);
+ assert.equal(lower.y+lower.height,display.y+display.height);
+ const upper=computeHexHudBounds(4,6,null,display,{offset:{x:-5,y:30}});
+ assert.deepEqual(upper,{...hud,x:display.x,y:display.y+30});
+ assert.deepEqual(computeHexHudBounds(4,6,anchor,display,{offset:{x:40,y:NaN}}),
+  computeHexHudBounds(4,6,anchor,display));
+ const tiny={x:-320,y:-160,width:320,height:160};
+ assert.equal(computeHexHudBounds(30,30,null,tiny,{offset:{x:0,y:0}}).height,tiny.height);
 });
 
 test('the owned HUD uses saved-position bounds and visible folded tabs without reserving hidden windows',()=>{
@@ -143,4 +173,20 @@ test('the optional Hex route window survives saving and importing legacy prefere
  const oldBackup={...legacy,preferences:{}};
  assert.equal(mergeState(enabled,oldBackup,[]).preferences.guideHexRoutes,true);
  assert.equal(mergeState(enabled,{...legacy,preferences:{guideHexRoutes:false}},[]).preferences.guideHexRoutes,false);
+});
+
+test('the Hex scan position defaults to bottom and survives saving and importing',async t=>{
+ const legacy={...defaultState(),preferences:{}},top={...legacy,preferences:{guideHexScanPosition:'top'}};
+ assert.equal(defaultState().preferences.guideHexScanPosition,'bottom');
+ assert.equal(validateState(legacy).preferences.guideHexScanPosition,'bottom');
+ assert.equal(validateState(top).preferences.guideHexScanPosition,'top');
+ assert.equal(validateState({...legacy,preferences:{guideHexScanPosition:'left'}}).preferences.guideHexScanPosition,'bottom');
+ const dir=await fs.promises.mkdtemp(path.join(os.tmpdir(),'rift-buddy-hex-scan-'));
+ t.after(()=>fs.promises.rm(dir,{recursive:true,force:true}));
+ await saveState(dir,top);
+ const saved=await readState(dir);
+ assert.equal(saved.preferences.guideHexScanPosition,'top');
+ assert.equal(mergeState(saved,legacy,[]).preferences.guideHexScanPosition,'top');
+ assert.equal(mergeState(legacy,saved,[]).preferences.guideHexScanPosition,'top');
+ assert.equal(mergeState(saved,defaultState(),[]).preferences.guideHexScanPosition,'bottom');
 });

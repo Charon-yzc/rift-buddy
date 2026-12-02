@@ -18,6 +18,7 @@ import {companionPlanView,companionView} from '../src/companion-view.mjs';
 import {getBuild} from '../src/core/builds.mjs';
 import {createSlots} from '../src/core/recommend.mjs';
 import {THEMES,themeVariables} from '../src/core/themes.mjs';
+import {computeHexHudBounds} from '../src/core/hex-hud-layout.mjs';
 
 const require = createRequire(import.meta.url);
 const source = path => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
@@ -127,6 +128,68 @@ test('main scan IPC accepts only a picker-selected file and diagnostic or stale 
   await capture({hero: 'Ashe'});
   assert.deepEqual(hexRounds.snapshot(), accepted, 'One invalid offer cannot partially replace the round');
   assert.deepEqual([publishedRounds, guideSyncs], [1, 1]);
+});
+
+test('main saves the HUD position in both guide states and republishes changes to the scan position', async () => {
+  const guideCore = await import('../src/core/guide.mjs');
+  const {defaultState, validateState} = await import('../services/storage.mjs');
+  const selection = {id: 'Ashe', role: 'bottom', mode: 'hex'};
+  const economy = {x: 18, y: 54}, routes = {x: 200, y: 16}, offset = {x: -30, y: 310};
+  const state = defaultState();
+  state.guide = {...guideCore.selectGuide(null, {id: 'Lux', role: 'mid', mode: 'rift'}), hexWindows: {economy}};
+  const liveGuide = {...guideCore.selectGuide(null, selection), liveOnly: true, hexWindows: {routes}, completedItems: ['3006']};
+  let setup, scanner, moves = 0, resets = 0;
+  const context = vm.createContext({
+    root: '.', guideCore, state, liveOnlyGuide: liveGuide, data: {champions: [{id: 'Ashe'}], buildSource: state.preferences.buildSource},
+    actualGuideSelection: () => null, resolveActiveHexHero: () => 'Ashe', normalizeBuildSource: value => value,
+    storage: {saveState: async (_root, snapshot) => validateState(snapshot)}, storeRoot: '.', saveTask: Promise.resolve(),
+    structuredClone, stateRevision: 0, publishWindows() {}, roomUsagePublisher: null, postgameLifecycle: null,
+    getGuideModel() {}, getGuideReferenceRevision() {}, resetHexGuideRound() {}, setPresentation() {}, getPresentation() {}, diagnostic() {},
+    require: name => options => {
+      if (name === './guide-window.cjs') { setup = options; return {}; }
+      assert.equal(name, './hex-card-scanner.cjs');
+      scanner = options;
+      return {publishPresentation() { moves++; }, resetHudPlacement: recover => { resets++; return recover(); }};
+    }
+  });
+  vm.runInContext(section(mainProcessSource, 'let synchronizeSavedState=', 'app.setName(') +
+    section(mainProcessSource, ' const guideFeatureSignature=', ' const {createPairStatisticsCache}') +
+    section(mainProcessSource, ' const withHudOffset=', " guard('hex-scan',"), context);
+
+  assert.equal(scanner.getScanPosition(), 'bottom');
+  await scanner.onSaveHudOffset(offset);
+  assert.deepEqual(structuredClone(context.state.guide.hexWindows), {economy, hud: offset});
+  assert.equal(context.state.guide.selection.id, 'Lux');
+  assert.deepEqual(structuredClone(setup.getState().hexWindows), {routes, hud: offset});
+  assert.deepEqual(scanner.getHudOffset(), offset);
+  assert.equal(moves, 0);
+  await context.saveCurrentState(current => ({...current, preferences: {...current.preferences, guideHexScanPosition: 'top'}}));
+  assert.equal(scanner.getScanPosition(), 'top');
+  assert.equal(moves, 1);
+
+  const result = await setup.resetHexHudPlacement(async () => {
+    const live = setup.getState();
+    await setup.setState({...live, hexWindows: undefined}, live);
+    return 'recovered';
+  });
+  assert.equal(result, 'recovered');
+  assert.equal(resets, 1);
+  assert.equal(scanner.getHudOffset(), null);
+  assert.deepEqual(structuredClone(context.state.guide.hexWindows), {economy});
+  context.state.guide = null;
+  await scanner.onSaveHudOffset(offset);
+  assert.deepEqual(structuredClone(context.state.guide.hexWindows), {hud: offset});
+  assert.equal(context.state.guide.selection.id, selection.id);
+  assert.deepEqual(context.state.guide.completedItems, []);
+
+  context.liveOnlyGuide = context.state.guide = null;
+  let resetAll;
+  context.guard = (_name, handler) => { resetAll = handler; };
+  context.mainPeek = {active: () => false};
+  context.companion = {reset: async () => {}, layout: () => ({})};
+  vm.runInContext(section(mainProcessSource, " guard('window-layout-control',", " guard('recover-guide',"), context);
+  await resetAll('reset-all', {surface: 'main'});
+  assert.equal(resets, 2, 'Reset All cancels a first drag even before a guide has been saved');
 });
 
 test('fresh Hex scanner context reaches OCR while guide projection is waiting on a save', async () => {
@@ -471,7 +534,7 @@ test('Wave 2 preload unsubscribes the exact preselection listener and forwards a
   assert.deepEqual(calls, [['cancel-preselection'], ['cancel-preselection', {champion: 'Ashe'}]]);
 });
 
-function wave2WindowHarness({scaleFactor = 1, contentBoundsDelta = 0} = {}) {
+function wave2WindowHarness({scaleFactor = 1, contentBoundsDelta = 0, emitBoundsMove = false} = {}) {
   const windows = [], handlers = new Map(), removed = [];
   const area = {x: 0, y: 0, width: 1280, height: 720};
   let cursor = {x: 0, y: 0};
@@ -492,7 +555,11 @@ function wave2WindowHarness({scaleFactor = 1, contentBoundsDelta = 0} = {}) {
       windows.push(this);
     }
     loadFile(path) { this.path = path; }
-    setBounds(bounds) { this.bounds = bounds; }
+    setBounds(bounds) {
+      const moved = this.bounds.x !== bounds.x || this.bounds.y !== bounds.y;
+      this.bounds = bounds;
+      if (emitBoundsMove && moved) this.emit('move');
+    }
     getBounds() { return {...this.bounds}; }
     getContentBounds() {
       const {x, y, width, height} = this.bounds;
@@ -527,7 +594,7 @@ function wave2WindowHarness({scaleFactor = 1, contentBoundsDelta = 0} = {}) {
     electron: {BrowserWindow: Window, ipcMain, screen}};
 }
 
-function wave2HexHarness(getPresentation, windowOptions) {
+function wave2HexHarness(getPresentation, windowOptions, {realHudLayout = false, ...scannerOptions} = {}) {
   const fixture = wave2WindowHarness(windowOptions);
   const timers = new Map(), results = [], fileReads = [], picks = [];
   let recognizeLines = async () => [];
@@ -557,14 +624,14 @@ function wave2HexHarness(getPresentation, windowOptions) {
     'hex-auto-session.mjs': {createHexAutoSession: () => ({
       reset() {}, snapshot: () => ({phase: 'selecting'}), onDetection: () => ({action: 'show'})
     })},
-    'hex-hud-layout.mjs': {computeHexHudBounds: () => ({x: 0, y: 0, width: 300, height: 200})},
+    'hex-hud-layout.mjs': {computeHexHudBounds: realHudLayout ? computeHexHudBounds : () => ({x: 0, y: 0, width: 300, height: 200})},
     'hex-overlay.mjs': {hexOverlayState: result => result}
   };
   const module = {exports: {}};
   const sandbox = {
     module, require: name => name === 'electron' ? fixture.electron : require(name),
     importTestDependency: async specifier => dependencies[specifier.split('/').at(-1)],
-    setTimeout: fn => { const token = {}; timers.set(token, fn); return token; },
+    setTimeout: (fn, delay) => { const token = {}; timers.set(token, {fn, delay}); return token; },
     clearTimeout: token => timers.delete(token),
     setInterval: fn => { pointerPoll = fn; return {}; },
     clearInterval: () => { pointerPoll = undefined; }
@@ -576,12 +643,20 @@ function wave2HexHarness(getPresentation, windowOptions) {
   const scanner = module.exports({
     root: process.cwd(), getData: () => ({version: 'test', champions: [], augments: []}),
     getHero: () => 'Ashe', getOwned: () => owned, getGameBounds: () => fixture.area, getPresentation,
-    isQuitting: () => false, onResult: result => results.push(result), onPick: (...args) => picks.push(args)
+    isQuitting: () => false, onResult: result => results.push(result), onPick: (...args) => picks.push(args),
+    ...scannerOptions
   });
   return {...fixture, scanner, results, fileReads, picks, testOverlay: sandbox.testOverlay,
     pollPointer: () => pointerPoll(),
     captures: () => captures, setOwned: value => { owned = value; }, setRecognition: fn => { recognizeLines = fn; },
-    tick: () => { const [timer, fn] = [...timers].at(-1); timers.delete(timer); return fn(); }};
+    countTimers: delay => [...timers.values()].filter(timer => timer.delay === delay).length,
+    tick: delay => {
+      const entry = [...timers].findLast(([, timer]) => delay === undefined || timer.delay === delay);
+      assert.ok(entry, `Expected timer with delay ${delay}`);
+      const [token, {fn}] = entry;
+      timers.delete(token);
+      return fn();
+    }};
 }
 
 test('Wave 2 Hex scanner guards IPC owners, tolerates cold dependencies and removes all ten handlers', async () => {
@@ -777,6 +852,56 @@ test('Hex scan sizes to the rendered cards while only validated pick buttons int
   }
 });
 
+test('Hex scan defaults below the cards and switches an open window between bottom and top', async () => {
+  const game = {x: -1830, y: 40, width: 1600, height: 1000};
+  let position;
+  const f = wave2HexHarness(undefined, undefined, {getGameBounds: () => game, getScanPosition: () => position});
+  Object.assign(f.area, {x: -1920, y: 30, width: 1920, height: 1020});
+  f.setOwned([]);
+  f.scanner.setContext({active: true, foreground: true, hero: 'Ashe', gameId: '321'});
+  try {
+    const result = await f.scanner.scan();
+    const scan = f.windows.at(-1);
+    scan.emit('ready-to-show');
+    const fallback = scan.getBounds();
+    assert.equal(fallback.x + fallback.width / 2, game.x + game.width / 2);
+    assert.equal(fallback.y + fallback.height, game.y + game.height - 6);
+    assert.ok(fallback.y >= game.y + game.height * .82);
+
+    const geometry = {normCentersX: [.24, .48, .72], normTitleY: .41};
+    f.testOverlay.showOverlay(result, geometry, {manual: true});
+    const aligned = scan.getBounds();
+    assert.deepEqual([1, 3, 5].map(n => aligned.x + aligned.width * n / 6),
+      geometry.normCentersX.map(center => game.x + game.width * center));
+    const bottomView = f.call(scan, 'hex-scan-bootstrap');
+    assert.equal(f.call(scan, 'hex-scan-regions', [], {layoutVersion: bottomView.layoutVersion,
+      offerRevision: bottomView.offerRevision, width: aligned.width, scale: 1, height: 164}), true);
+    const bottom = scan.getBounds();
+    assert.equal(bottom.height, 164);
+    assert.equal(bottom.y + bottom.height, game.y + game.height - 6);
+
+    position = 'top';
+    f.scanner.publishPresentation();
+    const top = scan.getBounds();
+    assert.equal(top.y + top.height, Math.round(game.y + (geometry.normTitleY - .17) * game.height));
+    assert.deepEqual(top, {...bottom, y: top.y});
+    const topView = f.call(scan, 'hex-scan-bootstrap');
+    assert.notEqual(topView.layoutVersion, bottomView.layoutVersion);
+    assert.equal(topView.offerRevision, bottomView.offerRevision);
+
+    game.height = 1060;
+    position = 'bottom';
+    f.scanner.publishPresentation();
+    const clamped = scan.getBounds();
+    assert.equal(clamped.y + clamped.height, f.area.y + f.area.height - 6);
+    assert.deepEqual(clamped, {...bottom, y: clamped.y});
+    assert.equal(scan.isVisible(), true);
+    assert.deepEqual(f.windows, [scan]);
+  } finally {
+    f.scanner.destroy();
+  }
+});
+
 test('fractional Windows DPI keeps all three Hex scan pick buttons reachable after resizing', async () => {
   const f = wave2HexHarness(undefined, {scaleFactor: 1.75, contentBoundsDelta: 4});
   Object.assign(f.area, {width: 1920, height: 1080});
@@ -867,6 +992,154 @@ test('fractional Windows DPI keeps Hex HUD remove and clear regions usable for t
     assert.equal(report({...view, layoutVersion: currentLayout}), true);
     assert.equal(hud.ignored, false);
   } finally {
+    f.scanner.destroy();
+  }
+});
+
+test('Hex HUD renderer reports the draggable header while decorative body clicks pass through', async () => {
+  const f = wave2HexHarness(undefined, undefined, {realHudLayout: true});
+  f.scanner.setContext({active: true, foreground: true, hero: 'Ashe', gameId: '321'});
+  try {
+    await f.scanner.syncHud();
+    const hud = f.windows.at(-1);
+    hud.emit('ready-to-show');
+    const {x, y, width, height} = hud.getContentBounds();
+    const element = (x, y, width, height, removable = false) => ({
+      getBoundingClientRect: () => ({x, y, width, height, top: y, bottom: y + height}),
+      hasAttribute: name => removable && name === 'data-remove-id'
+    });
+    const header = element(0, 0, width, 28);
+    const clear = element(width - 45, 3, 42, 23);
+    const remove = element(width - 34, 34, 25, 25, true);
+    const list = Object.assign(element(0, 28, width, height - 28), {scrollHeight: height - 28, clientHeight: height - 28});
+    const controls = {'.hud-head': header, '[data-action="clear"]': clear, '[data-remove-id]': remove};
+    const root = {innerHTML: '', addEventListener() {}, querySelector: selector => selector === '.hud-augs' ? list : null,
+      querySelectorAll: selectors => selectors.split(',').map(selector => controls[selector.trim()]).filter(Boolean)};
+    const reports = [];
+    const hexHud = {onUpdate() {}, bootstrap: async () => f.call(hud, 'hex-hud-bootstrap'),
+      regions: async (rows, view) => reports.push({rows, accepted: f.call(hud, 'hex-hud-regions', rows, view)})};
+    vm.runInNewContext(source('src/hex-hud.mjs').replace(/^import .*$/gm, ''), {
+      window: {hexHud, innerWidth: width, innerHeight: height, addEventListener() {}},
+      document: {getElementById: () => root}, e: escapeHtml
+    });
+    await mainProcessTurn();
+    assert.match(root.innerHTML, /class="hud-head-title" title="按住顶部可拖动位置，重置布局可恢复默认"/);
+    const css = source('src/hex-hud.css');
+    assert.match(css, /\.hud-head\s*\{[^}]*-webkit-app-region:\s*drag\b/);
+    assert.match(css, /\.hud-head \.hud-control\s*\{[^}]*-webkit-app-region:\s*no-drag\b/);
+    assert.equal(reports.length, 1);
+    assert.equal(reports[0].accepted, true);
+    assert.deepEqual([...reports[0].rows].map(row => ({...row})), [
+      {x: 0, y: 0, width, height: 28}, {x: width - 34, y: 34, width: 25, height: 25},
+      {x: width - 45, y: 3, width: 42, height: 23}
+    ]);
+    const hover = (left, top) => { f.cursor({x: x + left, y: y + top}); f.pollPointer(); };
+    hover(10, 10);
+    assert.equal(hud.ignored, false);
+    hover(10, 40);
+    assert.equal(hud.ignored, true);
+    hover(width - 25, 41);
+    assert.equal(hud.ignored, false);
+  } finally {
+    f.scanner.destroy();
+  }
+});
+
+test('Hex HUD persists the debounced drag and cancels pending moves on reset and close', async () => {
+  const game = {x: -1790, y: 55, width: 1590, height: 940};
+  const saves = [];
+  let offset;
+  const f = wave2HexHarness(undefined, {emitBoundsMove: true}, {
+    realHudLayout: true, getGameBounds: () => game, getHudOffset: () => offset,
+    onSaveHudOffset: async next => { offset = next; saves.push(next); }
+  });
+  Object.assign(f.area, {x: -1920, y: 25, width: 1920, height: 1020});
+  f.scanner.setContext({active: true, foreground: true, hero: 'Ashe', gameId: '321'});
+  try {
+    await f.scanner.syncHud();
+    const hud = f.windows.at(-1);
+    hud.emit('ready-to-show');
+    const defaults = hud.getBounds();
+    offset = {x: 100, y: 120};
+    f.scanner.publishPresentation();
+    const placed = hud.getBounds();
+    assert.deepEqual(placed, {...defaults, x: game.x + 100, y: game.y + 120});
+    assert.equal(f.countTimers(350), 0, 'Programmatic move events do not save placement');
+    hud.setBounds({...placed, x: placed.x + 2, y: placed.y - 2});
+    assert.equal(f.countTimers(350), 0, 'A delayed move within 2 DIP is also ignored');
+
+    const dragged = {...placed, x: game.x + 370, y: game.y + 450};
+    hud.setBounds({...dragged, x: dragged.x - 40});
+    hud.setBounds(dragged);
+    assert.equal(f.countTimers(350), 1);
+    assert.deepEqual(saves, []);
+    await f.scanner.syncHud();
+    assert.deepEqual(hud.getBounds(), dragged);
+    await f.tick(350);
+    assert.deepEqual(saves, [{x: 370, y: 450}]);
+    assert.deepEqual(hud.getBounds(), dragged);
+
+    hud.setBounds({...dragged, x: dragged.x + 40});
+    assert.equal(f.countTimers(350), 1);
+    await f.scanner.resetHudPlacement(() => { offset = null; });
+    assert.deepEqual(hud.getBounds(), defaults);
+    assert.equal(f.countTimers(350), 0);
+    assert.equal(saves.length, 1);
+
+    hud.setBounds(dragged);
+    assert.equal(f.countTimers(350), 1);
+    hud.destroy();
+    assert.equal(f.countTimers(350), 0);
+    await f.scanner.syncHud();
+    const reopened = f.windows.at(-1);
+    reopened.emit('ready-to-show');
+    reopened.setBounds(dragged);
+    assert.equal(f.countTimers(350), 1);
+  } finally {
+    f.scanner.destroy();
+  }
+  assert.equal(f.countTimers(350), 0);
+  assert.equal(saves.length, 1);
+});
+
+test('Hex HUD layout recovery clears its offset after an in-flight move save', async () => {
+  const saveStarted = Promise.withResolvers();
+  const finishSave = Promise.withResolvers();
+  let offset;
+  const f = wave2HexHarness(undefined, {emitBoundsMove: true}, {
+    realHudLayout: true, getHudOffset: () => offset,
+    onSaveHudOffset: async next => { saveStarted.resolve(); await finishSave.promise; offset = next; }
+  });
+  f.scanner.setContext({active: true, foreground: true, hero: 'Ashe', gameId: '321'});
+  try {
+    await f.scanner.syncHud();
+    const hud = f.windows.at(-1);
+    hud.emit('ready-to-show');
+    const defaults = hud.getBounds();
+    const dragged = {...defaults, x: 340, y: 420};
+    hud.setBounds(dragged);
+    const pending = f.tick(350);
+    await saveStarted.promise;
+    await f.scanner.syncHud();
+    assert.deepEqual(hud.getBounds(), dragged);
+    hud.destroy();
+    await f.scanner.syncHud();
+    const reopened = f.windows.at(-1);
+    reopened.emit('ready-to-show');
+    const recovered = f.scanner.resetHudPlacement(() => {
+      assert.deepEqual(offset, {x: dragged.x, y: dragged.y});
+      offset = null;
+      return 'recovered';
+    });
+    assert.equal(offset, undefined);
+    finishSave.resolve();
+    await pending;
+    assert.equal(await recovered, 'recovered');
+    assert.deepEqual(reopened.getBounds(), defaults);
+    assert.equal(f.countTimers(350), 0);
+    assert.equal(offset, null);
+  } finally {
+    finishSave.resolve();
     f.scanner.destroy();
   }
 });

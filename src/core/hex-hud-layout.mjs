@@ -1,6 +1,8 @@
 import {hexMicroPlacement} from './hex-micro.mjs';
+import {fitWindow} from './window-placement.mjs';
 
-export function computeHexHudBounds(ownedCount,itemCount,anchor,area,{scale=1,nextItem,cue,microWindows}={}){
+export function computeHexHudBounds(ownedCount,itemCount,game,area,{scale=1,nextItem,cue,microWindows,offset}={}){
+ const anchor=game||area;
  const rows=Math.max(1,ownedCount);
  const width=Math.min(area.width,Math.ceil(256*scale));
  // One column. The header stays pinned and unusually long rows or notes can scroll.
@@ -13,11 +15,15 @@ export function computeHexHudBounds(ownedCount,itemCount,anchor,area,{scale=1,ne
  const cueHeight=cue?Math.ceil(36*scale):0;
  const height=Math.min(area.height,Math.max(200,Math.round(area.height*.56)),
   Math.ceil(44+listHeight+gearHeight+nextHeight+cueHeight));
+ if(Number.isInteger(offset?.x)&&Number.isInteger(offset?.y)){
+  return fitWindow({x:anchor.x+offset.x,y:anchor.y+offset.y,width,height},area,
+   {minWidth:width,minHeight:height,maxWidth:width,maxHeight:height});
+ }
  const windows=microWindows?[microWindows.economy,microWindows.routes]
   .filter(window=>window?.visible&&window.bounds).map(window=>window.bounds):[hexMicroPlacement('economy',null,area,anchor,scale)];
  const maxX=area.x+area.width-width,maxY=area.y+area.height-height,bottom=area.y+area.height;
  const preferred={x:Math.max(area.x,Math.min(maxX,Math.round(anchor.x+anchor.width-width-14))),
-  y:Math.max(area.y,Math.min(maxY,Math.round(anchor.y+Math.max(40,anchor.height*0.044)))),width,height};
+  y:Math.max(area.y,Math.min(maxY,Math.round(anchor.y+Math.max(40,anchor.height*0.34)))),width,height};
 
  // Try positions beside, above and below the actual windows. Keep the full
  // content height when possible, then use the tallest available slot and scroll.

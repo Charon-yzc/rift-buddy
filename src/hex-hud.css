@@ -2,7 +2,8 @@ html, body { margin: 0; background: transparent; overflow: hidden; user-select: 
 #hex-hud-root *, #hex-hud-root { box-sizing: border-box; }
 
 .hud-card { display: flex; flex-direction: column; max-height: 100vh; overflow: hidden; border-radius: 8px; }
-.hud-head { flex: none; }
+.hud-head { flex: none; -webkit-app-region: drag; cursor: grab; }
+.hud-head:active { cursor: grabbing; }
 .hud-head-title { display: flex; align-items: center; gap: 6px; }
 .hud-control {
   flex: none;
@@ -16,6 +17,7 @@ html, body { margin: 0; background: transparent; overflow: hidden; user-select: 
   cursor: pointer;
 }
 .hud-control:hover, .hud-control:focus-visible { border-color: var(--rb-accent); }
+.hud-head .hud-control { -webkit-app-region: no-drag; cursor: pointer; }
 .hud-remove { width: 25px; height: 25px; padding: 0; font-size: var(--fs-title); }
 .hud-augs { min-height: 0; overflow-y: auto; padding: 7px 8px; }
 .hud-aug-list { display: grid; gap: 5px; }

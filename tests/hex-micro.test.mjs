@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {hexEconomyCells,hexEconomyView,hexMicroRoutesView,hexMicroLineView} from '../src/hex-micro-view.mjs';
 import {publicEquipment} from '../src/core/scoreboard.mjs';
 import fs from 'node:fs/promises';
-import {hexMicroPayload,hexMicroPlacement,hexMicroOffset,validateHexWindows} from '../src/core/hex-micro.mjs';
+import {HEX_WINDOWS,hexMicroPayload,hexMicroPlacement,hexMicroOffset,validateHexWindows} from '../src/core/hex-micro.mjs';
 import {hexMicroRoutes} from '../src/core/hex-micro-routes.mjs';
 import {validateGuideState,selectGuide} from '../src/core/guide.mjs';
 
@@ -79,6 +79,20 @@ test('micro positions stay independent of Rift layout and follow the game displa
  assert.deepEqual(validateHexWindows({economy:{x:10,y:20,width:900},routes:{x:Infinity,y:3},extra:'private'}),{economy:{x:10,y:20}});
  const original=selectGuide(null,{id:'Yasuo',role:'mid',mode:'hex'}),state=validateGuideState({...original,hexWindows:{economy:{x:10,y:20}},bounds:{x:500,y:50,width:400,height:700}});
  const next=selectGuide(state,{id:'Ashe',role:'bottom',mode:'rift'});assert.deepEqual(next.hexWindows,state.hexWindows);assert.deepEqual(next.bounds,state.bounds);
+});
+
+test('saved Hex window positions include the HUD without adding a micro window',()=>{
+ assert.deepEqual(HEX_WINDOWS,['economy','routes']);
+ const offsets={economy:{x:10,y:20},routes:{x:-40,y:50},hud:{x:-200,y:120}};
+ assert.deepEqual(validateHexWindows({...offsets,hud:{...offsets.hud,width:900},other:{x:1,y:2}}),offsets);
+ assert.deepEqual(validateHexWindows({economy:offsets.economy,routes:{x:Infinity,y:0},hud:{x:2,y:30000}}),{economy:offsets.economy});
+ for(const hud of [{x:NaN,y:0},{x:'5',y:0},{x:2.5,y:0},{x:0}]){
+  assert.equal(validateHexWindows({hud}),undefined);
+ }
+ const guide=selectGuide(null,{id:'Yasuo',role:'mid',mode:'hex'});
+ const saved=validateGuideState({...guide,hexWindows:offsets});
+ assert.deepEqual(saved.hexWindows,offsets);
+ assert.deepEqual(selectGuide(saved,{id:'Ashe',role:'bottom',mode:'rift'}).hexWindows,offsets);
 });
 
 test('micro window fits recipe icons and full-width captions, scales and keeps narrow displays bounded',()=>{

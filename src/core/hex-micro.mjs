@@ -5,7 +5,11 @@ export const HEX_MICRO_GEOMETRY=Object.freeze({headerHeight:28,lineGripWidth:58,
 const scaleOf=value=>[1,1.1,1.25].includes(value)?value:1;
 export function validateHexWindows(value){
  if(!value||typeof value!=='object')return undefined;
- const result={};for(const kind of HEX_WINDOWS){const p=value[kind];if(p&&Number.isInteger(p.x)&&Math.abs(p.x)<30000&&Number.isInteger(p.y)&&Math.abs(p.y)<30000)result[kind]={x:p.x,y:p.y};}
+ const result={};
+ for(const kind of [...HEX_WINDOWS,'hud']){
+  const p=value[kind];
+  if(p&&Number.isInteger(p.x)&&Math.abs(p.x)<30000&&Number.isInteger(p.y)&&Math.abs(p.y)<30000)result[kind]={x:p.x,y:p.y};
+ }
  return Object.keys(result).length?result:undefined;
 }
 export function hexMicroPlacement(kind,offset,area,game,scale=1,routes=[],expanded=false,layout='full'){

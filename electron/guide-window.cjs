@@ -21,7 +21,7 @@ function cursorInBounds(cursor,bounds,margin=2){
      &&cursor.y>=bounds.y-m&&cursor.y<=bounds.y+bounds.height+m;
 }
 
-module.exports=function createGuideWindow({root,getState,setState,getModel,getGameId=()=>getState()?.match?.gameId||null,isQuitting,showMain,showHexSource=()=>{},getReference=()=>null,referenceRevision=()=>0,diagnostic,resetHexRound=()=>undefined,currentSelection=()=>null,prepareCurrent=async()=>false,getPreferences=()=>({}),setPresentation=async()=>{throw Error('界面设置暂不可用');},adjustPlan=()=>{throw Error('方案调整暂不可用');}}){
+module.exports=function createGuideWindow({root,getState,setState,getModel,getGameId=()=>getState()?.match?.gameId||null,isQuitting,showMain,showHexSource=()=>{},getReference=()=>null,referenceRevision=()=>0,diagnostic,resetHexRound=()=>undefined,resetHexHudPlacement=restore=>restore(),currentSelection=()=>null,prepareCurrent=async()=>false,getPreferences=()=>({}),setPresentation=async()=>{throw Error('界面设置暂不可用');},adjustPlan=()=>{throw Error('方案调整暂不可用');}}){
  const {BrowserWindow,ipcMain,screen,clipboard}=require('electron');
  let win=null,phase='Offline',lastConnectedPhase='Offline',lastGameId=null,connected=false,hotkeyAvailable=false,interactionHotkeyAvailable=false,lastPublished='',boundsTimer,hoverPoll=null,adjusting=false,visibilityRequested=false,hoverHeader=false;
  let pointerPending=null,pointerSerial=0,pointerPass=false;
@@ -134,15 +134,19 @@ const micro=createHexMicroWindows({root,getState,setState,getPayload:payload,get
  function showEquipment(automatic=false){if(automatic)passiveDisplay=true;if(getPreferences().guideEquipment===false){win?.hide();syncHoverPoll();return;}if(!win)create();else{inputMode();if(!automatic&&win.isMinimized())win.restore();fit();win.showInactive();syncHoverPoll();}}
  function showLegacy(automatic=false){equipmentRequested=true;if(usesEconomy())micro.show(payload());else micro.suspend();skill.show();jungle.show();showEquipment(automatic);}
  function show(automatic=false){displayEpoch++;peek.unfold();autoShowPending=false;visibilityRequested=true;hoverHeader=false;passiveDisplay=automatic;activeFamily=usesHexMicro()?'hex':'rift';if(usesHexMicro()){suppressLegacy();micro.show(payload());}else{showLegacy(automatic);}publish();return payload();}
- async function recover(reset=false){const epoch=++displayEpoch,identity=getState()?.selection?.mode,gameId=getState()?.match?.gameId;peek.unfold();resize.cancel();clearTimeout(boundsTimer);boundsTimer=null;const current=getState();
-  if(usesHexMicro()){
-   await micro.reset(async()=>{if(epoch!==displayEpoch||!usesHexMicro()||gameId!==getState()?.match?.gameId)return;const latest=getState();if(latest)await save({...latest,hexWindows:undefined});});
-   if(epoch!==displayEpoch||!usesHexMicro()||gameId!==getState()?.match?.gameId)return payload();
-   show();micro.fit();return payload();
-  }
-  if(current)await save({...current,ball:false,strip:false,collapsed:false,compact:true,compactBounds:undefined,stripBounds:undefined,bounds:undefined,jungleWidget:{...current.jungleWidget,...(reset?{enabled:true}:{}),offset:undefined,size:undefined},skillWidget:{...current.skillWidget,...(reset?{enabled:true}:{}),offset:undefined,size:undefined}});
-  if(epoch!==displayEpoch||identity!==getState()?.selection?.mode||gameId!==getState()?.match?.gameId)return payload();
-  show();applyMode();fit(true);skill.reset();jungle.reset();return payload();
+ async function recover(reset=false){const epoch=++displayEpoch,identity=getState()?.selection?.mode,gameId=getState()?.match?.gameId;peek.unfold();resize.cancel();clearTimeout(boundsTimer);boundsTimer=null;
+  return resetHexHudPlacement(async()=>{
+   const current=getState();
+   if(epoch!==displayEpoch||identity!==current?.selection?.mode||gameId!==current?.match?.gameId)return payload();
+   if(usesHexMicro()){
+    await micro.reset(async()=>{if(epoch!==displayEpoch||!usesHexMicro()||gameId!==getState()?.match?.gameId)return;const latest=getState();if(latest)await save({...latest,hexWindows:undefined});});
+    if(epoch!==displayEpoch||!usesHexMicro()||gameId!==getState()?.match?.gameId)return payload();
+    show();micro.fit();return payload();
+   }
+   if(current)await save({...current,ball:false,strip:false,collapsed:false,compact:true,compactBounds:undefined,stripBounds:undefined,bounds:undefined,jungleWidget:{...current.jungleWidget,...(reset?{enabled:true}:{}),offset:undefined,size:undefined},skillWidget:{...current.skillWidget,...(reset?{enabled:true}:{}),offset:undefined,size:undefined}});
+   if(epoch!==displayEpoch||identity!==getState()?.selection?.mode||gameId!==getState()?.match?.gameId)return payload();
+   show();applyMode();fit(true);skill.reset();jungle.reset();return payload();
+  });
  }
  // Observation can position overlays, never restore or raise a window over a
  // foreground game. Exclusive fullscreen must not trigger a focus tug-of-war.

@@ -38,6 +38,8 @@ test('comparison attributes a five-card play to its measured card and requires a
 });
 
 // Mount the actual renderer entry points with only their preload and DOM contracts.
+const hudHeaderRect={x:0,y:0,width:188,height:28};
+const hudClearRect={x:150,y:2,width:35,height:24};
 function rendererHost(t,apiName){
  const list={
   scrollHeight:32,clientHeight:32,scrollTop:0,hasAttribute:()=>false,
@@ -47,10 +49,12 @@ function rendererHost(t,apiName){
   hasAttribute:key=>key==='data-remove-id',
   getBoundingClientRect:()=>({x:40,y:25,width:16,height:16,bottom:41}),
  };
+ const header={hasAttribute:()=>false,getBoundingClientRect:()=>hudHeaderRect};
+ const clear={hasAttribute:()=>false,getBoundingClientRect:()=>hudClearRect};
  const root={
   innerHTML:'',addEventListener(){},querySelector(){return this.innerHTML?list:null;},
   querySelectorAll(selector){
-   if(selector==='[data-remove-id], [data-action="clear"]'&&this.innerHTML.includes('data-remove-id='))return [remove];
+   if(selector==='.hud-head, [data-remove-id], [data-action="clear"]'&&this.innerHTML.includes('data-remove-id='))return [header,clear,remove];
    return [];
   },
  };
@@ -95,11 +99,12 @@ test('HUD adds the exact first-item sample and passive cue, and clears them when
  assert.match(host.root.innerHTML,/Mayhem:Meta · 16\.23/u);
  assert.match(host.root.innerHTML,/保留位移，贴近后再开团/u);
  assert.match(host.root.innerHTML,/data-remove-id="1152"/u);
- assert.deepEqual(host.regions(),[{x:40,y:30,width:16,height:11}]);
+ const controls=[hudHeaderRect,hudClearRect,{x:40,y:30,width:16,height:11}];
+ assert.deepEqual(host.regions(),controls);
  host.list.scrollHeight=96;
  host.render(buildHexOwnedEquipmentPlan({...args,data:{...data,hexItemStats:{...data.hexItemStats,patch:'16.22'},communityRadar:null}}));
  assert.doesNotMatch(host.root.innerHTML,/下一件推荐|保留位移|7,858|Mayhem:Meta/u);
- assert.deepEqual(host.regions(),[{x:40,y:30,width:16,height:11},{x:4,y:30,width:180,height:32}]);
+ assert.deepEqual(host.regions(),[...controls,{x:4,y:30,width:180,height:32}]);
  host.render(null);
  assert.deepEqual(host.regions(),[]);
 });

@@ -195,7 +195,10 @@ async function boot(){
  const {windowSources,noteWindowSource,sourceBindingCurrent,setHelperSourceLock}=createWindowSourceTracker({requireBuildSource});
  guard('note-build-source',(value,{sender})=>{noteWindowSource(sender,value?.source,value?.epoch);return true;},true);
  const guideFeatureSignature=()=>JSON.stringify([...['guideEconomy','guideEquipment','guideSkills','guideJungle'].map(key=>state.preferences[key]!==false),state.preferences.guideHexRoutes===true]);let lastGuideFeatures=guideFeatureSignature();
- synchronizeSavedState=previous=>{if((previous?.ongoing?.streamer===true)!==(state.preferences?.ongoing?.streamer===true))postgame?.refreshPrivacy();if(JSON.stringify(data.buildSource)!==JSON.stringify(normalizeBuildSource(state.preferences.buildSource))){selectBuildSource(data,state.preferences.buildSource);refreshCatalogAvailability();sharedDataFields.set('builds',data.builds);publishData(['buildSource','catalogInfo']);}if(state.preferences.autoLive===false)latestLive=null;roomUsagePublisher?.sync();postgameLifecycle?.observe();const signature=guideFeatureSignature();if(signature!==lastGuideFeatures){lastGuideFeatures=signature;guide?.publish();}};
+ synchronizeSavedState=previous=>{
+  if(previous?.guideHexScanPosition!==state.preferences.guideHexScanPosition)hexScanner?.publishPresentation?.();
+  if((previous?.ongoing?.streamer===true)!==(state.preferences?.ongoing?.streamer===true))postgame?.refreshPrivacy();if(JSON.stringify(data.buildSource)!==JSON.stringify(normalizeBuildSource(state.preferences.buildSource))){selectBuildSource(data,state.preferences.buildSource);refreshCatalogAvailability();sharedDataFields.set('builds',data.builds);publishData(['buildSource','catalogInfo']);}if(state.preferences.autoLive===false)latestLive=null;roomUsagePublisher?.sync();postgameLifecycle?.observe();const signature=guideFeatureSignature();if(signature!==lastGuideFeatures){lastGuideFeatures=signature;guide?.publish();}
+ };
  const {createPairStatisticsCache}=await import('../services/pair-statistics-cache.mjs');
  const pairCache=createPairStatisticsCache({root:path.join(storeRoot,'data'),getData:()=>data});
  const refreshPairs=refreshReference(pairCache,['pairStatistics']);
@@ -311,6 +314,7 @@ async function boot(){
  const {getBuild,isFreshBuildReference,rankedClientRoles}=await import('../src/core/builds.mjs');
  const {clientPreparationPlan}=await import('../src/client-preparation-view.mjs');
  const {createCurrentGameTracker}=await import('../src/core/game-context.mjs');const currentGame=createCurrentGameTracker({flashId:Number(data.spells.SummonerFlash.key)});
+ const {profile}=await import('../src/core/rules.mjs');
  const {liveMatchesGuide}=await import('../src/core/purchase.mjs');
  const liveWindowGame=createCurrentGameTracker();
  let liveOnlyGuide=null,observedGuideLive=null,observedGuideActive=false,observedGuideEnded=false,gameWindowAt=0,gameWindowRevision=0,gameWindowLostAt=0;
@@ -418,8 +422,12 @@ async function boot(){
    if(previous){
     if(!valid||!current.guide||guideCore.guideIdentity(current.guide.selection)!==guideCore.guideIdentity(previous.selection)||current.guide.match?.gameId!==previous.match?.gameId)throw Object.assign(Error('本局指引已变化，请核对后重新操作'),{code:'GUIDE_CONTEXT_CHANGED'});
     const message='指引设置同时发生变化，请核对后重新操作',selection=guideCore.validateGuideSelection(current.guide.selection);
-    accepted=mergeSavedFields(current.guide,{...previous,selection},{...valid,selection},message);
-    accepted.selection=mergeSavedFields(selection,previous.selection,valid.selection,message);
+    const {selection:beforeSelection,hexWindows:beforeWindows={},...beforeGuide}=previous;
+    const {selection:nextSelection,hexWindows:nextWindows={},...nextGuide}=valid;
+    accepted=mergeSavedFields(current.guide,beforeGuide,nextGuide,message);
+    accepted.selection=mergeSavedFields(selection,beforeSelection,nextSelection,message);
+    const windows=mergeSavedFields(current.guide.hexWindows||{},beforeWindows,nextWindows,message);
+    if(Object.keys(windows).length)accepted.hexWindows=windows;else delete accepted.hexWindows;
    }
    if(manualProgress){
     const gameId=editContext.gameId;
@@ -593,8 +601,33 @@ async function boot(){
   const rec=snap.live?.hero===hero?snap.live:snap.manual?.hero===hero?snap.manual:null;
   return hexScanner.scan({hero,owned:rec?.owned||[],imagePath:opts.imagePath||null,diagnosticOnly:opts.diagnosticOnly===true,show:opts.show!==false});
  };
+ const withHudOffset=(guide,offset)=>{
+  const hexWindows={...guide.hexWindows};
+  if(offset)hexWindows.hud=offset;else delete hexWindows.hud;
+  if(Object.keys(hexWindows).length)return {...guide,hexWindows};
+  const next={...guide};delete next.hexWindows;return next;
+ };
+ const saveHudOffset=offset=>saveCurrentState(current=>{
+  let target=current.guide;
+  if(!target&&offset){
+   // A live-only guide can supply a reusable selection without copying round progress.
+   const selection=liveOnlyGuide?.selection||actualGuideSelection();
+   const heroId=resolveActiveHexHero(),hero=data.champions.find(champion=>champion.id===heroId);
+   if(hero)target=guideCore.selectGuide(null,{id:hero.id,role:selection?.id===hero.id?selection.role:profile(hero).roles[0],mode:'hex'});
+  }
+  if(target)current.guide=withHudOffset(target,offset);
+  return current;
+ },undefined,()=>{if(liveOnlyGuide)liveOnlyGuide=withHudOffset(liveOnlyGuide,offset);});
+ const resetHexHudPlacement=(recover=()=>{})=>{
+  const restore=async()=>{
+   const result=await recover();
+   if(state.guide?.hexWindows?.hud||liveOnlyGuide?.hexWindows?.hud)await saveHudOffset(null);
+   return result;
+  };
+  return hexScanner?.resetHudPlacement?.(restore)??restore();
+ };
  guide=require('./guide-window.cjs')({root,getState:()=>liveOnlyGuide||state.guide,getModel:getGuideModel,getGameId:()=>observedGuideActive&&!clientPlaying()?null:publicClientGameId(latestClient),isQuitting:()=>quitting,diagnostic,
-  currentSelection:()=>liveOnlyGuide?.selection||actualGuideSelection(),prepareCurrent:()=>!!liveOnlyGuide||prepareCurrentGuide(),
+  currentSelection:()=>liveOnlyGuide?.selection||actualGuideSelection(),prepareCurrent:()=>!!liveOnlyGuide||prepareCurrentGuide(),resetHexHudPlacement,
   setState:(next,base,...args)=>{
    if(!base?.liveOnly)return setGuideState(next,base,...args);
    if(base===liveOnlyGuide)liveOnlyGuide={...guideCore.validateGuideState(next),liveOnly:true};
@@ -603,6 +636,9 @@ async function boot(){
   showMain:selection=>{if(selection)pendingBuild=selection;showMainWindow();if(rendererReady&&pendingBuild){win.webContents.send('open-build',pendingBuild);pendingBuild=null;}}});
  hexScanner=require('./hex-card-scanner.cjs')({
   root,getPresentation,getData:()=>data,getHero:()=>resolveActiveHexHero(),
+  getScanPosition:()=>state?.preferences?.guideHexScanPosition==='top'?'top':'bottom',
+  getHudOffset:()=>(liveOnlyGuide||state?.guide)?.hexWindows?.hud||null,
+  onSaveHudOffset:offset=>saveHudOffset(offset),
   getOwned:(hero=resolveActiveHexHero())=>hexRoundForHero(hexRounds.snapshot(),hero)?.owned||[],
   getLiveInventory:(hero=resolveActiveHexHero())=>{
    const live=activeHexLive();
@@ -672,7 +708,17 @@ async function boot(){
   pendingMainPage=destination.route==='reference'?{route:'reference',id:destination.id,tab:destination.tab}:{route:'settings'};showMainWindow();
   if(rendererReady&&pendingMainPage){win.webContents.send('main-page',pendingMainPage);pendingMainPage=null;}return true;
  });
- guard('window-layout-control',async(action,{surface})=>{if(action==='fold'){if(surface==='main')mainPeek.fold();else companion.fold();return companion.layout(surface);}if(!['follow','reset-side','reset-all'].includes(action))throw Error('窗口布局操作不正确');if(action==='reset-all'&&mainPeek.active())showMainWindow();await companion.reset(action==='reset-all',action!=='follow');if(action==='reset-all'&&state.guide)await guide.recover(true);return companion.layout(surface);},true);
+ guard('window-layout-control',async(action,{surface})=>{
+  if(action==='fold'){if(surface==='main')mainPeek.fold();else companion.fold();return companion.layout(surface);}
+  if(!['follow','reset-side','reset-all'].includes(action))throw Error('窗口布局操作不正确');
+  if(action==='reset-all'&&mainPeek.active())showMainWindow();
+  await companion.reset(action==='reset-all',action!=='follow');
+  if(action==='reset-all'){
+   if(liveOnlyGuide||state.guide)await guide.recover(true);
+   else await resetHexHudPlacement();
+  }
+  return companion.layout(surface);
+ },true);
  guard('recover-guide',async()=>{
   const prepared=await prepareCurrentGuide(),gameId=publicClientGameId(latestClient);
   if(!state.guide||inGame()&&!prepared&&(!gameId||String(state.guide.match?.gameId)!==gameId)){await pollLive(true);return guide.recover();}

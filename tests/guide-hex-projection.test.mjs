@@ -43,6 +43,18 @@ test('a guarded guide update is accepted when the saved hex guide carries the em
  assert.equal(context.state.guide.selection.id,'Sona');
 });
 
+test('a first micro-window move preserves a HUD offset committed since the drag started',async()=>{
+ const hud={x:90,y:130},economy={x:24,y:60};
+ for(const saved of [undefined,{hud}]){
+  const {context,setGuideState}=setup(),base=context.state.guide;
+  context.state.guide={...base,hexWindows:saved};
+  await setGuideState({...base,hexWindows:{economy}},base);
+  assert.deepEqual(context.state.guide.hexWindows,{...saved,economy});
+  await assert.rejects(setGuideState({...base,hexWindows:{economy:{x:100,y:75}}},base),/指引设置同时发生变化/);
+  assert.deepEqual(context.state.guide.hexWindows,{...saved,economy});
+ }
+});
+
 test('a guarded guide update still rejects a saved guide that moved to another hero',async()=>{
  const {context,setGuideState}=setup(),previous=context.state.guide;
  context.state.guide=guideCore.selectGuide(null,hex('Brand'));

@@ -9,7 +9,7 @@ const imgSrc=(kind,id)=>state?.images?.[kind+'/'+id]||`../data/images/${kind}/${
 
 function reportRegions(){
  const augs=root.querySelector('.hud-augs');
- const controls=[...root.querySelectorAll('[data-remove-id], [data-action="clear"]')];
+ const controls=[...root.querySelectorAll('.hud-head, [data-remove-id], [data-action="clear"]')];
  if(augs&&augs.scrollHeight>augs.clientHeight)controls.push(augs);
  const viewport=augs?.getBoundingClientRect();
  const rows=controls.map(el=>{
@@ -42,7 +42,7 @@ function render(value){
  const firstItemSource=['Mayhem:Meta',value.patch].filter(Boolean).join(' · ');
 
  root.innerHTML=`<section class="hud-card hud-surface">
-  <header class="hud-head hud-bar"><span class="hud-head-title"><span class="hud-stripe hex" aria-hidden="true"></span>已选海克斯 · ${owned.length}</span><button type="button" class="hud-control" data-action="clear">清空</button></header>
+  <header class="hud-head hud-bar"><span class="hud-head-title" title="按住顶部可拖动位置，重置布局可恢复默认"><span class="hud-stripe hex" aria-hidden="true"></span>已选海克斯 · ${owned.length}</span><button type="button" class="hud-control" data-action="clear">清空</button></header>
   <div class="hud-augs hud-scroll">
   <div class="hud-aug-list">${augsHtml}</div>
   ${next||value.cue?`<div class="hud-hints">
