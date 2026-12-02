@@ -91,7 +91,7 @@ async function run(){
  const economyTip=await until(async()=>{
   if(!economy.isVisible())return null;
   await aimEconomy('ally');
-  return windows.find(w=>!w.isDestroyed()&&w.isVisible()&&w.webContents.getURL().startsWith('data:text/html;charset=utf-8,'));
+  return windows.find(w=>!w.isDestroyed()&&w.isVisible()&&w.webContents.getURL().endsWith('/src/hex-tooltip.html'));
  },'Economy hover did not open');
  const economyTipText=()=>j(economyTip,'document.querySelector("p").textContent');
  assert.match(await economyTipText(),/300 金/);
