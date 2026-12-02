@@ -61,76 +61,88 @@ test('main preparation merge preserves first matches, duplicate positions, recen
 });
 
 test('main startup updater sweep is deferred, respects update operations and shares the retry mutex',async()=>{
- const path=await import('node:path');
+ const {createRequire}=await import('node:module');
+ const {createAppUpdaterCoordinator}=createRequire(import.meta.url)('../electron/kernel/app-updater-coordinator.cjs');
  const pending=Promise.withResolvers();
- let immediate,retry,sweeps=0,unrefs=0;
+ let immediate,retry,sweeps=0,unrefs=0,quitting=true;
  const unref=()=>{unrefs++;};
- const context=vm.createContext({path,quitting:true,app:{getVersion:()=> '1.0.0',getPath:()=> 'temp'},storeRoot:'test-profile',process:{env:{}},
-  state:{preferences:{}},createAppUpdateService:()=>({sweep:()=>{sweeps++;return pending.promise;}}),
-  setImmediate:callback=>{immediate=callback;return {unref};},setTimeout:(callback,ms)=>{assert.equal(ms,15000);retry=callback;return {unref};}});
- vm.runInContext(mainPerfSlice(' const appUpdateBase=',' const {changePresentation}'),context);
+ const coordinator=createAppUpdaterCoordinator({
+  guard:()=>{},shell:{openPath:async()=>''},app:{getVersion:()=> '1.0.0',quit:()=>{}},
+  updater:()=>({sweep:()=>{sweeps++;return pending.promise;}}),
+  compareVersions:()=>1,releasePageUrl:()=>'',getState:()=>({preferences:{}}),
+  isQuitting:()=>quitting,markQuitting:()=>{quitting=true;},publishProgress:()=>{},
+  scheduleImmediate:callback=>{immediate=callback;return {unref};},
+  scheduleTimeout:(callback,ms)=>{assert.equal(ms,15000);retry=callback;return {unref};},
+ });
  assert.equal(sweeps,0);
  assert.equal(unrefs,2);
  immediate();
- assert.equal(vm.runInContext('appUpdateFlight',context),null);
- context.quitting=false;
- for(const flag of ['appUpdateFlight','appUpdateInstallFlight','appUpdateAbort']){
-  vm.runInContext(flag+'={};',context);
+ assert.equal(coordinator.getFlight(),null);
+ quitting=false;
+ for(const [set,clear] of [
+  [()=>coordinator.setFlight({}),()=>coordinator.setFlight(null)],
+  [()=>coordinator.setInstallFlight({}),()=>coordinator.setInstallFlight(null)],
+  [()=>coordinator.setAbort({}),()=>coordinator.setAbort(null)],
+ ]){
+  set();
   immediate();
   await Promise.resolve();
   assert.equal(sweeps,0);
-  vm.runInContext(flag+'=null;',context);
+  clear();
  }
  immediate();
- const flight=vm.runInContext('appUpdateFlight',context);
+ const flight=coordinator.getFlight();
  assert.ok(flight);
  await Promise.resolve();
  assert.equal(sweeps,1);
  retry();
- assert.equal(vm.runInContext('appUpdateFlight',context),flight);
+ assert.equal(coordinator.getFlight(),flight);
  pending.reject(Error('isolated temporary installer lock'));
  await flight;
  assert.equal(sweeps,1);
- assert.equal(vm.runInContext('appUpdateFlight',context),null);
+ assert.equal(coordinator.getFlight(),null);
 });
 
 test('main schedules one detached cleanup retry after a slow startup updater sweep',async()=>{
- const path=await import('node:path');
+ const {createRequire}=await import('node:module');
+ const {createAppUpdaterCoordinator}=createRequire(import.meta.url)('../electron/kernel/app-updater-coordinator.cjs');
  const startup=Promise.withResolvers(),retry=Promise.withResolvers(),timers=[];
- let immediate,now=0,sweeps=0;
- const context=vm.createContext({path,quitting:false,Date:{now:()=>now},
-  app:{getVersion:()=> '1.0.0',getPath:()=> 'temp'},storeRoot:'test-profile',process:{env:{}},state:{preferences:{}},
-  createAppUpdateService:()=>({sweep:()=>++sweeps===1?startup.promise:retry.promise}),
-  setImmediate:callback=>{immediate=callback;},
-  setTimeout:(callback,ms)=>{
+ let immediate,now=0,sweeps=0,quitting=false;
+ const coordinator=createAppUpdaterCoordinator({
+  guard:()=>{},shell:{openPath:async()=>''},app:{getVersion:()=> '1.0.0',quit:()=>{}},
+  updater:()=>({sweep:()=>++sweeps===1?startup.promise:retry.promise}),
+  compareVersions:()=>1,releasePageUrl:()=>'',getState:()=>({preferences:{}}),
+  isQuitting:()=>quitting,markQuitting:()=>{quitting=true;},publishProgress:()=>{},
+  scheduleImmediate:callback=>{immediate=callback;},
+  scheduleTimeout:(callback,ms)=>{
    const timer={callback,ms,detached:false,unref(){this.detached=true;}};
    timers.push(timer);
    return timer;
   },
+  now:()=>now,
  });
- vm.runInContext(mainPerfSlice(' const appUpdateBase=',' const {changePresentation}'),context);
  immediate();
- const startupFlight=vm.runInContext('appUpdateFlight',context);
+ const startupFlight=coordinator.getFlight();
  await Promise.resolve();
  assert.equal(sweeps,1);
  now=15000;
  timers[0].callback();
- assert.equal(vm.runInContext('appUpdateFlight',context),startupFlight);
+ assert.equal(coordinator.getFlight(),startupFlight);
  startup.reject(Error('isolated temporary installer lock'));
  await startupFlight;
- assert.equal(vm.runInContext('appUpdateFlight',context),null);
+ assert.equal(coordinator.getFlight(),null);
  assert.deepEqual(timers.map(({ms,detached})=>({ms,detached})),[
   {ms:15000,detached:true},{ms:15000,detached:true},
  ]);
  now+=15000;
  timers[1].callback();
- const retryFlight=vm.runInContext('appUpdateFlight',context);
+ const retryFlight=coordinator.getFlight();
  assert.ok(retryFlight);
  await Promise.resolve();
  assert.equal(sweeps,2);
  retry.resolve();
  await retryFlight;
- assert.equal(vm.runInContext('appUpdateFlight',context),null);
+ assert.equal(coordinator.getFlight(),null);
  assert.equal(timers.length,2);
 });
 
@@ -140,7 +152,8 @@ for(const [operation,phase,expected] of [
  ['install','ready',['sweep','check','install']],
  ['cancel','paused',['sweep','cleanup']],
 ])test(`main ${operation} waits for the active startup updater sweep`,async()=>{
- const path=await import('node:path');
+ const {createRequire}=await import('node:module');
+ const {createAppUpdaterCoordinator}=createRequire(import.meta.url)('../electron/kernel/app-updater-coordinator.cjs');
  const {compareVersions:compareAppVersion}=await import('../src/core/app-update.mjs');
  const sweep=Promise.withResolvers(),handlers=new Map(),calls=[],snapshots=[],release={version:'2.0.0',tag:'v2.0.0'};
  const service={
@@ -151,16 +164,16 @@ for(const [operation,phase,expected] of [
   install:async()=>{calls.push('install');return {dryRun:true,launched:false};},
   cleanup:async()=>{calls.push('cleanup');},
  };
- let immediate;
- const context=vm.createContext({path,compareAppVersion,Promise,AbortController,quitting:false,release,
-  app:{getVersion:()=> '1.0.0',getPath:()=> 'temp',quit:()=>assert.fail('dry run must not quit')},
-  storeRoot:'test-profile',process:{env:{}},state:{preferences:{}},
-  setImmediate:callback=>{immediate=callback;},setTimeout:()=>({}),createAppUpdateService:()=>service,
-  guard:(name,handler)=>handlers.set(name,handler),publishWindows:(_channel,status)=>snapshots.push(status),
+ let immediate,quitting=false;
+ const coordinator=createAppUpdaterCoordinator({
+  guard:(name,handler)=>handlers.set(name,handler),shell:{openPath:async()=>''},
+  app:{getVersion:()=> '1.0.0',quit:()=>assert.fail('dry run must not quit')},
+  updater:()=>service,compareVersions:compareAppVersion,releasePageUrl:()=>'',
+  getState:()=>({preferences:{}}),isQuitting:()=>quitting,markQuitting:()=>{quitting=true;},
+  publishProgress:status=>snapshots.push(status),
+  scheduleImmediate:callback=>{immediate=callback;},scheduleTimeout:()=>({}),
  });
- vm.runInContext(mainPerfSlice(' const appUpdateBase=',' const {changePresentation}')+
-  mainPerfSlice(" guard('app-update-check'"," guard('apply-runes'"),context);
- if(phase!=='idle')vm.runInContext(`appUpdateStatus={phase:'${phase}',release,received:20,total:100};`,context);
+ if(phase!=='idle')coordinator.setStatus({phase,release,received:20,total:100});
  immediate();await Promise.resolve();
  let settled=false;
  const running=Promise.allSettled([handlers.get('app-update-'+operation)()]).then(([outcome])=>{settled=true;return outcome;});
@@ -186,22 +199,28 @@ for(const [operation,phase,expected] of [
 });
 
 test('main bootstrap restores newer paused updates during startup sweep and preserves active transfer status',async()=>{
- const path=await import('node:path');
+ const {createRequire}=await import('node:module');
+ const {createAppUpdaterCoordinator}=createRequire(import.meta.url)('../electron/kernel/app-updater-coordinator.cjs');
  const {compareVersions:compareAppVersion}=await import('../src/core/app-update.mjs');
- const init=mainPerfSlice(' const appUpdateBase=',' const {changePresentation}');
- const handlersSource=mainPerfSlice(" guard('bootstrap'",' const {windowInfo}');
  const fixture=version=>{
   const sweep=Promise.withResolvers(),checkpoint=Promise.withResolvers(),release={version,tag:'v'+version};
-  let immediate,bootstrap,reads=0;
-  const context=vm.createContext({path,compareAppVersion,quitting:false,app:{getVersion:()=> '1.0.0',getPath:()=> 'temp'},storeRoot:'test-profile',process:{env:{}},
-   state:{preferences:{appUpdateCheck:false}},setImmediate:callback=>{immediate=callback;},setTimeout:()=>({}),
-   createAppUpdateService:()=>({sweep:()=>sweep.promise,partial:()=>{reads++;return checkpoint.promise;}}),
-   data:{},stateRevision:0,dataRevision:0,preparationLedger:{snapshot(){}},hexRounds:{snapshot(){}},forRenderer(){},latestClient:{},
-   usageCollector:{snapshot(){}},companion:{layout(){}},hotkeyAvailable:false,guideHotkeyAvailable:false,
-   guard(name,handler){if(name==='bootstrap')bootstrap=()=>handler({surface:'main'});}});
-  vm.runInContext(init+handlersSource,context);
-  return {context,start:()=>{immediate();return vm.runInContext('appUpdateFlight',context);},bootstrap,reads:()=>reads,
-   reveal:()=>checkpoint.resolve({release,received:12,total:100,kind:'full',via:'direct'}),finish:()=>sweep.resolve()};
+  let immediate,reads=0,quitting=false;
+  const coordinator=createAppUpdaterCoordinator({
+   guard:()=>{},shell:{openPath:async()=>''},app:{getVersion:()=> '1.0.0',quit:()=>{}},
+   updater:()=>({sweep:()=>sweep.promise,partial:()=>{reads++;return checkpoint.promise;}}),
+   compareVersions:compareAppVersion,releasePageUrl:()=>'',
+   getState:()=>({preferences:{appUpdateCheck:false}}),
+   isQuitting:()=>quitting,markQuitting:()=>{quitting=true;},publishProgress:()=>{},
+   scheduleImmediate:callback=>{immediate=callback;},scheduleTimeout:()=>({}),
+  });
+  return {
+   coordinator,
+   start:()=>{immediate();return coordinator.getFlight();},
+   bootstrap:async()=>({appUpdate:await coordinator.readPausedForBootstrap()}),
+   reads:()=>reads,
+   reveal:()=>checkpoint.resolve({release,received:12,total:100,kind:'full',via:'direct'}),
+   finish:()=>sweep.resolve(),
+  };
  };
  for(const version of ['2.0.0','1.0.0','0.9.0']){
   const f=fixture(version),flight=f.start();
@@ -214,25 +233,27 @@ test('main bootstrap restores newer paused updates during startup sweep and pres
   if(version==='2.0.0')assert.equal(appUpdate.received,12);
  }
  const downloading=fixture('2.0.0');
- vm.runInContext("appUpdateFlight=Promise.resolve();appUpdateStatus={phase:'downloading',received:30};",downloading.context);
+ downloading.coordinator.setFlight(Promise.resolve());
+ downloading.coordinator.setStatus({phase:'downloading',received:30});
  downloading.reveal();
  assert.equal((await downloading.bootstrap()).appUpdate.received,30);
  assert.equal(downloading.reads(),0);
 
  const starting=fixture('2.0.0');
- vm.runInContext('appUpdateFlight=Promise.resolve();',starting.context);
+ starting.coordinator.setFlight(Promise.resolve());
  starting.reveal();
  assert.equal((await starting.bootstrap()).appUpdate.phase,'idle');
  assert.equal(starting.reads(),0);
 
  const racing=fixture('2.0.0'),booting=racing.bootstrap();
  assert.equal(racing.reads(),1);
- vm.runInContext("appUpdateFlight=Promise.resolve();appUpdateStatus={phase:'downloading',received:42};",racing.context);
+ racing.coordinator.setFlight(Promise.resolve());
+ racing.coordinator.setStatus({phase:'downloading',received:42});
  racing.reveal();
  assert.equal((await booting).appUpdate.received,42);
 
  const cleared=fixture('2.0.0'),restoring=cleared.bootstrap();
- vm.runInContext("appUpdateStatus={phase:'idle'};",cleared.context);
+ cleared.coordinator.setStatus({phase:'idle'});
  cleared.reveal();
  assert.equal((await restoring).appUpdate.phase,'idle');
 });

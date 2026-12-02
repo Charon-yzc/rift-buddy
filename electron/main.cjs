@@ -2,7 +2,6 @@ const {app,BrowserWindow,ipcMain,Menu,Tray,nativeImage,globalShortcut,clipboard,
 const path=require('node:path');
 const fs=require('node:fs/promises');
 const {renameSync}=require('node:fs');
-const os=require('node:os');
 const {isDeepStrictEqual}=require('node:util');
 const {pathToFileURL}=require('node:url');
 const root=path.join(__dirname,'..');
@@ -19,6 +18,12 @@ const {mergeSavedFields,mergeSavedPreparations}=require('./kernel/state-merge.cj
 const {createIpcGuard,createDialogHelpers}=require('./kernel/ipc-guard.cjs');
 const {createWindowSourceTracker}=require('./kernel/window-source-tracker.cjs');
 const {createOptionalFeedCoordinator}=require('./kernel/optional-feeds.cjs');
+const {registerFeedbackCoordinator}=require('./kernel/feedback-coordinator.cjs');
+const {createGameDisplayCoordinator}=require('./kernel/game-display-coordinator.cjs');
+const {createOpenLinkHandler}=require('./kernel/open-link-policy.cjs');
+const {buildAppUpdateBase,createAppUpdaterCoordinator}=require('./kernel/app-updater-coordinator.cjs');
+const {createRoomCoordinator}=require('./kernel/room-coordinator.cjs');
+const {projectRendererData}=require('./kernel/data-projection.cjs');
 const preparationLedger=createPreparationLedger();
 const sharedDataFields=new Map();
 function appWindows(){return [win,companion?.getWindow()].filter(w=>w&&!w.isDestroyed());}
@@ -29,7 +34,12 @@ function beginPreparation(kind,payload){observePreparation();const operation=pre
 function finishPreparation(token,payload){return publishPreparation(preparationLedger.finish(token,payload));}
 function publishData(keys,replace=false){
  if(replace)sharedDataFields.clear();
- const changes={};for(const key of keys)if(replace||sharedDataFields.get(key)!==data[key]){changes[key]=data[key];sharedDataFields.set(key,data[key]);}
+ const skipBuilds=replace&&data?.buildSources&&Object.keys(data.buildSources).length>0;
+ const changes={};
+ for(const key of keys){
+  if(skipBuilds&&key==='builds'){sharedDataFields.set('builds',data.builds);continue;}
+  if(replace||sharedDataFields.get(key)!==data[key]){changes[key]=data[key];sharedDataFields.set(key,data[key]);}
+ }
  if(Object.keys(changes).length)publishWindows('data-update',{changes,replace,revision:++dataRevision});
 }
 const {installClientDictionary}=require('../src/core/client-dictionary.mjs');
@@ -93,11 +103,7 @@ async function boot(){
  guideCore=await import('../src/core/guide.mjs');
  const {createFeedbackClient}=await import('../services/feedback.mjs');
  const {feedbackImageDimensions}=await import('../services/feedback-images.mjs');
- const feedback=createFeedbackClient({version:app.getVersion(),chooseFiles:async()=>{const result=await openDialog({title:'选择反馈截图',properties:['openFile','multiSelections'],filters:[{name:'截图',extensions:['png','jpg','jpeg']}]});return result.canceled?null:result.filePaths;},encodeImage:async bytes=>{const dimensions=feedbackImageDimensions(bytes),image=nativeImage.createFromBuffer(bytes);if(image.isEmpty())throw Error('无法读取这张图片');const size=image.getSize();if(size.width!==dimensions.width||size.height!==dimensions.height)throw Error('图片尺寸无法确认');const ratio=Math.min(1,2560/size.width,2560/size.height),resized=ratio<1?image.resize({width:Math.round(size.width*ratio),height:Math.round(size.height*ratio)}):image;return {bytes:resized.toPNG(),preview:resized.resize({width:160}).toDataURL()};}});
- guard('feedback-images',context=>{if(context.surface!=='main')throw Error('请在完整助手中反馈');return feedback.choose();},true);
- guard('feedback-send',(value,context)=>{if(context.surface!=='main')throw Error('请在完整助手中反馈');return feedback.send(value);},true);
- guard('feedback-clear',context=>{if(context.surface!=='main')throw Error('请在完整助手中反馈');feedback.clear();return true;},true);
- guard('feedback-status',context=>{if(context.surface!=='main')throw Error('请在完整助手中反馈');return feedback.status();},true);
+ registerFeedbackCoordinator({guard,openDialog,nativeImage,appVersion:app.getVersion(),createFeedbackClient,feedbackImageDimensions});
  const itemSetCore=await import('../src/core/item-sets.mjs'),itemSetService=await import('../services/item-sets.mjs');
  const {changeCompanionPlan}=await import('../src/core/companion-plan.mjs');
  const {pregamePhase,validatePregameIntent,pregameIntentChoice,restoredRoleClaim,partyWithPregameIntents}=await import('../src/core/pregame-intent.mjs');
@@ -133,31 +139,13 @@ async function boot(){
   }catch(error){syncClientEvents(null).catch(()=>{});throw error;}
  };
  const {canSetGameDisplay,readGameDisplayMode,saveBorderless}=await import('../services/game-display.mjs');
- let gameDisplay=null,gameDisplayScan=null,gameDisplaySaving=false,ignoredGameDisplay=null;
- const wantsGameDisplay=client=>client.connected&&canSetGameDisplay(client.phase)&&state.preferences.guideAutoShow!==false&&
-  ['guideEquipment','guideEconomy','guideSkills','guideJungle'].some(key=>state.preferences[key]!==false);
- const canReadGameDisplay=client=>wantsGameDisplay(client)&&observedWindows?.gameProcessPresent===false&&!observedWindows.game;
- const showGameDisplay=client=>canReadGameDisplay(client)&&gameDisplay?.mode==='fullscreen'&&gameDisplay.transport===latestHistoryTransport&&
-  ignoredGameDisplay!==latestHistoryTransport&&helper.transportCurrent(latestHistoryTransport);
- function scanGameDisplay(){
-  const transport=latestHistoryTransport,previous=gameDisplay;
-  if(!canReadGameDisplay(latestClient)||!transport||gameDisplayScan||gameDisplaySaving||ignoredGameDisplay===transport||gameDisplay?.transport===transport&&Date.now()-gameDisplay.at<8000)return;
-  gameDisplayScan=(async()=>{
-   let mode='unknown',directory;
-   try{
-    const current=await helper.displayContext(transport,true);
-    if(canSetGameDisplay(current.phase)&&current.directory){directory=current.directory;mode=await readGameDisplayMode(directory);}
-   }catch{}
-   if(gameDisplaySaving||gameDisplay!==previous||ignoredGameDisplay===transport||transport!==latestHistoryTransport||!helper.transportCurrent(transport)||!canReadGameDisplay(latestClient))return;
-   gameDisplay={mode,transport,directory,at:Date.now()};
-   publishWindows('client-update',forRenderer(latestClient));
-  })().finally(()=>gameDisplayScan=null);
- }
- function assertGameDisplayWritable(transport){
-  if(transport!==latestHistoryTransport||!helper.transportCurrent(transport)||!wantsGameDisplay(latestClient))throw Error('当前已无法切换，下一局开始前可以重试');
-  const age=Date.now()-observedAt;
-  if(age<0||age>=OBSERVATION_MAX_AGE_MS||observedWindows?.gameProcessPresent!==false||observedWindows.game)throw Error('请在进局前切换，游戏运行时无法应用');
- }
+ const gameDisplay=createGameDisplayCoordinator({
+  guard,helper,canSetGameDisplay,readGameDisplayMode,saveBorderless,
+  getState:()=>state,getLatestClient:()=>latestClient,getLatestHistoryTransport:()=>latestHistoryTransport,
+  getObservedWindows:()=>observedWindows,getObservedAt:()=>observedAt,observationMaxAgeMs:OBSERVATION_MAX_AGE_MS,
+  publishClientUpdate:()=>publishWindows('client-update',forRenderer(latestClient)),
+ });
+ const scanGameDisplay=()=>gameDisplay.scan();
   guard('match-history',async(operation,payload)=>{
    if(!['page','search','roster','detail','timeline','profile','challenges','replay','replay-status','clear'].includes(operation))throw Error('不支持此战绩操作');
    return helper.history(operation,payload);
@@ -199,7 +187,7 @@ async function boot(){
  const {windowSources,noteWindowSource,sourceBindingCurrent,setHelperSourceLock}=createWindowSourceTracker({requireBuildSource});
  guard('note-build-source',(value,{sender})=>{noteWindowSource(sender,value?.source,value?.epoch);return true;},true);
  const guideFeatureSignature=()=>JSON.stringify(['guideEconomy','guideEquipment','guideSkills','guideJungle'].map(key=>state.preferences[key]!==false));let lastGuideFeatures=guideFeatureSignature();
- synchronizeSavedState=previous=>{if((previous?.ongoing?.streamer===true)!==(state.preferences?.ongoing?.streamer===true))postgame?.refreshPrivacy();if(JSON.stringify(data.buildSource)!==JSON.stringify(normalizeBuildSource(state.preferences.buildSource))){selectBuildSource(data,state.preferences.buildSource);refreshCatalogAvailability();publishData(['buildSource','builds','catalogInfo']);}if(state.preferences.autoLive===false)latestLive=null;roomUsagePublisher?.sync();postgameLifecycle?.observe();const signature=guideFeatureSignature();if(signature!==lastGuideFeatures){lastGuideFeatures=signature;guide?.publish();}};
+ synchronizeSavedState=previous=>{if((previous?.ongoing?.streamer===true)!==(state.preferences?.ongoing?.streamer===true))postgame?.refreshPrivacy();if(JSON.stringify(data.buildSource)!==JSON.stringify(normalizeBuildSource(state.preferences.buildSource))){selectBuildSource(data,state.preferences.buildSource);refreshCatalogAvailability();sharedDataFields.set('builds',data.builds);publishData(['buildSource','catalogInfo']);}if(state.preferences.autoLive===false)latestLive=null;roomUsagePublisher?.sync();postgameLifecycle?.observe();const signature=guideFeatureSignature();if(signature!==lastGuideFeatures){lastGuideFeatures=signature;guide?.publish();}};
  const {createPairStatisticsCache}=await import('../services/pair-statistics-cache.mjs');
  const pairCache=createPairStatisticsCache({root:path.join(storeRoot,'data'),getData:()=>data});
  const refreshPairs=refreshReference(pairCache,['pairStatistics']);
@@ -218,7 +206,7 @@ async function boot(){
  const prepareBaseData=await createGameDataPreparer({bundleRoot:path.join(root,'data'),localRoot:path.join(storeRoot,'data'),catalogSummary:next=>catalogStore.summary(next),buildSource:()=>state.preferences.buildSource,progress:message=>publishWindows('data-progress',message)});
  const [startupData,manualBase]=await Promise.all([prepareBaseData(data,{restore:true}),readManualBase(path.join(storeRoot,'data'))]);
  data=startupData.data;
- data.gameBaseIdentity=generationBaseIdentity(data);
+ if(!data.gameBaseIdentity)data.gameBaseIdentity=generationBaseIdentity(data);
  const {createDataFeedCache}=await import('../services/data-feed-cache.mjs');
  const {createDataFeedActivationGate}=await import('../services/data-feed.mjs');
  // Automatic statistics must wait for confirmed idle after restart. Explicit
@@ -261,37 +249,13 @@ async function boot(){
  const liveService=await import('../services/live-client.mjs');
  const {createAppUpdateService}=await import('../services/app-update.mjs');
  const {compareVersions:compareAppVersion,releasePageUrl,isReleaseNotesUrl}=await import('../src/core/app-update.mjs');
- const appUpdateBase={currentVersion:app.getVersion(),installDir:app.isPackaged?path.dirname(process.execPath):'',tempDir:process.env.RIFT_BUDDY_UPDATE_TEMPDIR||(process.env.RIFT_BUDDY_USER_DATA?path.join(storeRoot,'update-tmp'):path.join(app.getPath('temp'),'rift-buddy-update')),storeFile:path.join(storeRoot,'app-update.json'),...(process.env.RIFT_BUDDY_UPDATE_FEED?{feedUrl:process.env.RIFT_BUDDY_UPDATE_FEED,insecureHosts:['127.0.0.1','::1','localhost']}:{}),dryRun:process.env.RIFT_BUDDY_UPDATE_DRY_RUN==='1'};
+ const appUpdateBase=buildAppUpdateBase({app,storeRoot});
  const updater=()=>createAppUpdateService({...appUpdateBase,mirrorBase:state.preferences.updateMirror});
- const appUpdater=updater();
- // A freshly installed app can start just before the installer releases its
- // executable. Retry after that handoff, never during an active transfer.
- const appUpdateCleanupTimer=setTimeout(()=>{
-  if(appUpdateFlight||appUpdateInstallFlight||appUpdateAbort)return;
-  appUpdateFlight=Promise.resolve().then(()=>appUpdater.sweep()).catch(()=>{}).finally(()=>{appUpdateFlight=null;});
- },15000);
- appUpdateCleanupTimer.unref?.();
- let appUpdateStatus={phase:'idle'},appUpdateFlight=null,appUpdateAbort=null,appUpdateInstallFlight=null,appUpdateStop=null;
- let appUpdateStartupSweep=null;
- globalThis.setImmediate?.(()=>{
-  if(quitting||appUpdateFlight||appUpdateInstallFlight||appUpdateAbort)return;
-  const sweepStartedAt=Date.now();
-  appUpdateFlight=Promise.resolve().then(()=>appUpdater.sweep()).catch(()=>{}).finally(()=>{
-   appUpdateFlight=null;
-   if(!quitting&&Date.now()-sweepStartedAt>=15000){
-    // A slow startup sweep can keep the regular cleanup timer from running.
-    const retry=setTimeout(()=>{
-     if(quitting||appUpdateFlight||appUpdateInstallFlight||appUpdateAbort)return;
-     appUpdateFlight=Promise.resolve().then(()=>appUpdater.sweep()).catch(()=>{}).finally(()=>{appUpdateFlight=null;});
-    },15000);
-    retry.unref?.();
-   }
-  });
-  appUpdateStartupSweep=appUpdateFlight;
-  appUpdateStartupSweep.then(()=>{appUpdateStartupSweep=null;});
- })?.unref?.();
- const pendingStartupSweep=()=>appUpdateFlight===appUpdateStartupSweep?appUpdateStartupSweep:null;
- const publishAppUpdate=snapshot=>{appUpdateStatus=snapshot;publishWindows('app-update-progress',snapshot);};
+ const appUpdate=createAppUpdaterCoordinator({
+  guard,shell,app,updater,compareVersions:compareAppVersion,releasePageUrl,
+  getState:()=>state,isQuitting:()=>quitting,markQuitting:()=>{quitting=true;},
+  publishProgress:snapshot=>publishWindows('app-update-progress',snapshot),
+ });
  const {changePresentation}=await import('../src/core/presentation.mjs');
  const setPresentation=async change=>{await saveCurrentState(current=>({...current,preferences:{...current.preferences,presentation:changePresentation(current.preferences.presentation,change)}}));publishWindows('presentation-update',state.preferences.presentation);guide?.publish();return state.preferences.presentation;};
  const {gameReference}=await import('../src/core/game-reference.mjs');
@@ -668,292 +632,27 @@ async function boot(){
  const {deriveAutoRoom,autoRoomNick,autoRoomDecision,decorateAutoRoom,AUTO_ROOM_PHASES,AUTO_RETRY_MS}=await import('../src/core/room-auto.mjs');
  const {createBallotRoundObserver}=await import('../src/core/room-ballot.mjs');
  const ballotRoundChanged=createBallotRoundObserver();
- let roomNickInUse='',roomNickSourceRank=0,roomActionRevision=0;
- let roomSessionGen=0;
- let enablingRoomReconnect=null;
- const pendingRoomSwitchOff=new Set();
- const trackRoomSwitchOff=task=>{
-  pendingRoomSwitchOff.add(task);
-  const finished=()=>pendingRoomSwitchOff.delete(task);
-  task.then(finished,finished);
- };
- observeRoomPreferences=(previous,next)=>{
-  if(previous.roomAuto===true&&next.roomAuto===false||previous.autoSync!==false&&next.autoSync===false){
-   roomActionRevision++;
-  }
- };
- // Automatic party room (CHA-71): the lobby identifier the current auto room
- // was derived from, plus the state needed to decide when to stop. Manual
- // rooms never set roomAutoKey and are never touched by the poll below.
- let roomAutoKey=null,roomAutoCode=null,roomAutoPin=null,roomAutoBlockedKey=null,roomAutoCancelledKey=null,roomAutoFailedKey=null,roomAutoFailedUntil=0,roomAutoError='',roomAutoGoneSince=null,roomAutoOfflineSince=null,roomAutoTask=Promise.resolve(),roomAutoRunning=false,roomAutoRequested=false;
- let roomBallot=null,roomPublicShare=null,ballotRoom='',roomBallotRound=0;
- const clearRoomBallot=()=>{roomBallotRound++;roomBallot=null;roomService?.clearBallot();};
- const decorateRoom=snapshot=>{const identity=snapshot?.mode==='idle'?'':snapshot?.room||'';if(identity!==ballotRoom){roomBallot=null;roomPublicShare=null;ballotRoom=identity;}const decorated=decorateAutoRoom(snapshot,{auto:!!roomAutoKey&&!!roomAutoPin,pin:roomAutoPin,error:roomAutoError,retryAt:roomAutoFailedUntil||null});return snapshot&&snapshot.mode!=='idle'?{...decorated,sessionGen:roomSessionGen}:decorated;};
  // The sandboxed renderer never needs the lobby identifier or the raw identity
  // used as the room nickname: only this process derives the room from them.
- const forRenderer=client=>{if(!client)return client;const {own,party,...rest}=client,{key,...cleanParty}=party||{};return {...rest,...(showGameDisplay(client)?{gameDisplay:'fullscreen',...(gameDisplaySaving?{gameDisplayPending:true}:{})}:{}),...(own?.riotId?{playerName:own.riotId}:{}),...(party?{party:cleanParty}:{})};};
- // Closing the auto room always clears the whole auto state, so a later
- // re-enable starts clean instead of inheriting a stale failure or pin. The
- // cancelled key lets an in-flight handshake tell a local close apart from a
- // relay failure instead of reporting "已离开房间" as a connection error.
- const closeAutoRoom=reason=>{
-  if(!roomAutoKey)return false;
-  roomSessionGen++;
-  roomAutoCancelledKey=roomAutoKey;
-  // A room the user created by hand inside the claim window is not ours to close.
-  const snapshot=roomService?.snapshot();
-  if(!snapshot||snapshot.mode==='idle'||snapshot.room===roomAutoCode)try{roomService?.leave();}catch{}
-  roomAutoKey=null;roomAutoCode=null;roomAutoPin=null;roomAutoError='';roomAutoFailedKey=null;roomAutoFailedUntil=0;
-  diagnostic(`auto room left (${reason})`);
-  return true;
- };
- // Either switch (or an imported backup) can revoke the feature; the room has
- // to go even when the poll that would notice is switched off.
- const closeAutoRoomIfRevoked=()=>{
-  if(state.preferences.roomAuto===true&&state.preferences.autoSync!==false)return false;
-  const had=closeAutoRoom('preference'),hadError=!!roomAutoError;
-  roomAutoError='';roomAutoFailedKey=null;roomAutoFailedUntil=0;
-  // The panel may still hold the previous snapshot; the promise it shows
-  // ("稍后会自动重试") is void once the switch is off.
-  if(had||hadError)publishWindows('room-update',decorateRoom(roomService?roomService.snapshot():{mode:'idle',members:[],transport:'relay'}));
-  return true;
- };
- const ensureRoom=wanted=>{
-  const name=sanitizeNick(wanted);
-  const clean=name&&name!=='队友'?name:autoRoomNick({identity:latestClient?.own,savedNick:state.preferences.roomNick});
-  if(roomService&&roomNickInUse===clean)return roomService;
-  if(roomService){if(roomService.snapshot().mode!=='idle')throw Error('请先离开房间再修改昵称');roomService.dispose();roomService=null;}
-  const detected=sanitizeNick(latestClient?.own?.riotId)||sanitizeNick(latestClient?.own?.summonerName);
-  roomNickInUse=clean;roomNickSourceRank=clean===detected?(detected.includes('#')?2:1):0;
-  roomService=createRoomService({nick:clean,onUpdate:snapshot=>{publishWindows('room-update',decorateRoom(snapshot));roomUsagePublisher?.sync();},diagnostic});
-  return roomService;
- };
- guard('room-status',()=>roomService?decorateRoom(roomService.snapshot()):(roomAutoError?decorateAutoRoom({mode:'idle',members:[],transport:'relay'},{error:roomAutoError,retryAt:roomAutoFailedUntil||null}):null));
- // Manual rooms use the same forced nickname as auto rooms: the detected
- // public game id wins whenever the client provides one, and the typed
- // "我的昵称" is only the fallback for when it does not.
- const forcedRoomNick=wanted=>autoRoomNick({identity:latestClient?.own,savedNick:wanted||state.preferences.roomNick});
- const beginManualRoom=nick=>{
-  roomActionRevision++;closeAutoRoom('manual-replacement');
-  const service=ensureRoom(forcedRoomNick(nick));
-  if(service.snapshot().mode==='idle')roomSessionGen++;
-  return service;
- };
- guard('room-host',async nick=>decorateRoom(await beginManualRoom(nick).host()));
- guard('room-join',async(target,nick)=>decorateRoom(await beginManualRoom(nick).join(target||{})));
- guard('room-relay',async(target,nick)=>decorateRoom(await beginManualRoom(nick).relay(target||{})));
- guard('room-leave',()=>{
-  const pendingParty=enablingRoomReconnect?.key;
-  roomActionRevision++;
-  if(!roomAutoKey)roomSessionGen++;
-  if(!roomAutoKey&&pendingParty)roomAutoBlockedKey=pendingParty;
-  // Leaving by hand must not be undone by the next poll: remember the party
-  // this auto room came from until the lobby identifier changes.
-  if(roomAutoKey){roomAutoBlockedKey=roomAutoKey;closeAutoRoom('manual');}
-  else if(roomService){roomService.leave();roomAutoError='';roomAutoFailedKey=null;roomAutoFailedUntil=0;}
-  return roomService?decorateRoom(roomService.snapshot()):null;
+ const forRenderer=client=>{if(!client)return client;const {own,party,...rest}=client,{key,...cleanParty}=party||{};return {...rest,...gameDisplay.rendererFields(client),...(own?.riotId?{playerName:own.riotId}:{}),...(party?{party:cleanParty}:{})};};
+ const roomCoordinator=createRoomCoordinator({
+  guard,createRoomService,sanitizeNick,initialRelayUrl,deriveAutoRoom,autoRoomNick,autoRoomDecision,decorateAutoRoom,
+  autoRoomPhases:AUTO_ROOM_PHASES,autoRetryMs:AUTO_RETRY_MS,
+  getState:()=>state,getLatestClient:()=>latestClient,getSaveTask:()=>saveTask,
+  saveCurrentState,refreshStatus:force=>status(force),getRoomUsagePublisher:()=>roomUsagePublisher,
+  publishRoomUpdate:snapshot=>publishWindows('room-update',snapshot),
+  onServiceChange:svc=>{roomService=svc;},diagnostic,
  });
- guard('room-publish',share=>{const snapshot=roomService?.snapshot();if(share&&Object.hasOwn(share,'sessionGen')&&share.sessionGen!==roomSessionGen||share?.roomId&&share.roomId!==snapshot?.room)throw Error('房间已切换，本次同步已取消');if(!snapshot||snapshot.mode==='idle')throw Error('尚未创建或加入房间');const {ballot,championUsage,sessionGen,roomId,...publicShare}=share||{};const result=roomUsagePublisher.publish({...publicShare,...(roomBallot?{ballot:roomBallot}:{})});roomPublicShare=publicShare;return decorateRoom(result);});
- guard('room-ballot',async raw=>{
-  const service=roomService,initial=service?.snapshot(),round=roomBallotRound;if(!initial||initial.mode==='idle')throw Error('请先连接房间');
-  const matchesRoom=snapshot=>!raw?.accepted||
-   (!Object.hasOwn(raw,'roomId')||raw.roomId===snapshot?.room)&&
-   (!Object.hasOwn(raw,'sessionGen')||raw.sessionGen===roomSessionGen);
-  if(!matchesRoom(initial))throw Error('房间或对局已变化，请重新选择候选');
-  const {sanitizeRoomBallot,proposalKey,ballotVotes}=await import('../src/core/room.mjs');
-  const snapshot=roomService?.snapshot();
-  if(service!==roomService||snapshot?.mode==='idle'||snapshot?.room!==initial.room||round!==roomBallotRound||!matchesRoom(snapshot))throw Error('房间或对局已变化，请重新选择候选');
-  if(!snapshot.ballots)throw Error('当前中继尚未支持投票，更新中继后重新连接即可使用');
-  // Apply key-level intents to the latest state after the await. Two windows
-  // voting at once must not replace each other's votes with stale snapshots.
-  const previous=roomBallot||snapshot.members.find(m=>m.self)?.share?.ballot;
-  const input={version:raw?.version,proposal:raw?.proposal===undefined?previous?.proposal||null:raw.proposal,accepted:raw?.accepted===undefined?previous?.accepted:raw.accepted};
-  const proposal=sanitizeRoomBallot({...input,vote:null})?.proposal;
-  const keys=new Set(snapshot.members.filter(m=>!m.self&&m.online!==false).map(m=>m.share?.ballot?.proposal).filter(Boolean).map(p=>proposalKey(p)));if(proposal)keys.add(proposalKey(proposal));
-  const intents=['toggleVote','addVote'].filter(name=>raw?.[name]!==undefined);
-  if(intents.length>1||intents.length&&(raw.votes!==undefined||raw.vote!==undefined))throw Error('投票操作格式不正确');
-  let votes=ballotVotes(previous);
-  if(intents.length){
-   const key=raw[intents[0]],removing=intents[0]==='toggleVote'&&votes.includes(key);
-   if(typeof key!=='string'||!/^[A-Za-z0-9:|]{1,260}$/.test(key))throw Error('投票操作格式不正确');
-   if(!removing&&!keys.has(key))throw Error('该候选已撤回，请重新选择');
-   votes=votes.filter(value=>keys.has(value)&&(!removing||value!==key));
-   if(!removing&&!votes.includes(key))votes.push(key);
-  }else if(raw?.votes!==undefined||raw?.vote!==undefined){
-   const supplied=sanitizeRoomBallot({...input,...(raw.votes!==undefined?{votes:raw.votes}:{vote:raw.vote})});
-   if(!supplied)throw Error('阵容候选已变化，请重新选择');
-   votes=ballotVotes(supplied);if(votes.some(key=>!keys.has(key)))throw Error('该候选已撤回，请重新选择');
-  }else votes=votes.filter(key=>keys.has(key));
-  const ballot=sanitizeRoomBallot({...input,votes});
-  if(!ballot)throw Error('阵容候选已变化，请重新选择');
-  if(votes.length>1&&!snapshot.multiVotes)throw Error('当前中继或房主版本只支持单选投票，请更新后重新连接');
-  if(raw?.accepted){
-   if(!snapshot.adoptions)throw Error('此中继尚未支持采用状态，已采用的本机方案仍保留');
-   const proposal=[ballot.proposal,...snapshot.members.map(m=>m.share?.ballot?.proposal)].find(p=>p&&proposalKey(p)===ballot.accepted.key);
-   if(!proposal?.lineup.some(s=>s.role===ballot.accepted.role&&s.champion))throw Error('采用的候选或本人分路已变化，请重新选择');
-  }
-  const publicShare=roomPublicShare||snapshot.members.find(m=>m.self)?.share||{lineup:[],pick:null,mode:'rift'};
-  const result=roomUsagePublisher.publish({...publicShare,ballot});roomBallot=ballot;return decorateRoom(result);
- });
- guard('room-scan',()=>ensureRoom(state.preferences.roomNick).scan());
- guard('room-addresses',()=>{const list=[];for(const [name,items] of Object.entries(os.networkInterfaces()))for(const item of items||[])if(item.family==='IPv4'&&!item.internal)list.push({name,address:item.address});return list;});
- // Runs after each client poll, never inside it: a relay handshake can take
- // seconds and must not delay client-status answers. Only the two stopwatches
- // and the decision table decide; this effect never throws into the poll.
- const observeRoomAuto=client=>{
-  // Automatic client observation is what makes an automatic room possible:
-  // with sync off there is nothing to follow, so the switch is off too.
-  const enabled=state.preferences?.roomAuto===true&&state.preferences?.autoSync!==false;
-  if(!enabled){roomAutoError='';roomAutoFailedKey=null;roomAutoFailedUntil=0;}
-  const inWindow=!!client?.connected&&AUTO_ROOM_PHASES.includes(client.phase);
-  if(inWindow&&Number(client.party?.lobbyCount)>=1&&client.party?.key)roomAutoGoneSince=null;
-  else if(inWindow)roomAutoGoneSince=roomAutoGoneSince??Date.now();
-  else roomAutoGoneSince=null;
-  // "标识变化即解除": seeing a different party lifts a manual-leave block.
-  if(roomAutoBlockedKey&&client?.party?.key&&client.party.key!==roomAutoBlockedKey)roomAutoBlockedKey=null;
-  if(client?.connected)roomAutoOfflineSince=null;else roomAutoOfflineSince=roomAutoOfflineSince??Date.now();
-  const now=Date.now();
-  return autoRoomDecision({enabled,connected:!!client?.connected,phase:client?.phase||'',
-   lobbyKey:client?.party?.key||null,lobbyCount:Number.isFinite(client?.party?.lobbyCount)?client.party.lobbyCount:null,
-   activeAutoKey:roomAutoKey,manualRoomActive:!!(roomService&&roomService.snapshot().mode!=='idle'&&!roomAutoKey),
-   blockedKey:roomAutoBlockedKey,failedKey:roomAutoFailedKey,failedRetryAt:roomAutoFailedUntil,
-   partyGoneForMs:roomAutoGoneSince===null?null:now-roomAutoGoneSince,
-   offlineForMs:roomAutoOfflineSince===null?null:now-roomAutoOfflineSince,now});
- };
- const roomAutoStep=async client=>{
-  if(roomAutoKey&&roomService&&roomService.snapshot().mode==='idle'){roomAutoKey=null;roomAutoCode=null;roomAutoPin=null;}
-  const decision=observeRoomAuto(client);let renamedShare=null;
-  // A room joined with a fallback nick upgrades to the detected game id as
-  // soon as one is known: rejoin the same key with the new name. Only a
-  // steady connected state may do this, never a backoff, a block, a manual
-  // room or a dying room, and only toward a detected name, never away from one.
-  if(decision.action==='hold'&&decision.key===roomAutoKey&&decision.reason==='connected'){
-   const detected=sanitizeNick(client?.own?.riotId)||sanitizeNick(client?.own?.summonerName);
-   const rank=detected?(detected.includes('#')?2:1):0;
-   if(detected===roomNickInUse)roomNickSourceRank=Math.max(roomNickSourceRank,rank);
-   if(detected&&roomNickInUse!==detected&&rank>roomNickSourceRank){renamedShare={ballot:roomBallot,share:roomPublicShare,round:roomBallotRound};decision.action='switch';}
-  }
-  if(decision.action==='hold')return;
-  if(decision.action==='leave'){closeAutoRoom(decision.reason);return;}
-  if(pendingRoomSwitchOff.size){
-   await Promise.allSettled(pendingRoomSwitchOff);
-   roomAutoRequested=true;
-   return;
-  }
-  const key=decision.key;
-  roomSessionGen++;
-  if(decision.action==='switch'){try{roomService?.leave();}catch{}roomAutoCode=null;roomAutoPin=null;}
-  // Claim the key before the (async) derivation so a manual leave or a
-  // preference change during it still records the block and aborts this try.
-  roomAutoCancelledKey=null;roomAutoKey=key;
-  let derived=null;
-  try{derived=await deriveAutoRoom(key);}catch{}
-  // A manual leave or a preference change during the derivation releases the
-  // claim; a failure the player caused is not a failure to report.
-  if(roomAutoKey!==key)return;
-  // A save can start while room-code derivation is in flight.
-  while(pendingRoomSwitchOff.size){
-   await Promise.allSettled(pendingRoomSwitchOff);
-   if(roomAutoKey!==key)return;
-  }
-  if(!derived){
-   roomAutoKey=null;roomAutoCode=null;roomAutoPin=null;roomAutoFailedKey=key;roomAutoFailedUntil=Date.now()+AUTO_RETRY_MS;roomAutoError='房间码派生失败';
-   publishWindows('room-update',decorateRoom(roomService?roomService.snapshot():{mode:'idle',members:[],transport:'relay'}));
-   diagnostic('auto room derive failed');
-   return;
-  }
-  // A room the user joined by hand while this step was deriving wins.
-  if(roomService&&roomService.snapshot().mode!=='idle'){roomAutoKey=null;roomAutoCode=null;roomAutoPin=null;diagnostic('auto room yielded to a manual room');return;}
-  roomAutoError='';roomAutoCode=derived.code;roomAutoPin=derived.pin;
-  try{
-   await ensureRoom(autoRoomNick({identity:client?.own,savedNick:state.preferences.roomNick})).relay({url:initialRelayUrl(state.preferences.relayUrl),room:derived.code,pin:derived.pin});
-   // Revocation already closed this attempt. A later manual room owns the service.
-   if(roomAutoKey!==key)return;
-   if(renamedShare&&renamedShare.round===roomBallotRound&&latestClient?.party?.key===key){roomBallot=roomBallot||renamedShare.ballot;roomPublicShare=roomPublicShare||renamedShare.share;if(roomPublicShare)roomUsagePublisher.publish({...roomPublicShare,...(roomBallot?{ballot:roomBallot}:{})},{restoring:true});}
-   roomAutoFailedKey=null;roomAutoFailedUntil=0;
-   diagnostic(`auto room joined ${derived.code} (${decision.reason})`);
-  }catch(error){
-   if(roomAutoKey!==key)return;
-   roomAutoKey=null;roomAutoCode=null;roomAutoPin=null;
-   // A manual leave, a preference change or a replacement room explains the
-   // failure by itself: only a real relay problem earns a retry and a notice.
-   if(roomAutoBlockedKey!==key&&roomAutoCancelledKey!==key){
-    roomAutoFailedKey=key;roomAutoFailedUntil=Date.now()+AUTO_RETRY_MS;
-    roomAutoError=error?.message||'自动连接失败';
-    // The service already emitted its idle snapshot before this error
-    // existed; the panel needs the decorated one to show why nothing came up.
-    publishWindows('room-update',decorateRoom(roomService?roomService.snapshot():{mode:'idle',members:[],transport:'relay'}));
-   }
-   diagnostic(`auto room join failed: ${error?.message||'unknown'}`);
-  }
- };
- const queueRoomAuto=()=>{
-  // Observe revocation immediately, even while a slow relay is handshaking.
-  const decision=observeRoomAuto(latestClient);
-  if(decision.action==='leave'||decision.action==='switch')closeAutoRoom(decision.reason);
-  roomAutoRequested=true;if(roomAutoRunning)return roomAutoTask;
-  roomAutoRunning=true;
-  roomAutoTask=(async()=>{try{while(roomAutoRequested){roomAutoRequested=false;await roomAutoStep(latestClient);}}catch(error){diagnostic(`auto room step failed: ${error?.message||'unknown'}`);}finally{roomAutoRunning=false;}})();
-  return roomAutoTask;
- };
- guard('room-reconnect',async()=>{
-  const roomAction=++roomActionRevision;
-  const requireCurrent=()=>{if(roomAction!==roomActionRevision)throw Error('房间操作已变化，已取消重新连接');};
-  await status(true);requireCurrent();
-  await roomAutoTask;requireCurrent();
-  await saveTask.catch(()=>{});requireCurrent();
-  const party=latestClient.party;
-  if(!latestClient.connected)throw Error('请先连接游戏客户端，再连接组队房间');
-  if(!party?.key||Number(party.lobbyCount)<1)throw Error('尚未读取到当前组队标识；请回到组队大厅同步，或使用房间码加入');
-  if(state.preferences.roomAuto!==true||state.preferences.autoSync===false){
-   const enable={key:party.key};
-   try{
-    await saveCurrentState(current=>{
-     requireCurrent();
-     enablingRoomReconnect=enable;
-     return {...current,preferences:{...current.preferences,roomAuto:true,autoSync:true}};
-    });
-    await saveTask.catch(()=>{});requireCurrent();
-   }finally{if(enablingRoomReconnect===enable)enablingRoomReconnect=null;}
-  }
-  // Explicit reconnect chooses the current game party over a manually joined room.
-  if(!closeAutoRoom('reconnect'))roomSessionGen++;
-  roomService?.leave();roomAutoBlockedKey=null;roomAutoFailedKey=null;roomAutoFailedUntil=0;roomAutoError='';
-  await queueRoomAuto();requireCurrent();
-  const snapshot=roomService&&decorateRoom(roomService.snapshot());
-  if(!snapshot||snapshot.mode==='idle'||snapshot.link!=='connected')throw Error(roomAutoError||'房间暂未连接，请稍后重试');
-  return snapshot;
- });
+ observeRoomPreferences=roomCoordinator.observeRoomPreferences;
+ const {queueRoomAuto,closeAutoRoomIfRevoked,clearRoomBallot,trackRoomSwitchOff}=roomCoordinator;
  guard('presentation',setPresentation);
  guard('bootstrap',async({surface})=>{
-  // The startup sweep preserves newer checkpoints, so reading one can overlap it.
-  const updateStatus=appUpdateStatus;
-  const canReadPaused=()=>appUpdateStatus===updateStatus&&updateStatus.phase==='idle'&&!appUpdateAbort&&!appUpdateInstallFlight&&(!appUpdateFlight||appUpdateFlight===appUpdateStartupSweep);
-  const paused=canReadPaused()?await updater().partial().catch(()=>null):null;
-  if(paused&&canReadPaused()&&compareAppVersion(paused.release.version,app.getVersion())>0)appUpdateStatus={phase:'paused',release:paused.release,received:paused.received,total:paused.total,kind:paused.kind,via:paused.via};
-  return {data,state,stateRevision,dataRevision,preparationSnapshot:preparationLedger.snapshot(),hexRound:hexRounds.snapshot(),surface,client:forRenderer(latestClient),championUsage:usageCollector.snapshot(),windowLayout:companion.layout(surface),desktop:true,version:app.getVersion(),dataPath:storeRoot,hotkeyAvailable,guideHotkeyAvailable,appUpdate:appUpdateStatus,appUpdateDownloadDirectory:path.resolve(appUpdateBase.tempDir)};
+  const appUpdateStatus=await appUpdate.readPausedForBootstrap();
+  return {data:projectRendererData(data),state,stateRevision,dataRevision,preparationSnapshot:preparationLedger.snapshot(),hexRound:hexRounds.snapshot(),surface,client:forRenderer(latestClient),championUsage:usageCollector.snapshot(),windowLayout:companion.layout(surface),desktop:true,version:app.getVersion(),dataPath:storeRoot,hotkeyAvailable,guideHotkeyAvailable,appUpdate:appUpdateStatus,appUpdateDownloadDirectory:path.resolve(appUpdateBase.tempDir)};
  },true);
- guard('data-snapshot',()=>({data,revision:dataRevision}));
+ guard('data-snapshot',()=>({data:projectRendererData(data),revision:dataRevision}));
  const {windowInfo}=await import('../services/window-info.mjs');
  guard('window-info',()=>windowInfo({version:app.getVersion(),dataVersion:data.version,displays:screen.getAllDisplays(),primaryDisplayId:screen.getPrimaryDisplay().id,client:forRenderer(latestClient),companion:companion.layout(),main:win&&!win.isDestroyed()?{bounds:win.getBounds(),visible:win.isVisible(),minimized:win.isMinimized()}:null,guide:guide.windowInfo(),observedAt,observedClient:observedWindows?.client,observedGame:observedWindows?.game,gameProcessPresent:observedWindows?.gameProcessPresent,gameExclusiveFullscreen:observedWindows?.gameExclusiveFullscreen}));
- guard('game-display',async action=>{
-  if(!['borderless','dismiss'].includes(action))throw Error('不支持的窗口设置');
-  if(gameDisplaySaving||!showGameDisplay(latestClient))throw Error('当前窗口提示已变化');
-  const {transport,directory}=gameDisplay;
-  if(action==='dismiss'){ignoredGameDisplay=transport;publishWindows('client-update',forRenderer(latestClient));return;}
-  const assertWritable=()=>assertGameDisplayWritable(transport);
-  assertWritable();gameDisplaySaving=true;
-  try{
-   publishWindows('client-update',forRenderer(latestClient));
-   const current=await helper.displayContext(transport,true);
-   if(!canSetGameDisplay(current.phase)||current.directory!==directory)throw Error('客户端状态或游戏目录已变化，请重试');
-   await saveBorderless(directory,{confirm:async()=>{
-    if(!canSetGameDisplay((await helper.displayContext(transport,false)).phase))throw Error('游戏已开始，请在下一局开始前切换');
-   },beforeWrite:assertWritable});
-   gameDisplay={mode:'borderless',transport,directory,at:Date.now()};
-  }catch(error){gameDisplay.at=0;throw error;}
-  finally{gameDisplaySaving=false;publishWindows('client-update',forRenderer(latestClient));}
- });
  guard('companion-mode',(value,{surface})=>{if(typeof value!=='boolean')throw Error('窗口模式格式不正确');const operation=companion.setMode(value);return {...companion.layout(surface),opened:value?operation.docked:undefined,reason:operation.reason};},true);
  guard('open-main-page',destination=>{
   if(!destination||!['settings','reference'].includes(destination.route)||destination.route==='reference'&&(!data.champions.some(c=>c.id===destination.id)||!['skills','changes'].includes(destination.tab)))throw Error('页面不正确');
@@ -1455,128 +1154,6 @@ async function boot(){
  });
  guard('check-data-feed',async()=>dataResult(await dataFeed.check({force:true})));
  guard('adopt-data-generation',async release=>{if(typeof release!=='string'||!/^[a-f0-9]{64}$/.test(release))throw Error('资料候选已变化，请重新检查');if(!await generation.activate({release,explicit:true}))throw Error('当前无法启用，请在大厅重新检查资料');return dataResult(generation.summary());});
- guard('app-update-open-folder',async()=>{
-  const directory=await updater().downloadDirectory();
-  const error=await shell.openPath(directory);
-  if(error)throw Error('无法打开更新文件夹：'+error);
-  return true;
- });
- guard('app-update-check',async(silent=false)=>{
-  const startupSweep=pendingStartupSweep();
-  if(startupSweep)await startupSweep;
-  if(quitting||appUpdateFlight||appUpdateAbort||appUpdateInstallFlight)return appUpdateStatus;
-  const prev=appUpdateStatus;
-  appUpdateFlight=(async()=>{
-   publishAppUpdate({phase:'checking'});
-   try{
-    const kept=await updater().pending();
-    const validKept=kept&&compareAppVersion(kept.version,app.getVersion())>0&&await updater().verify(kept),paused=await updater().partial?.();
-    const cachedVersion=validKept&&(!paused||compareAppVersion(kept.version,paused.release.version)>=0)?kept.version:paused?.release.version;
-    let result;try{result=await updater().check();}catch(error){if(!cachedVersion)throw error;}
-    if(result?.status==='available'&&(!cachedVersion||compareAppVersion(result.release.version,cachedVersion)>0)){
-     if(cachedVersion)await updater().cleanup();
-     if(silent&&state.preferences.dismissedAppVersion===result.release.tag)publishAppUpdate({phase:'current',release:result.release,dismissed:true});
-     else publishAppUpdate({phase:'available',release:result.release});
-    }else if(validKept&&cachedVersion===kept.version){publishAppUpdate({phase:'ready',release:{version:kept.version,tag:kept.tag,url:releasePageUrl(kept.tag),publishedAt:null},record:{version:kept.version,bytes:kept.bytes,sha256:kept.sha256,kind:kept.kind,via:kept.via||'direct',fallback:kept.fallback||false}});}
-    else if(paused){
-     publishAppUpdate({phase:'paused',release:paused.release,received:paused.received,total:paused.total,kind:paused.kind,via:paused.via});
-    }else{
-     if(silent&&result.status==='available'&&state.preferences.dismissedAppVersion===result.release.tag)publishAppUpdate({phase:'current',release:result.release,dismissed:true});
-     else publishAppUpdate({phase:result.status,release:result.release||null});
-    }
-   }catch(error){if(silent){publishAppUpdate(prev);}else{publishAppUpdate({phase:'error',error:error.message});throw error;}}
-   finally{appUpdateFlight=null;}
-   return appUpdateStatus;
-  })();
-  return appUpdateFlight;
- });
- guard('app-update-download',async()=>{
-  const startupSweep=pendingStartupSweep();
-  if(startupSweep)await startupSweep;
-  if(quitting)throw Error('程序正在退出');
-  if(appUpdateFlight||appUpdateAbort||appUpdateInstallFlight)throw Error('软件更新正在处理，请等待本次完成');
-  const release=appUpdateStatus.release;
-  if(!['available','paused','error'].includes(appUpdateStatus.phase)||!release||release.manualOnly)throw Error('没有可下载的新版本，请先检查更新');
-  appUpdateAbort=new AbortController();
-  appUpdateStop=null;
-  let fellBack=false;
-  const prev=appUpdateStatus;
-  const settleStopped=async record=>{
-   let paused;
-   try{paused=appUpdateStop==='pause'?await updater().partial?.():null;}
-   catch(error){publishAppUpdate({...appUpdateStatus,phase:'paused',release,error:error.message});throw error;}
-   // Cancel can supersede pause while the checkpoint is being read.
-   if(appUpdateStop==='pause'){
-    publishAppUpdate({phase:'paused',release,received:paused?.received||record?.bytes||0,total:paused?.total??record?.bytes??null,kind:paused?.kind||record?.kind||appUpdateStatus.kind,via:paused?.via||record?.via||appUpdateStatus.via});return appUpdateStatus;
-   }
-   try{await updater().cleanup();}catch(error){publishAppUpdate({...appUpdateStatus,phase:'paused',release,error:error.message});throw error;}
-   publishAppUpdate({phase:'available',release,cancelled:true});return appUpdateStatus;
-  };
-  appUpdateFlight=Promise.resolve().then(async()=>{
-   let record;
-   try{
-    publishAppUpdate({phase:'downloading',release,received:prev.phase==='paused'?prev.received:0,total:prev.phase==='paused'?prev.total:null,kind:prev.kind});
-    record=await updater().download(release,{signal:appUpdateAbort.signal,onProgress:p=>{if(appUpdateStop)return;if(p.note==='mirror-fallback')fellBack=true;publishAppUpdate({phase:p.stage==='verifying'?'verifying':'downloading',release,received:p.received,total:p.total,via:p.via||null,kind:p.kind||'full',fallbackNotice:fellBack});}});
-   }catch(error){
-    if(appUpdateStop)return settleStopped();
-    publishAppUpdate({phase:'error',release,error:error.message});throw error;
-   }
-   if(appUpdateStop)return settleStopped(record);
-   publishAppUpdate({phase:'ready',release,record:{version:record.version,bytes:record.bytes,sha256:record.sha256,kind:record.kind,via:record.via||'direct',fallback:fellBack}});
-   return appUpdateStatus;
-  }).finally(()=>{appUpdateAbort=null;appUpdateStop=null;appUpdateFlight=null;});
-  return appUpdateFlight;
- });
- guard('app-update-pause',async()=>{
-  if(!appUpdateAbort||appUpdateStop||appUpdateStatus.phase!=='downloading')return false;
-  appUpdateStop='pause';publishAppUpdate({...appUpdateStatus,phase:'pausing'});appUpdateAbort.abort('pause');
-  await appUpdateFlight;return true;
- });
- guard('app-update-cancel',async()=>{
-  const startupSweep=pendingStartupSweep();
-  if(startupSweep)await startupSweep;
-  if(quitting)return false;
-  if(appUpdateAbort){appUpdateStop='cancel';publishAppUpdate({...appUpdateStatus,phase:'cancelling'});appUpdateAbort.abort('cancel');await appUpdateFlight;return true;}
-  if(appUpdateStatus.phase!=='paused'||appUpdateFlight||appUpdateInstallFlight)return false;
-  const release=appUpdateStatus.release;
-  const prev=appUpdateStatus;
-  appUpdateFlight=Promise.resolve().then(async()=>{
-   publishAppUpdate({...prev,phase:'cancelling'});
-   try{await updater().cleanup();publishAppUpdate({phase:'available',release,cancelled:true});return true;}
-   catch(error){publishAppUpdate({...prev,error:error.message});throw error;}
-  }).finally(()=>{appUpdateFlight=null;});
-  return appUpdateFlight;
- });
- guard('app-update-install',async()=>{
-  const startupSweep=pendingStartupSweep();
-  if(startupSweep)await startupSweep;
-  if(appUpdateInstallFlight)return appUpdateInstallFlight;
-  if(quitting)throw Error('程序正在退出');
-  if(appUpdateFlight||appUpdateAbort||appUpdateStatus.phase!=='ready')throw Error('请等待安装包下载并校验完成');
-  const prev=appUpdateStatus;
-  appUpdateInstallFlight=Promise.resolve().then(async()=>{
-   publishAppUpdate({...prev,phase:'installing',error:''});
-   try{
-    let latest;try{latest=await updater().check();}catch{}
-    if(latest?.status==='available'&&compareAppVersion(latest.release.version,prev.release?.version||prev.record?.version)>0){
-     await updater().cleanup();publishAppUpdate({phase:'available',release:latest.release});return {launched:false,newerAvailable:true};
-    }
-    const record=await updater().install();
-    if(record.dryRun){publishAppUpdate(prev);return record;}
-    quitting=true;app.quit();return record;
-   }catch(error){
-    const kept=await updater().pending().catch(()=>null);
-    publishAppUpdate(kept?{...prev,error:error.message}:{phase:'error',error:error.message});
-    throw error;
-   }
-  }).finally(()=>{appUpdateInstallFlight=null;});
-  return appUpdateInstallFlight;
- });
- guard('app-update-delete',async()=>{
-  if(appUpdateFlight||appUpdateAbort||appUpdateInstallFlight)throw Error('软件更新正在处理，请等待本次完成');
-  appUpdateFlight=Promise.resolve().then(async()=>{await updater().cleanup();publishAppUpdate({phase:'idle'});return true;}).finally(()=>{appUpdateFlight=null;});
-  return appUpdateFlight;
- });
   async function broadcastChampSelectNotice(notice,binding,operation){
    const allowed=()=>state.preferences?.chatNotice===true&&preparationLedger.snapshot().revision>=operation.operationId&&latestNoticeOperation===operation.operationId;
    if(!notice||!allowed())return;
@@ -1701,18 +1278,10 @@ async function boot(){
  const {HEX_CHAMPION_SOURCE}=await import('../src/core/hex-champion-statistics.mjs');
  const {hexHeroPool}=await import('../src/core/hex-pool.mjs');
  const {validHexAugmentStats}=await import('../src/core/hex-pool-evidence.mjs');
- guard('open-link',async url=>{
-  const parsed=new URL(url);const allowed=['developer.riotgames.com','www.leagueoflegends.com','lol.qq.com','101.qq.com','www.communitydragon.org','raw.communitydragon.org','ddragon.leagueoflegends.com','game.gtimg.cn','op.gg','www.reddit.com','reddit.com','www.mobafire.com','mobafire.com','botdiff.lol','github.com','gitee.com'];
-  // Exact credited statistics source and its pinned license, never arbitrary GitHub paths.
-  const augmentStatisticsURLs=['https://github.com/czgreat/aramhex-data','https://github.com/czgreat/aramhex-data/blob/f4d80d48110951b7319ab74ffaa2c351bc7c8652/LICENSE','https://github.com/czgreat/aramhex-data/blob/0e2bc89e7e188da55a56819be39a53e3811023cd/LICENSE'];
-  const catalogSources=[...data.catalog.duos,...data.catalog.trios].flatMap(c=>c.sources||[]).map(s=>s.url);
-  const communitySource=['www.youtube.com','www.bilibili.com','deeparam.com','expcarry.com','www.douyin.com'].includes(parsed.hostname)&&hexCommunitySourceURLs(data).includes(url);
-  const radarSource=(data.communityRadar?.plays||[]).some(p=>p.url===url)&&isAllowedCommunityUrl(url);
-  const poolHero=parsed.origin==='https://mayhemmeta.com'?data.champions.find(c=>`/champions/${c.id.toLowerCase()}`===parsed.pathname.replaceAll('-','')):null;
-  const poolSource=poolHero&&(validHexAugmentStats(data.hexBuilds?.[poolHero.id]?.augmentStats,poolHero.id,data.patch)?.sourceUrl===url||hexHeroPool({data,hero:poolHero.id}).evidence?.sourceUrl===url);
-  if(!catalogCore.safeSourceURL(url)||!allowed.includes(parsed.hostname)&&!catalogSources.includes(url)&&!communitySource&&!poolSource&&!radarSource&&url!==HEX_CHAMPION_SOURCE&&url!=='https://support.riotgames.com/en-us/league-of-legends/events/league-of-legends-aram-mayhem-game-mode')throw new Error('不支持的链接');
-  if(['github.com','gitee.com'].includes(parsed.hostname)&&!isReleaseNotesUrl(url)&&!catalogSources.includes(url)&&!augmentStatisticsURLs.includes(url))throw new Error('不支持的链接');await shell.openExternal(parsed.href);return true;
- });
+ guard('open-link',createOpenLinkHandler({
+  getData:()=>data,shell,safeSourceURL:catalogCore.safeSourceURL,hexCommunitySourceURLs,
+  isAllowedCommunityUrl,hexChampionSource:HEX_CHAMPION_SOURCE,hexHeroPool,validHexAugmentStats,isReleaseNotesUrl,
+ }));
  guard('export-preparation',async(value,{window})=>{
   const {preparationFileText}=await import('../src/core/preparation-file.mjs'),text=preparationFileText(value);
   const selected=await saveDialog({title:'导出当前完整准备',defaultPath:'开黑搭子-准备.json',filters:[{name:'开黑准备 JSON',extensions:['json']}]},window);

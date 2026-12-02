@@ -3,53 +3,66 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import {createRoomService as actualCreateRoomService} from '../services/room.mjs';
 import {createRoomUsagePublisher} from '../services/room-champion-usage.mjs';
-import {sanitizeNick,ROOM_PROTOCOL,proposalKey,ballotVotes} from '../src/core/room.mjs';
+import {sanitizeNick,sanitizeRoomBallot,ROOM_PROTOCOL,proposalKey,ballotVotes} from '../src/core/room.mjs';
 import {initialRelayUrl} from '../src/core/room-relay.mjs';
 import * as auto from '../src/core/room-auto.mjs';
+import {createRequire} from 'node:module';
 
-const main = await fs.readFile(new URL('../electron/main.cjs',import.meta.url),'utf8');
-const snippet = main.slice(main.indexOf(" let roomNickInUse="),main.indexOf(" guard('presentation',setPresentation);"));
+const require=createRequire(import.meta.url);
+const {createRoomCoordinator}=require('../electron/kernel/room-coordinator.cjs');
 const party=(key='party-aaaaaa',count=2)=>({connected:true,phase:'Lobby',party:{status:'lobby',key,lobbyCount:count},own:{riotId:'Test#CN1'}});
 const spin=async predicate=>{for(let i=0;i<500;i++){if(predicate())return;await new Promise(resolve=>setTimeout(resolve,10));}throw Error('mock did not reach expected state');};
 const deferred=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve};};
 
 function harness({derive=auto.deriveAutoRoom}={}){
  const clock={value:1000},sockets=[],updates=[],reports=[],handlers=new Map(),services=[];
- class MockDate extends Date {static now(){return clock.value;}}
  const factory=url=>{
   const socket={url,readyState:0,bufferedAmount:0,sent:[],send(text){this.sent.push(JSON.parse(text));},close(code=1000){this.readyState=3;this.onclose?.({code});},
    open(){this.readyState=1;this.onopen();},welcome({multiVotes=1}={}){const room=this.url.split('/').at(-1);this.onmessage({data:JSON.stringify({kind:'welcome',v:ROOM_PROTOCOL,room,ballots:1,multiVotes,adoptions:1,members:[{nick:'Test#CN1'}]})});}};
   sockets.push(socket);return socket;
  };
  const createRoomService=options=>{const service=actualCreateRoomService({...options,webSocketFactory:factory,now:()=>clock.value,relayOpenTimeoutMs:600000,relaySilenceMs:600000,discovery:false,listenHost:'127.0.0.1'});services.push(service);return service;};
- const create=new Function('createRoomUsagePublisher','createRoomService','sanitizeNick','initialRelayUrl','deriveAutoRoom','autoRoomNick','autoRoomDecision','decorateAutoRoom','AUTO_ROOM_PHASES','AUTO_RETRY_MS','publishWindows','diagnostic','guard','os','Date',`
-  let roomService=null,state={preferences:{roomAuto:true,autoSync:true,roomNick:'Test#CN1',relayUrl:'ws://127.0.0.1'}},latestClient=null;
-  let observeRoomPreferences=()=>{},saveTask=Promise.resolve(),readStatus=async()=>latestClient,writeState=async()=>{};
-  const roomUsagePublisher=createRoomUsagePublisher({getService:()=>roomService,getSummary:()=>({status:'offline'}),getMass:()=>.85});
-  const status=()=>readStatus();
-  const saveCurrentState=update=>saveTask=saveTask.catch(()=>{}).then(async()=>{
+ let state={preferences:{roomAuto:true,autoSync:true,roomNick:'Test#CN1',relayUrl:'ws://127.0.0.1'}},latestClient=null;
+ let saveTask=Promise.resolve(),readStatus=async()=>latestClient,writeState=async()=>{};
+ let coordinator;
+ const roomUsagePublisher=createRoomUsagePublisher({getService:()=>coordinator.getService(),getSummary:()=>({status:'offline'}),getMass:()=>.85});
+ const saveCurrentState=update=>saveTask=saveTask.catch(()=>{}).then(async()=>{
+  const previous=state.preferences;
+  const next=update(state);
+  await writeState(next);
+  state=next;
+  coordinator.observeRoomPreferences(previous,state.preferences);
+  return state;
+ });
+ coordinator=createRoomCoordinator({
+  guard:(name,handler)=>handlers.set(name,handler),
+  createRoomService,sanitizeNick,initialRelayUrl,deriveAutoRoom:derive,
+  autoRoomNick:auto.autoRoomNick,autoRoomDecision:auto.autoRoomDecision,decorateAutoRoom:auto.decorateAutoRoom,
+  autoRoomPhases:auto.AUTO_ROOM_PHASES,autoRetryMs:auto.AUTO_RETRY_MS,
+  roomBallotCore:{sanitizeRoomBallot,proposalKey,ballotVotes},
+  getState:()=>state,getLatestClient:()=>latestClient,getSaveTask:()=>saveTask,
+  saveCurrentState,refreshStatus:()=>readStatus(),getRoomUsagePublisher:()=>roomUsagePublisher,
+  publishRoomUpdate:value=>updates.push(value),diagnostic:message=>reports.push(message),
+  networkInterfaces:()=>({}),now:()=>clock.value,
+ });
+ const disableWhileSaving=write=>{
+  const saved=saveTask=saveTask.catch(()=>{}).then(async()=>{
    const previous=state.preferences;
-   const next=update(state);
-   await writeState(next);
-   state=next;
-   observeRoomPreferences(previous,state.preferences);
-   return state;
+   await write;
+   state={...state,preferences:{...previous,roomAuto:false}};
+   coordinator.observeRoomPreferences(previous,state.preferences);
   });
-  ${snippet}
-  const track=task=>{if(typeof trackRoomSwitchOff==='function')trackRoomSwitchOff(task);};
-  const disableWhileSaving=write=>{
-   const saved=saveTask=saveTask.catch(()=>{}).then(async()=>{
-    const previous=state.preferences;
-    await write;
-    state={...state,preferences:{...previous,roomAuto:false}};
-    observeRoomPreferences(previous,state.preferences);
-   });
-   track(saved);
-   return saved.then(()=>closeAutoRoomIfRevoked());
-  };
-  return {queueRoomAuto,roomAutoStep,closeAutoRoomIfRevoked,disableWhileSaving,setStatus:value=>readStatus=value,setWriteState:value=>writeState=value,setClient:value=>latestClient=value,setPreferences:value=>Object.assign(state.preferences,value),advanceRound:clearRoomBallot,snapshot:()=>({key:roomAutoKey,code:roomAutoCode,pin:roomAutoPin,blocked:roomAutoBlockedKey,error:roomAutoError,goneSince:roomAutoGoneSince,offlineSince:roomAutoOfflineSince,failedUntil:roomAutoFailedUntil,room:roomService?.snapshot()}),dispose:()=>roomService?.dispose()};`);
- const api=create(createRoomUsagePublisher,createRoomService,sanitizeNick,initialRelayUrl,derive,auto.autoRoomNick,auto.autoRoomDecision,auto.decorateAutoRoom,auto.AUTO_ROOM_PHASES,auto.AUTO_RETRY_MS,(_name,value)=>updates.push(value),message=>reports.push(message),(name,handler)=>handlers.set(name,handler),{networkInterfaces:()=>({})},MockDate);
- return {...api,clock,sockets,updates,reports,handlers,services};
+  coordinator.trackRoomSwitchOff(saved);
+  return saved.then(()=>coordinator.closeAutoRoomIfRevoked());
+ };
+ return {
+  queueRoomAuto:coordinator.queueRoomAuto,roomAutoStep:coordinator.roomAutoStep,
+  closeAutoRoomIfRevoked:coordinator.closeAutoRoomIfRevoked,disableWhileSaving,
+  setStatus:value=>readStatus=value,setWriteState:value=>writeState=value,
+  setClient:value=>latestClient=value,setPreferences:value=>Object.assign(state.preferences,value),
+  advanceRound:coordinator.clearRoomBallot,snapshot:coordinator.inspect,dispose:coordinator.dispose,
+  clock,sockets,updates,reports,handlers,services,
+ };
 }
 
 test('atomic vote intents retain different choices, deduplicate each lineup and preserve votes on adoption',async t=>{

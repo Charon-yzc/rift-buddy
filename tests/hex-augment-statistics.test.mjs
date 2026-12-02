@@ -51,10 +51,10 @@ test('current 16.22 ladder uses verified totals and excludes system skill marker
  assert(!hexAugmentStatistics({...game,augments:game.augments.map(a=>a.id===1134?{...a,catalogEnabled:false}:a)}).rows.some(row=>row.id===1134));
 });
 test('external link handler permits the exact statistics source and license without broadening GitHub access',async()=>{
- const source=fs.readFileSync(new URL('../electron/main.cjs',import.meta.url),'utf8'),handlers=new Map(),opened=[];
- const start=source.indexOf(" guard('open-link'"),end=source.indexOf(" guard('export-preparation'");assert(start>=0&&end>start);
- vm.runInNewContext(source.slice(start,end),{URL,Error,data:{catalog:{duos:[],trios:[]}},catalogCore:{safeSourceURL},hexCommunitySourceURLs:()=>[],HEX_CHAMPION_SOURCE:'https://aramgg.com/data/champions-stats.json',isReleaseNotesUrl:()=>false,guard:(name,handler)=>handlers.set(name,handler),shell:{openExternal:async value=>opened.push(value)}});
- const open=handlers.get('open-link'),currentLicense=hexAugmentStatistics(game).licenseUrl;
+ const {createOpenLinkHandler}=await import('../electron/kernel/open-link-policy.cjs');
+ const opened=[];
+ const open=createOpenLinkHandler({getData:()=>({catalog:{duos:[],trios:[]}}),shell:{openExternal:async value=>opened.push(value)},safeSourceURL,hexCommunitySourceURLs:()=>[],hexChampionSource:'https://aramgg.com/data/champions-stats.json',isReleaseNotesUrl:()=>false});
+ const currentLicense=hexAugmentStatistics(game).licenseUrl;
  for(const url of [HEX_AUGMENT_STATISTICS_SOURCE,HEX_AUGMENT_STATISTICS_LICENSE,currentLicense])await open(url);
  assert.deepEqual(opened,[HEX_AUGMENT_STATISTICS_SOURCE,HEX_AUGMENT_STATISTICS_LICENSE,currentLicense]);
  for(const url of [HEX_AUGMENT_STATISTICS_SOURCE+'?redirect=elsewhere',HEX_AUGMENT_STATISTICS_SOURCE+'/other',HEX_AUGMENT_STATISTICS_LICENSE+'?x=1','https://github.com.evil.invalid/czgreat/aramhex-data'])await assert.rejects(open(url),/不支持的链接/);

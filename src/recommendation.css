@@ -48,8 +48,8 @@ body:has(.recommendation-ui,.recommendation-app) #overlay-root :is(button,input,
 .recommendation-ui .companion-persistent {padding:10px 12px;background:var(--rb-panel);border-color:var(--rb-line);max-height:none;overflow:visible}
 .recommendation-ui .companion-team-compact .companion-roster {gap:5px;grid-template-columns:repeat(5,minmax(0,1fr));width:100%}
 .recommendation-ui .companion-team-compact .companion-roster-row {--roster-avatar:44px;position:relative;aspect-ratio:1;border:1px solid transparent;border-radius:8px;background:transparent;min-width:0;padding:0}
-.recommendation-ui .companion-team-compact .companion-roster-row.in-scope {background:#2b2b28;border-color:#7b7970}
-.recommendation-ui .companion-team-compact .companion-roster-row.out-of-scope {background:transparent;border-color:var(--rb-line)}
+.recommendation-ui .companion-team-compact .companion-roster-row.in-scope {background:var(--rb-scope-bg);border-color:var(--rb-scope-line)}
+.recommendation-ui .companion-team-compact .companion-roster-row.out-of-scope {background:var(--rb-panel);border-color:var(--rb-line)}
 .recommendation-ui .companion-team-now:not(.companion-team-compact) .companion-roster-row {border-color:var(--rb-line)}
 .recommendation-ui .companion-team-now:not(.companion-team-compact) .companion-roster-hero {color:var(--rb-ink);border-color:var(--rb-line);background:transparent}
 .recommendation-ui .companion-team-now:not(.companion-team-compact) .companion-roster-hero:hover {background:var(--rb-tint)}
@@ -65,8 +65,8 @@ body:has(.recommendation-ui,.recommendation-app) #overlay-root :is(button,input,
 .recommendation-ui .companion-team-compact .companion-roster-hero>span>small {color:var(--rb-muted);font-size:calc(12px * var(--text-scale));line-height:1.4}
 .recommendation-ui .companion-team-compact .companion-scope-toggle {position:static;width:24px;height:24px;min-height:24px;flex-shrink:0;font-size:12px;border-radius:4px;background:transparent;border:0;color:var(--rb-subtle)}
 .recommendation-ui .companion-team-compact .companion-scope-toggle[aria-pressed=true] {color:var(--rb-accent);background:transparent}
-.recommendation-ui .companion-scope-toggle .scope-check {width:13px;height:13px;border:1px solid var(--rb-subtle);border-radius:3px;display:grid;place-items:center;line-height:1;font-size:11px}
-.recommendation-ui .companion-scope-toggle[aria-pressed=true] .scope-check {background:var(--rb-tint);border-color:var(--rb-accent);color:var(--rb-accent)}
+.recommendation-ui .companion-scope-toggle .scope-check {display:block;width:7px;height:7px;min-width:7px;padding:0;border:1px solid #8391a2;border-radius:50%;background:transparent;box-shadow:none}
+.recommendation-ui .companion-scope-toggle[aria-pressed=true] .scope-check {border-color:var(--rb-ours);background:var(--rb-ours);box-shadow:0 0 5px var(--rb-ours),0 0 12px color-mix(in srgb,var(--rb-ours) 45%,transparent)}
 .recommendation-ui .companion-roster-state {background:var(--rb-raised);color:var(--rb-muted);border-color:var(--rb-line)}
 .recommendation-ui .companion-persistent .pregame-controls {display:flex;align-items:center;flex-wrap:nowrap;margin-top:8px;color:var(--rb-muted);gap:6px}
 .role-icon {fill:currentColor;stroke:none}
@@ -120,7 +120,7 @@ body:has(.recommendation-ui,.recommendation-app) #overlay-root :is(button,input,
 .recommendation-ui .candidate-actions .candidate-propose {border:1px solid var(--rb-line);color:var(--rb-muted);background:transparent;font-weight:500;font-size:calc(12px * var(--text-scale))}
 .recommendation-ui .candidate-actions .candidate-propose:hover {background:var(--rb-tint);border-color:var(--rb-accent);color:var(--rb-accent)}
 .recommendation-ui .candidate-actions [data-action=room-vote] {border:1px solid var(--rb-line);background:var(--rb-raised);color:var(--rb-ink)}
-.recommendation-ui .candidate-actions [data-action=room-vote].active {background:var(--rb-tint);border-color:var(--rb-accent);color:var(--rb-accent)}
+.recommendation-ui .candidate-actions [data-action=room-vote].active {background:var(--rb-vote-bg);border-color:var(--rb-vote-line);color:var(--rb-success)}
 .recommendation-ui .companion-candidate>.candidate-fit {margin:1px 0 0}
 .recommendation-ui .candidate-details[open]>summary {border-color:var(--rb-line)}
 .recommendation-ui .candidate-fit .lineup-fit>summary {font-size:calc(12px * var(--text-scale));color:var(--rb-muted);font-weight:400}
@@ -180,7 +180,7 @@ body:has(.recommendation-ui,.recommendation-app) #overlay-root :is(button,input,
 .recommendation-ui :is(.ballot-heroes,.candidate-members):is([data-member-count="4"],[data-member-count="5"]) {align-items:start}
 .recommendation-ui :is(.ballot-heroes,.candidate-members):is([data-member-count="4"],[data-member-count="5"])>:is(.ballot-member,.candidate-member) {justify-content:flex-start}
 .recommendation-ui .ballot-row-actions .btn {min-height:32px;padding:5px 7px;font-size:calc(12px * var(--text-scale));background:var(--rb-raised);color:var(--rb-ink);border-color:var(--rb-line)}
-.recommendation-ui .room-ballot-row [data-action=room-vote].active {background:var(--rb-tint);border-color:var(--rb-accent);color:var(--rb-accent)}
+.recommendation-ui .room-ballot-row [data-action=room-vote].active {background:var(--rb-vote-bg);border-color:var(--rb-vote-line);color:var(--rb-success)}
 .recommendation-ui .ballot-row-detail>.btn {min-height:30px;padding:4px 0;color:var(--rb-muted);background:transparent;font-size:calc(12px * var(--text-scale));max-width:calc(100% - 94px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block}
 .recommendation-ui .ballot-row-detail>.btn:hover {color:var(--rb-accent)}
 .recommendation-ui .ballot-row-detail .lineup-fit>summary {color:var(--rb-muted);font-size:calc(12px * var(--text-scale));font-weight:400}
@@ -227,13 +227,13 @@ body:has(.recommendation-ui,.recommendation-app) #overlay-root :is(button,input,
 .recommendation-app .draft-compare-header h1 {font-size:calc(22px * var(--text-scale));letter-spacing:-.3px;font-weight:650;color:var(--rb-ink)}
 .recommendation-app .page[data-page=draft] .task-roster.slots {gap:6px;flex-shrink:0;width:100%}
 .recommendation-app .page[data-page=draft] .task-roster .slot {padding:4px;gap:4px;border:1px solid var(--rb-line);border-radius:6px;background:var(--rb-panel);min-height:0;position:relative}
-.recommendation-app .page[data-page=draft] .task-roster .slot.party {background:#2b2b28;border-color:#7b7970}
+.recommendation-app .page[data-page=draft] .task-roster .slot.party {background:var(--rb-scope-bg);border-color:var(--rb-scope-line)}
 .recommendation-app .slot-heading {display:flex;align-items:center;justify-content:space-between;gap:3px;min-width:0}
 .recommendation-app .task-roster .slot-role {display:flex;align-items:center;justify-content:flex-start;gap:5px;color:var(--rb-muted);font-size:calc(12px * var(--text-scale));min-width:0}
 .recommendation-app .slot-role .role-icon {width:16px;height:16px;min-width:16px;padding:0;border-radius:0;background:none;color:var(--rb-muted)}
 .recommendation-app .slot-self {font-size:11px;color:var(--rb-accent);font-style:normal;font-weight:500}
-.recommendation-app .page[data-page=draft] .task-roster .slot-toggle {min-height:24px;padding:2px 5px;background:transparent;color:var(--rb-subtle);border:0;border-radius:4px;font-size:calc(11px * var(--text-scale));white-space:nowrap}
-.recommendation-app .page[data-page=draft] .task-roster .slot-toggle.on {background:var(--rb-bg);color:var(--rb-accent)}
+.recommendation-app .page[data-page=draft] .task-roster .slot-toggle {width:24px;height:24px;min-width:24px;min-height:24px;display:grid;place-items:center;padding:0;background:transparent;color:var(--rb-muted);border:0;border-radius:4px;box-shadow:none;font-size:calc(11px * var(--text-scale));white-space:nowrap}
+.recommendation-app .page[data-page=draft] .task-roster .slot-toggle.on {background:transparent;color:var(--rb-muted)}
 .recommendation-app .page[data-page=draft] .task-roster .champ-pick {display:flex;width:100%;min-height:42px;padding:4px 0;gap:7px;justify-content:flex-start;border-radius:5px;color:var(--rb-ink)}
 .recommendation-app .task-roster .champ-pick:hover {background:var(--rb-tint)}
 .recommendation-app .task-roster .champ-pick .portrait,
@@ -273,13 +273,13 @@ body:has(.recommendation-ui,.recommendation-app) #overlay-root :is(button,input,
 .recommendation-app .task-candidate-list .room-ballot-board {margin:0 0 10px}
 .recommendation-app .task-candidate-list .room-ballot-board>header h3 {color:var(--rb-ink);font-size:var(--ui-text)}
 .recommendation-app .task-candidate-list .room-ballot-board>header>span {color:var(--rb-muted);font-size:calc(12px * var(--text-scale))}
-.recommendation-app .task-candidate-list .room-ballot-row {border-color:var(--rb-line);background:var(--rb-panel)}
+.recommendation-app .task-candidate-list .room-ballot-row {border-color:var(--rb-ballot-line);background:var(--rb-ballot-bg)}
 .recommendation-app .ballot-member {color:var(--rb-ink);border-radius:5px}
 .recommendation-app .ballot-member small {color:var(--rb-muted)}
 .recommendation-app .ballot-member[data-own=true] small {color:var(--rb-accent)}
 .recommendation-app .ballot-member[data-own=true] .portrait {border:1px solid var(--rb-accent)}
 .recommendation-app .ballot-row-actions .btn {background:var(--rb-raised);color:var(--rb-ink);border-color:var(--rb-line)}
-.recommendation-app .ballot-row-actions [data-action=room-vote].active {background:var(--rb-tint);color:var(--rb-accent);border-color:var(--rb-accent)}
+.recommendation-app .ballot-row-actions [data-action=room-vote].active {background:var(--rb-vote-bg);color:var(--rb-success);border-color:var(--rb-vote-line)}
 .recommendation-app .ballot-row-detail>.btn {max-width:calc(100% - 94px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--rb-muted)}
 .recommendation-app .ballot-row-detail .lineup-fit>summary {color:var(--rb-muted);font-size:calc(12px * var(--text-scale));font-weight:400}
 .recommendation-app .companion-incoming-wrap {border-color:var(--rb-line)}
@@ -430,7 +430,7 @@ body:has(.recommendation-ui,.recommendation-app) #overlay-root :is(button,input,
 .recommendation-ui .companion-team-compact .companion-roster-row.in-scope .roster-portrait :is(.portrait,.empty-portrait) {border-color:var(--rb-accent)}
 .recommendation-app .slot-heading {position:absolute;top:1px;left:1px;right:1px;justify-content:space-between;min-height:0;pointer-events:none;z-index:2}
 .recommendation-app .slot-heading>.slot-toggle {pointer-events:auto}
-.recommendation-app .task-roster .slot-toggle {display:grid;place-items:center;width:24px;padding:0!important;border:1px solid var(--rb-line)!important;margin-left:auto}
+.recommendation-app .task-roster .slot-toggle {display:grid;place-items:center;width:24px;padding:0;border:0;margin-left:auto}
 .recommendation-app .task-roster .champ-pick .roster-portrait :is(.portrait,.empty-portrait) {width:44px;height:44px}
 .recommendation-app .task-roster .slot .roster-role-mark {background:var(--rb-panel);color:var(--rb-ink)}
 :is(.recommendation-ui,.recommendation-app) .pregame-role .select {width:76px;min-width:0;padding-inline:7px}
@@ -500,7 +500,7 @@ body:has(.recommendation-ui,.recommendation-app) #overlay-root :is(button,input,
 :is(.recommendation-ui,.recommendation-app) :is(.candidate-role-mark,.ballot-role-mark) {display:block;position:absolute;right:-2px;bottom:-2px;width:18px;height:18px;padding:2px;background:var(--rb-panel);border-radius:3px;color:var(--rb-muted);pointer-events:none}
 :is(.recommendation-ui,.recommendation-app) :is(.candidate-member,.ballot-member) .candidate-self {position:absolute;top:0;left:0;display:block;padding:0 2px;background:var(--rb-accent);color:var(--rb-bg);font-size:calc(9px * var(--text-scale));line-height:calc(12px * var(--text-scale));border-radius:2px;z-index:1;pointer-events:none}
 .recommendation-ui .companion-candidate .candidate-members .candidate-self,
-:is(.recommendation-ui,.recommendation-app) .ballot-heroes .candidate-self {width:max-content!important}
+:is(.recommendation-ui,.recommendation-app) .ballot-heroes .candidate-self {width:max-content}
 :is(.recommendation-ui,.recommendation-app) .candidate-unusual {position:absolute;right:0;top:0;font-style:normal;color:var(--rb-warning);background:var(--rb-bg);font-size:11px;font-weight:700;line-height:12px;border-radius:2px;padding:0 2px}
 .recommendation-loading-row {display:grid;grid-template-columns:minmax(0,1fr) 60px;align-items:center;gap:9px 8px;padding:8px;border-bottom:1px solid var(--rb-line)}
 .recommendation-loading-status {position:absolute;width:1px;height:1px;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
@@ -540,20 +540,20 @@ body:has(.recommendation-ui,.recommendation-app) #overlay-root :is(button,input,
 }
 
 /* State colors remain local to membership, proposals and explicit actions. */
-:is(.recommendation-ui,.recommendation-app) :is(.companion-scope-toggle,.slot-toggle) {width:24px;height:24px;min-width:24px;display:grid;place-items:center;padding:0!important;background:transparent!important;border:0!important;color:var(--rb-muted)!important;box-shadow:none!important}
-:is(.recommendation-ui,.recommendation-app) .scope-check {display:block;width:7px!important;height:7px!important;min-width:7px;padding:0;border:1px solid #8391a2!important;border-radius:50%!important;background:transparent!important;box-shadow:none}
-:is(.recommendation-ui,.recommendation-app) :is(.companion-scope-toggle[aria-pressed=true],.slot-toggle[aria-pressed=true]) .scope-check {border-color:var(--rb-ours)!important;background:var(--rb-ours)!important;box-shadow:0 0 5px var(--rb-ours),0 0 12px color-mix(in srgb,var(--rb-ours) 45%,transparent)}
-.recommendation-ui .companion-roster-row.in-scope,.recommendation-app .task-roster .slot.party {background:var(--rb-scope-bg)!important;border-color:var(--rb-scope-line)!important}
-.recommendation-ui .companion-roster-row.out-of-scope {background:var(--rb-panel)!important;border-color:var(--rb-line)!important}
+:is(.recommendation-ui,.recommendation-app) :is(.companion-scope-toggle,.slot-toggle) {width:24px;height:24px;min-width:24px;display:grid;place-items:center;padding:0;background:transparent;border:0;color:var(--rb-muted);box-shadow:none}
+:is(.recommendation-ui,.recommendation-app) .scope-check {display:block;width:7px;height:7px;min-width:7px;padding:0;border:1px solid #8391a2;border-radius:50%;background:transparent;box-shadow:none}
+:is(.recommendation-ui,.recommendation-app) :is(.companion-scope-toggle[aria-pressed=true],.slot-toggle[aria-pressed=true]) .scope-check {border-color:var(--rb-ours);background:var(--rb-ours);box-shadow:0 0 5px var(--rb-ours),0 0 12px color-mix(in srgb,var(--rb-ours) 45%,transparent)}
+.recommendation-ui .companion-roster-row.in-scope,.recommendation-app .task-roster .slot.party {background:var(--rb-scope-bg);border-color:var(--rb-scope-line)}
+.recommendation-ui .companion-roster-row.out-of-scope {background:var(--rb-panel);border-color:var(--rb-line)}
 :is(.recommendation-ui,.recommendation-app) .roster-portrait {position:relative}
 :is(.recommendation-ui,.recommendation-app) .roster-lock {position:absolute;left:0;top:0;display:grid;place-items:center;width:17px;height:17px;background:var(--rb-bg);color:var(--rb-ink);border:1px solid var(--rb-line);border-radius:4px;pointer-events:none;z-index:2}
 .recommendation-ui .companion-roster-hero>.roster-lock {left:2px;top:2px}
 :is(.recommendation-ui,.recommendation-app) .roster-lock .icon {width:12px;height:12px;stroke-width:2}
-:is(.recommendation-ui,.recommendation-app) .room-ballot-row {background:var(--rb-ballot-bg)!important;border-color:var(--rb-ballot-line)!important}
-:is(.recommendation-ui,.recommendation-app) [data-action=room-vote][aria-pressed=true] {background:var(--rb-vote-bg)!important;border-color:var(--rb-vote-line)!important;color:var(--rb-success)!important}
-:is(.recommendation-ui,.recommendation-app) :is([data-action=room-propose],[data-action=propose-result],.configuration-choice .btn) {border-color:var(--rb-action-line)!important;color:var(--rb-action)!important;background:var(--rb-action-bg)!important}
-:is(.recommendation-ui,.recommendation-app) :is([data-action=propose-result],.configuration-choice .btn):hover:not(:disabled) {border-color:var(--rb-action)!important;background:color-mix(in srgb,var(--rb-action-bg) 82%,var(--rb-action))!important}
-.recommendation-ui .companion-tabs .btn.active {color:var(--rb-action)!important;border-bottom-color:var(--rb-action)!important;background:var(--rb-tint)!important}
+:is(.recommendation-ui,.recommendation-app) .room-ballot-row {background:var(--rb-ballot-bg);border-color:var(--rb-ballot-line)}
+:is(.recommendation-ui,.recommendation-app) [data-action=room-vote][aria-pressed=true] {background:var(--rb-vote-bg);border-color:var(--rb-vote-line);color:var(--rb-success)}
+:is(.recommendation-ui,.recommendation-app) :is([data-action=room-propose],[data-action=propose-result],.configuration-choice .btn) {border-color:var(--rb-action-line);color:var(--rb-action);background:var(--rb-action-bg)}
+:is(.recommendation-ui,.recommendation-app) :is([data-action=propose-result],.configuration-choice .btn):hover:not(:disabled) {border-color:var(--rb-action);background:color-mix(in srgb,var(--rb-action-bg) 82%,var(--rb-action))}
+.recommendation-ui .companion-tabs .btn.active {color:var(--rb-action);border-bottom-color:var(--rb-action);background:var(--rb-tint)}
 .configuration-heading {display:flex;align-items:center;gap:9px;margin:0 0 12px;color:var(--rb-ink)}
 .configuration-heading>.portrait {width:32px;height:32px}
 .configuration-role {display:flex;align-items:center;gap:3px;margin-left:auto;color:var(--rb-muted)}
@@ -590,7 +590,7 @@ body:has(.recommendation-ui,.recommendation-app) #overlay-root :is(button,input,
 .configuration-drawer .drawer-content {padding:16px}
 @media(max-width:321px){.configuration-current{padding:8px}.configuration-equipment img{width:27px;height:27px}.configuration-skills{gap:4px;font-size:11px}.configuration-choice>header{align-items:flex-start}.configuration-choice>header>div{display:block}.configuration-choice>header small{display:block}}
 
-:is(.recommendation-ui,.recommendation-app) .roster-portrait>.roster-lock {width:17px!important;height:17px!important;left:-2px;top:-2px;padding:0!important;line-height:1;border-radius:4px}
+:is(.recommendation-ui,.recommendation-app) .roster-portrait>.roster-lock {width:17px;height:17px;left:-2px;top:-2px;padding:0;line-height:1;border-radius:4px}
 .recommendation-ui .companion-roster-state.sr-only {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);padding:0;border:0}
 
 /* The roster displays picks; choosing a hero lives in the preselection entry. */
@@ -657,7 +657,7 @@ body:has(.recommendation-ui,.recommendation-app) #overlay-root .preselection-pic
 .lineup-fit-hover small{color:var(--rb-muted,#a6bac5);font-size:11px}
 :is(.recommendation-app,.recommendation-ui) .ballot-proposers{flex:0 0 62px;width:62px;align-self:flex-start;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;max-height:36px;overflow:hidden;white-space:normal;word-break:break-all;color:var(--rb-muted);font-size:11px;line-height:18px;cursor:help}
 .recommendation-ui .ballot-heroes[data-member-count="5"]{gap:4px}
-:is(.recommendation-app,.recommendation-ui) .ballot-rank{display:none!important}
+:is(.recommendation-app,.recommendation-ui) .ballot-rank{display:none}
 .recommendation-app .page:not([data-page=draft]){padding:14px 18px}
 .recommendation-app .page-heading{margin-bottom:12px}
 .recommendation-app .page-heading h1{font-size:22px}
@@ -698,7 +698,7 @@ body:has(.recommendation-ui,.recommendation-app) #overlay-root .preselection-pic
 .recommendation-app .hex-comparison .panel-body{padding:10px 12px}
 .recommendation-app .hex-comparison .panel-head h3{font-size:14px}
 .recommendation-app .hex-comparison .panel-head p{font-size:12px}
-.recommendation-app .hex-side .detail-section{margin-top:10px!important}
+.recommendation-app .hex-side .detail-section{margin-top:10px}
 .recommendation-ui .companion-persistent .pregame-controls{flex-wrap:wrap;gap:5px}
 .recommendation-ui .pregame-controls .pregame-secondary{display:flex;flex-wrap:wrap;align-items:center;flex:1 0 auto;width:auto;max-width:100%;justify-content:space-between;gap:6px}
 .recommendation-ui .pregame-secondary .pregame-style-select{flex:none;margin-left:0}

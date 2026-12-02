@@ -51,8 +51,8 @@ test('cancelling a stalled DNS lookup releases the main update lock and removes 
  let requests=0,lookups=0;
  const service=createAppUpdateService({...options,insecureHosts:[],mirrorBase:'https://mirror.smoke',
   lookup:()=>{lookups++;started.resolve();return late.promise;},request:()=>{requests++;throw Error('Cancelled DNS must not create a request');}});
- const {handlers,context,snapshots}=await mainFixture(service);context.release=release;
- vm.runInContext('appUpdateStatus={phase:"available",release};',context);
+ const {handlers,coordinator,snapshots}=await mainFixture(service);
+ coordinator.setStatus({phase:'available',release});
  const download=handlers.get('app-update-download')();
  await started.promise;assert.equal(await handlers.get('app-update-cancel')(),true);await download;
  assert.equal(snapshots.at(-1).phase,'available');assert.equal(lookups,1);assert.equal(requests,0);
@@ -82,26 +82,30 @@ test('redirect responses are closed before following Location even when their bo
  assert.equal((await service.pending()).file,record.file);
 });
 test('release links preserve validated custom catalog sources without opening arbitrary GitHub pages',async()=>{
+ const {createOpenLinkHandler}=await import('../electron/kernel/open-link-policy.cjs');
  const url='https://github.com/Legender134/rift-buddy/blob/main/README.md',catalog={duos:[],trios:[{sources:[{name:'自定义组合依据',url}]}]};
  // This handler consumes already accepted source URLs; catalog validation has
  // its own tests and this permission boundary does not need game/build assets.
- const source=await fs.readFile(new URL('../electron/main.cjs',import.meta.url),'utf8'),handlers=new Map(),opened=[];
- vm.runInNewContext(source.slice(source.indexOf(" guard('open-link'"),source.indexOf(" guard('export-preparation'")),{URL,Error,data:{catalog},catalogCore:{safeSourceURL},isReleaseNotesUrl,guard:(name,handler)=>handlers.set(name,handler),shell:{openExternal:async value=>opened.push(value)}});
- await handlers.get('open-link')(url);
- await handlers.get('open-link')('https://github.com/Legender134/rift-buddy/releases/tag/v0.46.0');
+ const opened=[];
+ const openLink=createOpenLinkHandler({getData:()=>({catalog}),shell:{openExternal:async value=>opened.push(value)},safeSourceURL,isReleaseNotesUrl});
+ await openLink(url);
+ await openLink('https://github.com/Legender134/rift-buddy/releases/tag/v0.46.0');
  assert.equal(opened.length,2);assert.equal(opened[0],url);
- await assert.rejects(handlers.get('open-link')('https://github.com/other/repo/blob/main/README.md'),/不支持的链接/);
- await assert.rejects(handlers.get('open-link')('https://github.com/Legender134/rift-buddy/blob/main/other.md'),/不支持的链接/);
+ await assert.rejects(openLink('https://github.com/other/repo/blob/main/README.md'),/不支持的链接/);
+ await assert.rejects(openLink('https://github.com/Legender134/rift-buddy/blob/main/other.md'),/不支持的链接/);
  assert.equal(opened.length,2);
 });
 async function mainFixture(service,preferences={}){
- const source=await fs.readFile(new URL('../electron/main.cjs',import.meta.url),'utf8'),handlers=new Map(),snapshots=[];
- const context={Promise,AbortController,AbortSignal,Error,quitting:false,win:null,state:{preferences},app:{getVersion:()=> '0.46.0',quit:()=>{}},guard:(name,fn)=>handlers.set(name,fn),compareAppVersion:()=>1,releasePageUrl:()=>'',updater:()=>service,publishWindows:(_channel,value)=>snapshots.push(value),snapshots};
- vm.createContext(context);
- const init=source.slice(source.indexOf(' let appUpdateStatus='),source.indexOf(' const {changePresentation}'));
- const guards=source.slice(source.indexOf(" guard('app-update-check'"),source.indexOf(" guard('apply-runes'"));
- vm.runInContext(init+guards+'win={webContents:{send:(_channel,s)=>snapshots.push(s)}};',context);
- return {context,handlers,snapshots};
+ const {createAppUpdaterCoordinator}=await import('../electron/kernel/app-updater-coordinator.cjs');
+ const handlers=new Map(),snapshots=[];
+ let quitting=false;
+ const coordinator=createAppUpdaterCoordinator({
+  guard:(name,fn)=>handlers.set(name,fn),shell:{openPath:async()=>''},app:{getVersion:()=> '0.46.0',quit:()=>{}},
+  updater:()=>service,compareVersions:()=>1,releasePageUrl:()=>'',getState:()=>({preferences}),
+  isQuitting:()=>quitting,markQuitting:()=>{quitting=true;},publishProgress:value=>snapshots.push(value),
+  startBackgroundSweeps:false,
+ });
+ return {coordinator,handlers,snapshots};
 }
 test('install waits for spawn, reports asynchronous failure and keeps a retryable package',{timeout:3000},async t=>{
  const {options,service}=await fixture(t,normalResponse);await service.download(release);
@@ -209,8 +213,8 @@ test('a timed-out mirror leaves a fresh direct attempt that can finish successfu
   else normalResponse(req,res);
  });
  t.mock.timers.enable({apis:['setTimeout']});
- const service=createAppUpdateService({...options,mirrorBase:'https://mirror.smoke'}),{handlers,context,snapshots}=await mainFixture(service);
- context.release=release;vm.runInContext('appUpdateStatus={phase:"available",release};',context);
+ const service=createAppUpdateService({...options,mirrorBase:'https://mirror.smoke'}),{handlers,coordinator,snapshots}=await mainFixture(service);
+ coordinator.setStatus({phase:'available',release});
  const download=handlers.get('app-update-download')();await started;t.mock.timers.tick(600001);
  const result=await download;t.mock.timers.reset();
  assert.equal(result.phase,'ready');assert.equal(result.record.sha256,sha);
@@ -231,15 +235,17 @@ test('slow timestamp saving cannot overwrite newer download progress or ready st
  receive({phase:'available',release});assert.equal(context.appUpdate.dismissed,undefined);
 });
 test('main serializes installation, blocks conflicting operations and restores ready after failure',async()=>{
- const source=await fs.readFile(new URL('../electron/main.cjs',import.meta.url),'utf8');
- const handlers=new Map(),snapshots=[];let finish,launches=0,quits=0;
+ const {createAppUpdaterCoordinator}=await import('../electron/kernel/app-updater-coordinator.cjs');
+ const handlers=new Map(),snapshots=[];let finish,launches=0,quits=0,quitting=false;
  const ready={phase:'ready',release,record:{version:release.version}};
- const context={Promise,AbortController,AbortSignal,Error,quitting:false,win:null,state:{preferences:{}},app:{getVersion:()=> '0.45.0',quit:()=>quits++},guard:(name,fn)=>handlers.set(name,fn),compareAppVersion:()=>1,releasePageUrl:()=>'',publishWindows:(_channel,value)=>snapshots.push(value),updater:()=>({pending:async()=>({version:release.version}),install:()=>{launches++;return new Promise((resolve,reject)=>{finish={resolve,reject};});}})};
- vm.createContext(context);
- const init=source.slice(source.indexOf(" let appUpdateStatus="),source.indexOf(" const {changePresentation}"));
- const guards=source.slice(source.indexOf(" guard('app-update-check'"),source.indexOf(" guard('apply-runes'"));
- vm.runInContext(init+guards,context);context.ready=ready;
- vm.runInContext('appUpdateStatus=ready;win={webContents:{send:(_name,s)=>snapshots.push(s)}};',Object.assign(context,{snapshots}));
+ const coordinator=createAppUpdaterCoordinator({
+  guard:(name,fn)=>handlers.set(name,fn),shell:{openPath:async()=>''},app:{getVersion:()=> '0.45.0',quit:()=>quits++},
+  updater:()=>({pending:async()=>({version:release.version}),install:()=>{launches++;return new Promise((resolve,reject)=>{finish={resolve,reject};});}}),
+  compareVersions:()=>1,releasePageUrl:()=>'',getState:()=>({preferences:{}}),
+  isQuitting:()=>quitting,markQuitting:()=>{quitting=true;},publishProgress:value=>snapshots.push(value),
+  startBackgroundSweeps:false,
+ });
+ coordinator.setStatus(ready);
  const first=handlers.get('app-update-install')(),second=handlers.get('app-update-install')();
  const failures=[assert.rejects(first,/EACCES/),assert.rejects(second,/EACCES/)];
  await Promise.resolve();assert.equal(launches,1);

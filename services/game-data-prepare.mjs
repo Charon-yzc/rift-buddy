@@ -62,6 +62,12 @@ export async function createGameDataPreparer({bundleRoot,localRoot,catalogSummar
   selectBuildSource(next,buildSource()||current.buildSource);
   if(bundle)applyFeedBundle(next,bundle,manifest);
   const identity=generationBaseIdentity(next),matchesBundle=identity===bundledIdentity;
+  next.gameBaseIdentity=identity;
+  // Kick off all three optional signed feed reads concurrently once next.hexBuilds is finalized,
+  // overlapping their disk I/O with image override checks and catalog validation.
+  const optionalFeedsPromise=Promise.all([
+   loadCachedHexRankings(localRoot,next),loadCachedHexItemsFeed(localRoot,next),loadCachedCommunityRadarFeed(localRoot,next),
+  ]);
   // Version alone cannot authenticate values against a same-version hotfix.
   next.abilityReference=matchesBundle?bundledAbilities:await loadCachedAbilitiesFeed(localRoot,next);
   // Keep the validated bundled text available for explicit comparison, without
@@ -73,9 +79,7 @@ export async function createGameDataPreparer({bundleRoot,localRoot,catalogSummar
   next.imageOverrides={...Object.fromEntries(entries.filter(([key])=>!bundledKeys.has(key))),...cached.overrides};
   const summary=catalogSummary(next);next.catalog=validateCatalog(summary.catalog);next.catalogInfo=summary.info;
   next.communityHexRoutes=current.patch===next.patch?current.communityHexRoutes||null:null;
-  const [signedHexRankings,hexItemStats,communityRadar]=await Promise.all([
-   loadCachedHexRankings(localRoot,next),loadCachedHexItemsFeed(localRoot,next),loadCachedCommunityRadarFeed(localRoot,next),
-  ]);
+  const [signedHexRankings,hexItemStats,communityRadar]=await optionalFeedsPromise;
   const derivedHexRankings=signedHexRankings?null:deriveLocalHexRankings(next);
   if(derivedHexRankings){
    const {localDerived,...payload}=derivedHexRankings;

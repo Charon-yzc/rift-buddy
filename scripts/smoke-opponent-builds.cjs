@@ -41,8 +41,8 @@ async function run(){
  await until(()=>js('!!document.querySelector("[data-action=sync]")'),'UI missing');await sync();await sync();await click('[data-action=my-build]');
  await change('#overlay-root [data-matchup-target]','Ahri');await until(()=>js('!!document.querySelector("[data-matchup-build]")'),'Explicit opponent choices missing');
  if(phase==='prepare'){
-  assert.equal(Object.keys((await boot()).data.opponentBuildSources).length,0);const generic=JSON.stringify((await boot()).data.builds);
-  await click('[data-action=refresh-opponent-build]');await until(()=>js('document.querySelector("[data-matchup-build]").textContent.includes("对手条件统计 16.20")'),'Scoped source never reached renderer');assert.equal(vendorCalls,2);assert.equal(JSON.stringify((await boot()).data.builds),generic);
+  assert.equal(Object.keys((await boot()).data.opponentBuildSources).length,0);const generic=JSON.stringify((await boot()).data.buildSources);
+  await click('[data-action=refresh-opponent-build]');await until(()=>js('document.querySelector("[data-matchup-build]").textContent.includes("对手条件统计 16.20")'),'Scoped source never reached renderer');assert.equal(vendorCalls,2);assert.equal(JSON.stringify((await boot()).data.buildSources),generic);
   assert.ok(!(await latestPreparation())?.sourceOpponent,'Fetching must not adopt a configuration');
   await click('[data-action=matchup-rune]:not(:disabled)');await until(async()=>(await latestPreparation())?.sourceOpponent==='Ahri','Source scope not saved');
   const rune=(await latestPreparation()).runeId;assert.ok(rune);assert.match(await js('document.querySelector(".source-opponent-scope").textContent'),/来源筛选 · 对 阿狸/);

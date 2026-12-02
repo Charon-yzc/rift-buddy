@@ -28,5 +28,8 @@ test('signed update-only attribution requires its supporting client and preserve
  const bad=structuredClone(routes);bad.routes.find(r=>r.hero==='Caitlyn').communitySource.editedAt=undefined;await assert.rejects(publishCommunityData({...opts,hexRoutes:bad}),/来源/);assert.deepEqual(await fs.readFile(path.join(opts.publicRoot,'community/v1/latest.json')),pointer);
 });
 test('actual external-link handler authorizes the current cited editorial page only',async()=>{
- const source=await fs.readFile(new URL('../electron/main.cjs',import.meta.url),'utf8'),handlers=new Map(),opened=[],data={...game,catalog};vm.runInNewContext(source.slice(source.indexOf(" guard('open-link'"),source.indexOf(" guard('export-preparation'")),{URL,Error,HEX_CHAMPION_SOURCE,data,catalogCore:{safeSourceURL},hexCommunitySourceURLs,isReleaseNotesUrl:()=>false,guard:(name,handler)=>handlers.set(name,handler),shell:{openExternal:async x=>opened.push(x)}});await handlers.get('open-link')(url);assert.deepEqual(opened,[url]);for(const bad of [url+'?date=2026-10-25','https://expcarry.com/another-article','https://expcarry.com.evil.invalid/lol-aram-mayhem-builds'])await assert.rejects(handlers.get('open-link')(bad),/不支持/);data.patch='16.22';await assert.rejects(handlers.get('open-link')(url),/不支持/);assert.equal(opened.length,1);
+ const {createOpenLinkHandler}=await import('../electron/kernel/open-link-policy.cjs');
+ const opened=[],data={...game,catalog};
+ const openLink=createOpenLinkHandler({getData:()=>data,shell:{openExternal:async x=>opened.push(x)},safeSourceURL,hexCommunitySourceURLs,hexChampionSource:HEX_CHAMPION_SOURCE,isReleaseNotesUrl:()=>false});
+ await openLink(url);assert.deepEqual(opened,[url]);for(const bad of [url+'?date=2026-10-25','https://expcarry.com/another-article','https://expcarry.com.evil.invalid/lol-aram-mayhem-builds'])await assert.rejects(openLink(bad),/不支持/);data.patch='16.22';await assert.rejects(openLink(url),/不支持/);assert.equal(opened.length,1);
 });

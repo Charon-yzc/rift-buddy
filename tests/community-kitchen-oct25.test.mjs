@@ -30,11 +30,12 @@ test('Quinn core instructions never inherit the optional Navori purchase effect'
  for(const mutate of [()=>{},d=>d.items[6675].description+='drift',d=>d.items[6675].gold.purchasable=false,d=>d.items[6675].maps['12']=false]){const d=structuredClone(game);mutate(d);const r=find(d,'Quinn',1019),m=hexMechanismMicroRoutes([r])[0];assert(r);assert.doesNotMatch([r.summary,...r.play,...m.augments.map(a=>a.brief)].join(' '),/普攻.*缩短.*冷却|缩短.*剩余/);}
 });
 test('actual external-link handler authorizes only the active dated editorial recipes',async()=>{
- const source=await fs.readFile(new URL('../electron/main.cjs',import.meta.url),'utf8'),handlers=new Map(),opened=[],data={...game,catalog};
- vm.runInNewContext(source.slice(source.indexOf(" guard('open-link'"),source.indexOf(" guard('export-preparation'")),{URL,Error,HEX_CHAMPION_SOURCE,data,catalogCore:{safeSourceURL},hexCommunitySourceURLs,isReleaseNotesUrl:()=>false,guard:(name,handler)=>handlers.set(name,handler),shell:{openExternal:async v=>opened.push(v)}});
- for(const [hero]of cases){const url=routes.routes.find(r=>r.hero===hero).communitySource.url;assert(hexCommunitySourceURLs(data).includes(url));await handlers.get('open-link')(url);}
- assert.equal(opened.length,2);for(const url of ['https://deeparam.com/kitchen','https://deeparam.com/embed/fun/cook-builds/#chefs-special-2026-10-19','https://deeparam.com/embed/fun/cook-builds/#chefs-special-2026-10-23?redirect=x'])await assert.rejects(handlers.get('open-link')(url),/不支持的链接/);
- data.patch='16.22';await assert.rejects(handlers.get('open-link')(opened[0]),/不支持的链接/);
+ const {createOpenLinkHandler}=await import('../electron/kernel/open-link-policy.cjs');
+ const opened=[],data={...game,catalog};
+ const openLink=createOpenLinkHandler({getData:()=>data,shell:{openExternal:async v=>opened.push(v)},safeSourceURL,hexCommunitySourceURLs,hexChampionSource:HEX_CHAMPION_SOURCE,isReleaseNotesUrl:()=>false});
+ for(const [hero]of cases){const url=routes.routes.find(r=>r.hero===hero).communitySource.url;assert(hexCommunitySourceURLs(data).includes(url));await openLink(url);}
+ assert.equal(opened.length,2);for(const url of ['https://deeparam.com/kitchen','https://deeparam.com/embed/fun/cook-builds/#chefs-special-2026-10-19','https://deeparam.com/embed/fun/cook-builds/#chefs-special-2026-10-23?redirect=x'])await assert.rejects(openLink(url),/不支持的链接/);
+ data.patch='16.22';await assert.rejects(openLink(opened[0]),/不支持的链接/);
 });
 test('new dated source format cannot be published for clients with the old text URL contract',async t=>{
  const root=await fs.mkdtemp(path.join(os.tmpdir(),'kitchen-source-format-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));const pair=generateKeyPairSync('ed25519'),keyFile=path.join(root,'key.pem');await fs.writeFile(keyFile,pair.privateKey.export({type:'pkcs8',format:'pem'}));const legacy=structuredClone(routes);legacy.routes=legacy.routes.filter(r=>r.itemReview===undefined);const options={publicRoot:path.join(root,'public'),keyFile,keyId:'isolated',keys:{isolated:pair.publicKey.export({type:'spki',format:'pem'})},game,catalog,hexRoutes:legacy};

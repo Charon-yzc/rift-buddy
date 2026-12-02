@@ -1,0 +1,32 @@
+/* Canonical design tokens aligned with existing --rb-* theme and --ui-* typography conventions. */
+:root {
+ --rb-font-sans: "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", sans-serif;
+ --rb-font-mono: ui-monospace, "Cascadia Mono", "Consolas", monospace;
+ --rb-bg: #10151e;
+ --rb-panel: #161e29;
+ --rb-raised: #1e2a38;
+ --rb-line: #283241;
+ --rb-ink: #e8edf4;
+ --rb-muted: #8994a7;
+ --rb-subtle: #66748a;
+ --rb-accent: #b2edcb;
+ --rb-on-accent: #123a2b;
+ --rb-tint: #1d322b;
+ --rb-ours: #28d5cf;
+ --rb-success: #9de8c4;
+ --rb-warning: #e6bf7e;
+ --rb-danger: #f4a499;
+ --rb-radius-sm: 6px;
+ --rb-radius-md: 10px;
+ --rb-radius-lg: 14px;
+ --rb-space-1: 4px;
+ --rb-space-2: 8px;
+ --rb-space-3: 12px;
+ --rb-space-4: 16px;
+ --rb-space-5: 20px;
+ --rb-space-6: 24px;
+ --text-scale: 1;
+ --ui-small: calc(13px * var(--text-scale));
+ --ui-text: calc(14px * var(--text-scale));
+ --ui-title: calc(17px * var(--text-scale));
+}

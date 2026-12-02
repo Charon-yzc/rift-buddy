@@ -8,10 +8,12 @@ import fs from 'node:fs/promises';
 test('every room IPC channel exposed by preload has a guarded handler in main',async()=>{
  const preload=await fs.readFile(new URL('../electron/preload.cjs',import.meta.url),'utf8');
  const main=await fs.readFile(new URL('../electron/main.cjs',import.meta.url),'utf8');
+ const roomKernel=await fs.readFile(new URL('../electron/kernel/room-coordinator.cjs',import.meta.url),'utf8');
  const app=await fs.readFile(new URL('../src/app.mjs',import.meta.url),'utf8');
  const exposed=[...preload.matchAll(/ipcRenderer\.invoke\('([a-z-]+)'/g)].map(m=>m[1]).filter(name=>name.startsWith('room-'));
  assert.deepEqual(exposed.sort(),['room-addresses','room-ballot','room-host','room-join','room-leave','room-publish','room-reconnect','room-relay','room-scan','room-status']);
- for(const channel of exposed)assert.match(main,new RegExp(`guard\\('${channel}'`),`${channel} is exposed but not guarded in main`);
+ assert.match(main,/createRoomCoordinator\(\{/,'main must mount room-coordinator kernel');
+ for(const channel of exposed)assert.match(roomKernel,new RegExp(`'${channel}':`),`${channel} is exposed but not registered in room-coordinator`);
  assert.match(main,/publishWindows\('room-update'/,'main must broadcast room updates to both app windows');
  assert.match(preload,/ipcRenderer\.on\('room-update'/,'preload must subscribe to room updates');
  const used=[...new Set([...app.matchAll(/api\.(room[A-Z]\w*|onRoomUpdate)/g)].map(m=>m[1]))];
@@ -20,37 +22,36 @@ test('every room IPC channel exposed by preload has a guarded handler in main',a
 });
 test('the automatic room decoration wraps updates, guards, leave state and the client poll',async()=>{
  const main=await fs.readFile(new URL('../electron/main.cjs',import.meta.url),'utf8');
+ const roomKernel=await fs.readFile(new URL('../electron/kernel/room-coordinator.cjs',import.meta.url),'utf8');
  assert.match(main,/import\('\.\.\/src\/core\/room-auto\.mjs'\)/,'main must load the auto room core');
- assert.match(main,/publishWindows\('room-update',decorateRoom\(snapshot\)\)/,'room updates must carry the auto marker');
- const guards={
-  'room-status':/guard\('room-status',\(\)=>roomService\?decorateRoom\(roomService\.snapshot\(\)\):\(roomAutoError\?decorateAutoRoom\(\{mode:'idle',members:\[\],transport:'relay'\},\{error:roomAutoError,retryAt:roomAutoFailedUntil\|\|null\}\):null\)\)/,
-  'room-leave':/guard\('room-leave',[\s\S]{0,400}?closeAutoRoom\('manual'\);[\s\S]{0,200}?return roomService\?decorateRoom\(/,
-  'room-publish':/guard\('room-publish',[^\n]*decorateRoom\(/,
- };
- for(const [name,pattern] of Object.entries(guards))assert.match(main,pattern,`${name} must return a decorated snapshot`);
- assert.match(main,/if\(roomAutoKey\)\{roomAutoBlockedKey=roomAutoKey;closeAutoRoom\('manual'\);\}/,'a manual leave must not be undone by the next poll');
- assert.match(main,/else if\(roomService\)\{roomService\.leave\(\);roomAutoError='';roomAutoFailedKey=null;roomAutoFailedUntil=0;\}/,'leaving a manual room also clears the automatic failure');
+ assert.match(roomKernel,/publishRoomUpdate\(decorateRoom\(snapshot\)\)/,'room updates must carry the auto marker');
+ assert.match(roomKernel,/'room-status':[\s\S]{0,260}?decorateRoom\(roomService\.snapshot\(\)\)/,'room-status must return a decorated snapshot');
+ assert.match(roomKernel,/'room-leave':[\s\S]{0,420}?closeAutoRoom\('manual'\);[\s\S]{0,240}?return roomService \? decorateRoom\(/,'room-leave must return a decorated snapshot');
+ assert.match(roomKernel,/'room-publish':[\s\S]{0,600}?return decorateRoom\(/,'room-publish must return a decorated snapshot');
+ assert.match(roomKernel,/roomAutoBlockedKey = roomAutoKey;\s*closeAutoRoom\('manual'\);/,'a manual leave must not be undone by the next poll');
+ assert.match(roomKernel,/roomService\.leave\(\);\s*roomAutoError = '';\s*roomAutoFailedKey = null;\s*roomAutoFailedUntil = 0;/,'leaving a manual room also clears the automatic failure');
  assert.match(main,/queueRoomAuto\(\)/,'the client poll must feed the auto room step');
- assert.match(main,/auto:!!roomAutoKey&&!!roomAutoPin/,'only an established auto room may be marked as one');
- assert.match(main,/autoRoomDecision\(\{enabled,connected:!!client\?\.connected/);
- assert.match(main,/forcedRoomNick=wanted=>autoRoomNick\(\{identity:latestClient\?\.own/,'manual rooms must force the detected game id over the typed nickname');
- assert.match(main,/decision\.key===roomAutoKey&&decision\.reason==='connected'/,'a nickname upgrade runs only in a steady connected auto room');
- assert.match(main,/roomNickInUse!==detected&&rank>roomNickSourceRank/,'a fallback nick upgrades toward the detected game id, never away from a name');
- assert.match(main,/Number\(client\.party\?\.lobbyCount\)>=1&&client\.party\?\.key\)roomAutoGoneSince=null/,'an unreadable identifier counts as missing evidence');
- assert.match(main,/blockedKey:roomAutoBlockedKey,failedKey:roomAutoFailedKey,failedRetryAt:roomAutoFailedUntil/);
- assert.match(main,/identity:client\?\.own,savedNick:state\.preferences\.roomNick/,'the room nickname comes from the public game id');
- assert.match(main,/roomAutoGoneSince=roomAutoGoneSince\?\?Date\.now\(\)/);
- assert.match(main,/roomAutoOfflineSince=roomAutoOfflineSince\?\?Date\.now\(\)/);
- assert.match(main,/if\(roomAutoKey&&roomService&&roomService\.snapshot\(\)\.mode==='idle'\)\{roomAutoKey=null;roomAutoCode=null;roomAutoPin=null;\}/,'a service that went idle must release the key');
- assert.match(main,/roomAutoError=error\?\.message\|\|'自动连接失败';[\s\S]{0,400}?publishWindows\('room-update'/,'a relay failure must reach the panel');
- assert.match(main,/roomAutoError='房间码派生失败';[\s\S]{0,200}?publishWindows\('room-update'/,'a derivation failure must reach the panel');
- assert.match(main,/roomAutoFailedKey=key;roomAutoFailedUntil=Date\.now\(\)\+AUTO_RETRY_MS;/,'a relay failure must earn a backoff');
- assert.match(main,/roomAutoError='';roomAutoCode=derived\.code;roomAutoPin=derived\.pin;/,'the derived code must be claimed before the handshake so a leave can abort it');
- assert.match(main,/snapshot\.room===roomAutoCode\)try\{roomService\?\.leave\(\);\}/,'a manual room inside the claim window is not ours to close');
- assert.match(main,/if\(roomAutoBlockedKey&&client\?\.party\?\.key&&client\.party\.key!==roomAutoBlockedKey\)roomAutoBlockedKey=null;/,'a different party lifts the manual-leave block');
+ assert.match(roomKernel,/auto: !!roomAutoKey && !!roomAutoPin/,'only an established auto room may be marked as one');
+ assert.match(roomKernel,/autoRoomDecision\(\{[\s\S]{0,120}?enabled,[\s\S]{0,80}?connected: !!client\?\.connected/);
+ assert.match(roomKernel,/forcedRoomNick = wanted =>[\s\S]{0,100}?autoRoomNick\(\{identity: getLatestClient\(\)\?\.own/,'manual rooms must force the detected game id over the typed nickname');
+ assert.match(roomKernel,/decision\.key === roomAutoKey && decision\.reason === 'connected'/,'a nickname upgrade runs only in a steady connected auto room');
+ assert.match(roomKernel,/roomNickInUse !== detected && rank > roomNickSourceRank/,'a fallback nick upgrades toward the detected game id, never away from a name');
+ assert.match(roomKernel,/Number\(client\.party\?\.lobbyCount\) >= 1 && client\.party\?\.key\) roomAutoGoneSince = null/,'an unreadable identifier counts as missing evidence');
+ assert.match(roomKernel,/blockedKey: roomAutoBlockedKey,[\s\S]{0,60}?failedKey: roomAutoFailedKey,[\s\S]{0,60}?failedRetryAt: roomAutoFailedUntil/);
+ assert.match(roomKernel,/identity: client\?\.own, savedNick: prefs\.roomNick/,'the room nickname comes from the public game id');
+ assert.match(roomKernel,/roomAutoGoneSince = roomAutoGoneSince \?\? now\(\)/);
+ assert.match(roomKernel,/roomAutoOfflineSince = roomAutoOfflineSince \?\? now\(\)/);
+ assert.match(roomKernel,/if \(roomAutoKey && roomService && roomService\.snapshot\(\)\.mode === 'idle'\) \{[\s\S]{0,100}?roomAutoKey = null;/,'a service that went idle must release the key');
+ assert.match(roomKernel,/roomAutoError = error\?\.message \|\| '自动连接失败';[\s\S]{0,300}?publishRoomUpdate\(/,'a relay failure must reach the panel');
+ assert.match(roomKernel,/roomAutoError = '房间码派生失败';[\s\S]{0,200}?publishRoomUpdate\(/,'a derivation failure must reach the panel');
+ assert.match(roomKernel,/roomAutoFailedKey = key;\s*roomAutoFailedUntil = now\(\) \+ autoRetryMs;/,'a relay failure must earn a backoff');
+ assert.match(roomKernel,/roomAutoError = '';\s*roomAutoCode = derived\.code;\s*roomAutoPin = derived\.pin;/,'the derived code must be claimed before the handshake so a leave can abort it');
+ assert.match(roomKernel,/snapshot\.room === roomAutoCode\) \{[\s\S]{0,80}?roomService\?\.leave\(\);/,'a manual room inside the claim window is not ours to close');
+ assert.match(roomKernel,/if \(roomAutoBlockedKey && client\?\.party\?\.key && client\.party\.key !== roomAutoBlockedKey\) \{[\s\S]{0,60}?roomAutoBlockedKey = null;/,'a different party lifts the manual-leave block');
 });
 test('only this process keeps the lobby identifier and the auto room closes with its switch',async()=>{
  const main=await fs.readFile(new URL('../electron/main.cjs',import.meta.url),'utf8');
+ const roomKernel=await fs.readFile(new URL('../electron/kernel/room-coordinator.cjs',import.meta.url),'utf8');
  assert.match(main,/const forRenderer=client=>\{/,'the renderer must not receive the lobby identifier');
  assert.match(main,/const \{own,party,\.\.\.rest\}=client,\{key,\.\.\.cleanParty\}=party\|\|\{\};/,'the identity used as the room nickname must be stripped');
  assert.match(main,/return \{\.\.\.rest,.*\.\.\.\(party\?\{party:cleanParty\}:\{\}\)\};/,'a missing party must stay missing');
@@ -59,14 +60,14 @@ test('only this process keeps the lobby identifier and the auto room closes with
  assert.match(bootstrap,/return \{[^\n]*client:forRenderer\(latestClient\)/,'bootstrap must return only the stripped client snapshot');
  const saveHandler=main.slice(main.indexOf("guard('save-state'"),main.indexOf("const {createClientSync}"));
  assert.ok(saveHandler.indexOf('closeAutoRoomIfRevoked();')>=0&&saveHandler.indexOf('closeAutoRoomIfRevoked();')<saveHandler.indexOf('guide.publish()'),'turning the switch or sync off must close the auto room before publishing');
- assert.match(main,/if\(had\|\|hadError\)publishWindows\('room-update'/,'revoking must also refresh the panel');
+ assert.match(roomKernel,/if \(had \|\| hadError\) \{[\s\S]{0,160}?publishRoomUpdate\(/,'revoking must also refresh the panel');
  const importHandler=main.slice(main.indexOf(" guard('import-state'"),main.indexOf(' Menu.setApplicationMenu(null)'));
  assert.match(importHandler,/const merged=storage\.mergeState\(current,incoming,data\.champions\)/,'backup import must merge against the current state');
  assert.match(importHandler,/return merged;\}\);closeAutoRoomIfRevoked\(\);publishWindows\('presentation-update'/,'an imported backup must close any revoked room after saving and before publishing');
- assert.match(main,/state\.preferences\?\.roomAuto===true&&state\.preferences\?\.autoSync!==false/,'automatic rooms follow the client poll switch');
- assert.match(main,/roomAutoCancelledKey=roomAutoKey;/,'a local close must be distinguishable from a relay failure');
- assert.match(main,/if\(roomAutoBlockedKey!==key&&roomAutoCancelledKey!==key\)/,'a local close must not be reported as a relay failure');
- assert.match(main,/if\(roomAutoKey!==key\)return;/,'a leave during the derivation must abort the attempt');
+ assert.match(roomKernel,/prefs\?\.roomAuto === true && prefs\?\.autoSync !== false/,'automatic rooms follow the client poll switch');
+ assert.match(roomKernel,/roomAutoCancelledKey = roomAutoKey;/,'a local close must be distinguishable from a relay failure');
+ assert.match(roomKernel,/if \(roomAutoBlockedKey !== key && roomAutoCancelledKey !== key\)/,'a local close must not be reported as a relay failure');
+ assert.match(roomKernel,/if \(roomAutoKey !== key\) return;/,'a leave during the derivation must abort the attempt');
 });
 test('the renderer wires the automatic room toggle, copy text and quiet hint',async()=>{
  const app=await fs.readFile(new URL('../src/app.mjs',import.meta.url),'utf8');

@@ -241,7 +241,7 @@ export function selectNewestSnapshot(candidates){
   throw new Error('资料文件缺失，请重新解压完整程序');
 }
 export async function loadSnapshot(root, fallbackRoot) {
-  const candidates=[];
-  for(const base of [root,fallbackRoot].filter(Boolean))candidates.push((await readValidatedSnapshot(base))?.data);
-  return selectNewestSnapshot(candidates);
+  const roots=[root,fallbackRoot].filter(Boolean);
+  const loaded=await Promise.all(roots.map(base=>readValidatedSnapshot(base)));
+  return selectNewestSnapshot(loaded.map(item=>item?.data));
 }

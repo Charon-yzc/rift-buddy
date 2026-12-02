@@ -290,18 +290,30 @@ test('room sessions guard same-room rejoins and strip renderer binding metadata'
     return {host: () => enter('host'), join: () => enter('client'), relay: value => enter('client', value.room),
       snapshot, leave: () => { room = {mode: 'idle', members: []}; onUpdate(snapshot()); }, clearBallot() {}};
   };
-  const context = vm.createContext({
-    roomService: null, state: {preferences: {roomNick: 'Mock', roomAuto: false}}, latestClient: null,
-    observeRoomPreferences() {}, publishWindows: (_channel, value) => updates.push(value), diagnostic() {},
-    guard: (name, handler) => handlers.set(name, handler), createRoomService, autoRoomDecision, decorateAutoRoom, AUTO_ROOM_PHASES,
-    initialRelayUrl: () => 'mock-relay', sanitizeNick: value => value ?? '', autoRoomNick: ({savedNick}) => savedNick,
+  const {createRequire} = await import('node:module');
+  const {createRoomCoordinator} = createRequire(import.meta.url)('../electron/kernel/room-coordinator.cjs');
+  const state = {preferences: {roomNick: 'Mock', roomAuto: false}};
+  let latestClient = null;
+  const coordinator = createRoomCoordinator({
+    guard: (name, handler) => handlers.set(name, handler),
+    createRoomService,
+    sanitizeNick: value => value ?? '',
+    initialRelayUrl: () => 'mock-relay',
     deriveAutoRoom: async key => ({code: key.endsWith('one') ? '123456' : '654321', pin: '000001'}),
-    readBallotRules: () => loadingBallotRules?.promise || Promise.resolve(ballotRules),
-    roomUsagePublisher: {publish: value => { published.push(value); return snapshot(); }, sync() {}}
+    autoRoomNick: ({savedNick}) => savedNick,
+    autoRoomDecision,
+    decorateAutoRoom,
+    autoRoomPhases: AUTO_ROOM_PHASES,
+    autoRetryMs: 60000,
+    loadBallotRules: () => loadingBallotRules?.promise || Promise.resolve(ballotRules),
+    getState: () => state,
+    getLatestClient: () => latestClient,
+    getSaveTask: () => Promise.resolve(),
+    saveCurrentState: async () => {},
+    refreshStatus: async () => latestClient,
+    getRoomUsagePublisher: () => ({publish: value => { published.push(value); return snapshot(); }, sync() {}}),
+    publishRoomUpdate: value => updates.push(value),
   });
-  const run = code => vm.runInContext(code, context);
-  run(section(mainProcessSource, ' let roomNickInUse=', " guard('presentation',setPresentation);")
-    .replace("await import('../src/core/room.mjs')", 'await readBallotRules()'));
   const host = await handlers.get('room-host')('Mock'), publish = handlers.get('room-publish'), leave = handlers.get('room-leave');
   leave();
   const joined = await handlers.get('room-join')({}, 'Mock');
@@ -337,19 +349,19 @@ test('room sessions guard same-room rejoins and strip renderer binding metadata'
   const relay = await handlers.get('room-relay')({room: rejoined.room}, 'Mock');
   assert.ok(relay.sessionGen > rejoined.sessionGen);
   leave();
-  context.state.preferences.roomAuto = true;
-  context.latestClient = {connected: true, phase: 'Lobby', party: {key: 'party-one', lobbyCount: 2}};
-  await run('queueRoomAuto()');
+  state.preferences.roomAuto = true;
+  latestClient = {connected: true, phase: 'Lobby', party: {key: 'party-one', lobbyCount: 2}};
+  await coordinator.queueRoomAuto();
   const firstAuto = updates.at(-1);
   assert.ok(firstAuto.auto && firstAuto.sessionGen > relay.sessionGen);
-  context.latestClient.party.key = 'party-two';
-  await run('queueRoomAuto()');
+  latestClient.party.key = 'party-two';
+  await coordinator.queueRoomAuto();
   const nextAuto = updates.at(-1);
   assert.equal(nextAuto.room, '654321');
   assert.ok(nextAuto.sessionGen > firstAuto.sessionGen);
   assert.throws(() => publish({sessionGen: firstAuto.sessionGen}), /房间已切换/);
-  context.state.preferences.roomAuto = false;
-  run('closeAutoRoomIfRevoked()');
+  state.preferences.roomAuto = false;
+  coordinator.closeAutoRoomIfRevoked();
   assert.throws(() => publish({sessionGen: nextAuto.sessionGen}), /房间已切换/);
 });
 
