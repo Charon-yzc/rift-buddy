@@ -17,7 +17,7 @@
     "smoke:vue": "node scripts/build-renderer.mjs && node scripts/smoke-vue-routes.mjs",
     "preview": "node scripts/preview.mjs",
     "sync-data": "node scripts/sync-data.mjs",
-    "test": "node scripts/build-renderer.mjs && node --test --test-concurrency=4 tests/*.test.mjs",
+    "test": "node scripts/build-renderer.mjs && node scripts/run-tests.mjs",
     "check": "node scripts/check.mjs",
     "check:server-health": "node scripts/check-server-health.mjs",
     "community:discover": "node scripts/community-intake.mjs --discover",
