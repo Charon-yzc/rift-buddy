@@ -11,7 +11,7 @@ button,input,select{font-family:inherit}
 .presentation-note{font-size:var(--ui-small);color:#acbfd0;margin:8px 0}
 .presentation-scales{display:flex;flex-wrap:wrap;gap:8px}
 .presentation-settings button{font-size:var(--ui-small);padding:7px 10px;min-height:34px;border:1px solid #3b4b5c;border-radius:6px;color:#dce8ef;background:#192734;cursor:pointer}
-.presentation-settings button:hover{background:#293f4c}.presentation-settings button.active{border-color:#7acbb4;color:#b9f4db;background:#213f35}
+.presentation-settings button:hover:not(:disabled){background:#293f4c}.presentation-settings button.active{border-color:#7acbb4;color:#b9f4db;background:#213f35}
 .presentation-settings button:disabled{opacity:.4;cursor:default}
 .presentation-preview{border-left:3px solid #7acbb4;background:#162831;padding:12px 16px;margin:12px 0}
 .presentation-preview small,.presentation-preview b{display:block}.presentation-preview small{font-size:var(--ui-small);color:#acbfd0}
@@ -27,7 +27,7 @@ button,input,select{font-family:inherit}
 .companion-content .select,.companion-tabs button,.companion-candidate p,.companion-candidate h4,.companion-footer-actions .btn{font-size:var(--ui-text)}
 .companion-comparisons{display:grid;gap:8px;margin:10px 0}
 .companion-option{display:block;text-align:left;border:1px solid #344453;border-radius:6px;padding:10px;background:#17222e;color:#e5eff6;cursor:pointer}
-.companion-option:hover{background:#223440}.companion-option.active{border-color:#77c5aa;background:#1b342e}
+.companion-option:hover:not(:disabled){background:#223440}.companion-option.active{border-color:#77c5aa;background:#1b342e}
 .companion-option>b{font-size:var(--ui-text);display:flex;align-items:center;gap:6px;justify-content:space-between}.companion-option>b em{font-size:var(--ui-small);font-style:normal;color:#9ae2c5}
 .companion-option small{font-size:var(--ui-small);display:block;color:#a9bfce;line-height:1.65;margin-top:6px}
 .companion-option-items{display:flex;gap:7px;align-items:center;margin-top:8px}.companion-option-items img{width:32px;height:32px;border-radius:4px}.companion-option-items span{color:#b4c9d5;font-size:var(--ui-small);line-height:1.6}

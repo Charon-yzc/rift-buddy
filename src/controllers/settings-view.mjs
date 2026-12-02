@@ -8,7 +8,8 @@ import {appUpdatePanel} from '../app-update-view.mjs';
 
 const GUIDE_FEATURES = [
   ['guideEconomy', '双方装备价值'],
-  ['guideEquipment', '装备 / 海克斯配置'],
+  ['guideEquipment', '本局装备指引'],
+  ['guideHexRoutes', '海克斯路线', false],
   ['guideSkills', '单行加点'],
   ['guideJungle', '打野规划'],
 ];
@@ -40,10 +41,10 @@ export function renderSettingsView({
   updateMessage,
 }) {
   const prefs = saved.preferences;
-  const guideFeatureRows = GUIDE_FEATURES.map(
-    ([field, label]) =>
-      `<div class="setting-row"><b>${label}</b><button class="switch ${prefs[field] !== false ? 'on' : ''}" data-action="guide-feature" data-field="${field}" role="switch" aria-label="${label}" aria-checked="${prefs[field] !== false}"><i></i></button></div>`,
-  ).join('');
+  const guideFeatureRows = GUIDE_FEATURES.map(([field, label, defaultOn = true]) => {
+    const enabled = prefs[field] ?? defaultOn;
+    return `<div class="setting-row"><b>${label}</b><button class="switch ${enabled ? 'on' : ''}" data-action="guide-feature" data-field="${field}" role="switch" aria-label="${label}" aria-checked="${enabled}"><i></i></button></div>`;
+  }).join('');
   const afterGameOptions = GUIDE_AFTER_GAME_OPTIONS.map(
     ([id, label]) => `<option value="${id}" ${(prefs.guideAfterGame || 'hide') === id ? 'selected' : ''}>${label}</option>`,
   ).join('');

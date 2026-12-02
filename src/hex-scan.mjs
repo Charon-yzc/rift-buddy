@@ -1,96 +1,113 @@
 import {escape as e} from './ui.mjs';
+import {applyPresentation} from './presentation-view.mjs';
+import {normalizePresentation} from './core/presentation.mjs';
+
 const api=window.hexScan,root=document.getElementById('hex-scan-root');
+const sampleNumber=new Intl.NumberFormat('zh-CN');
+const tierLabels=Object.freeze({S:'优先',A:'稳健',B:'可用',C:'慎选','—':'样本少'});
 let state=null;
 
-const tierCls=t=>t==='S'?'tier-s':t==='A'?'tier-a':t==='C'?'tier-c':'tier-b';
-const imgSrc=(kind,id)=>state?.images?.[kind+'/'+id]||`../data/images/${kind}/${id}.png`;
-const fmtDelta=d=>d===null||d===undefined?'':(d>=0?'+':'')+d.toFixed(1)+'%';
+const imgSrc=(kind,id)=>state?.images?.[kind+'/'+id]||'../data/images/'+kind+'/'+id+'.png';
 
 function reportRegions(){
+ if(!Number.isSafeInteger(state?.layoutVersion))return;
  const rows=[...root.querySelectorAll('[data-pick-id]')].map(button=>{
   const {x,y,width,height}=button.getBoundingClientRect();
   return {x,y,width,height};
  });
- api.regions(rows).catch(()=>{});
+ const {width,height}=root.getBoundingClientRect?.()||{};
+ const scale=normalizePresentation(state?.presentation).textScale;
+ api.regions(rows,{width,height,scale,offerRevision:state.offerRevision,layoutVersion:state.layoutVersion}).catch(()=>{});
 }
 
-function renderComboRow(card,ownedCount){
- const c=card.comboStat;
- if(c){
-  const partner=c.scope==='global'?`全英雄·配 ${c.partnerName}`:`配 ${c.partnerName}`;
-  return `<div class="scan-rate-row">
-   <div class="scan-rate-left">
-    <span class="scan-rate-tag is-combo">组合</span>
-    <span class="scan-wr">${c.winRate.toFixed(1)}%</span>
-    <span class="scan-delta ${c.delta>=0?'pos':'neg'}">${fmtDelta(c.delta)}</span>
-   </div>
-   <span class="scan-meta" title="${e(partner)}">${e(partner)}</span>
-  </div>`;
- }
- const label=ownedCount===0?'首轮选卡':'样本不足';
- return `<div class="scan-rate-row">
-  <div class="scan-rate-left"><span class="scan-rate-tag">组合</span><span class="scan-muted">${label}</span></div>
+function statRow(label,rate,delta,missing='—'){
+ const value=Number.isFinite(rate)?`<b class="scan-wr">${rate.toFixed(1)}%</b>`:`<span class="scan-muted">${e(missing)}</span>`;
+ const change=Number.isFinite(delta)?`<b class="scan-delta ${delta>=0?'pos':'neg'}">(${delta>=0?'+':''}${delta.toFixed(1)}%)</b>`:'';
+ return `<div class="scan-stat-line">
+  <span>${label}</span><span class="scan-stat-value">${value}${change}</span>
  </div>`;
+}
+
+function stats(card,ownedCount){
+ const combo=card.comboStat;
+ const context=combo?.partnerName?
+  (combo.scope==='global'?`${combo.heroCount} 英雄估算 · 配 ${combo.partnerName}`:`配 ${combo.partnerName}`):'';
+ return `<div class="scan-stats">
+  ${statRow('单选胜率',card.winRate,card.delta)}
+  ${statRow('组合协同',combo?.winRate,combo?.delta,ownedCount?'样本不足':'首轮选卡')}
+  ${context?`<p class="scan-partner">${e(context)}</p>`:''}
+ </div>`;
+}
+
+function cardNote(card){
+ const conflict=card.conflicts[0],synergy=card.synergies[0];
+ if(conflict){
+  const ultimate=conflict.includes('终极技能');
+  const warning=ultimate?(card.id===1004?'禁用大招 R':'大招 R 已禁用'):'机制冲突';
+  return `<p class="scan-note warn"><b>${warning}</b>${e(conflict)}</p>`;
+ }
+ return synergy?`<p class="scan-note syn">${e(synergy)}</p>`:'';
+}
+
+function cardFooter(card,verdict,{picked,diagnostic,conflict,layoutVersion}){
+ const items=(card.keyItems||[]).map(item=>`<img class="${item.signature?'is-sig':''}" src="${e(imgSrc('item',item.id))}" alt="${e(item.name)}" title="${e(item.name)}">`).join('');
+ const samples=Number.isSafeInteger(card.games)&&card.games>0
+  ?`${Number.isFinite(card.winRate)?'':'选取 '}${sampleNumber.format(card.games)} 局`
+  :card.opggFeatured?'OP.GG 推荐':'样本待核';
+ const source=[samples,verdict?.source,verdict?.patch].filter(Boolean).join(' · ');
+ return `<footer class="scan-foot">
+  <div class="scan-foot-left">
+   ${conflict?'<b class="scan-skip">建议跳过</b>':''}
+   ${items?`<div class="scan-items" aria-label="配套装备">${items}</div>`:''}
+  </div>
+  ${diagnostic?'<span class="rb-honest-pill">截图诊断</span>':`<button type="button" class="scan-pick" data-pick-id="${e(card.id)}" data-layout-version="${e(layoutVersion)}" aria-pressed="${picked}" aria-label="${picked?'取消同步 ':'同步已选 '}${e(card.name)}">${picked?'已选 ✓':'+ 已选'}</button>`}
+  <p class="scan-source">${e(source)}</p>
+ </footer>`;
 }
 
 function render(value){
  state=value;
+ if(value?.presentation)applyPresentation(value.presentation);
  if(!value){root.innerHTML='';reportRegions();return;}
  if(value.kind==='picked'){
-  root.innerHTML=`<div class="scan-toast"><img src="${e(imgSrc('augment',value.id))}" alt="${e(value.name)}"><span>已同步：<b>${e(value.name)}</b></span></div>`;
-  reportRegions();return;
+  root.innerHTML=`<div class="scan-toast hud-surface"><img src="${e(imgSrc('augment',value.id))}" alt=""><span>已同步：<b>${e(value.name)}</b></span></div>`;
+  reportRegions();
+  return;
  }
- const verdict=value.verdict;
- const slots=value.slots||[];
- const owned=new Set(value.owned||[]);
- const ownedCount=owned.size;
- const refreshed=new Set(value.changedSlots||[]);
 
- const cardsHtml=slots.map((slot,index)=>{
-  const card=slot?.id?verdict?.cards?.find(c=>c.id===slot.id)||null:null;
-  const isRef=refreshed.has(index);
-  if(!card){
-   return `<article class="scan-card ${isRef?'is-refreshed':''}"><p class="scan-note">识别中…</p></article>`;
-  }
-  const delta=fmtDelta(card.delta);
-  const wr=card.winRate!==null?card.winRate.toFixed(1)+'%':'—';
-  const sampleText=card.games?`${card.games}局`:card.opggFeatured?'OP.GG推荐':'样本少';
-  return `<article class="scan-card ${card.recommended?'is-best':''} ${card.conflicts.length?'is-conflict':''} ${isRef?'is-refreshed':''}">
-   <div class="scan-top">
-    <div class="scan-badges">
-     <span class="scan-tier ${tierCls(card.tier)}">${e(card.tier)} ${e(card.tierLabel)}</span>
-     ${card.recommended?'<span class="scan-best-tag">首选</span>':''}
-    </div>
-    <div class="scan-badges">
-     <span class="scan-meta">${e(sampleText)}</span>
-     ${value.diagnosticOnly?'<span class="scan-meta">截图诊断</span>':`<button type="button" class="scan-pick" data-pick-id="${card.id}" aria-pressed="${owned.has(card.id)}">${owned.has(card.id)?'已选 ✓':'+ 已选'}</button>`}
-    </div>
-   </div>
-   <div class="scan-rates">
-    <div class="scan-rate-row">
-     <div class="scan-rate-left">
-      <span class="scan-rate-tag">单选</span>
-      <span class="scan-wr">${wr}</span>
-      ${delta?`<span class="scan-delta ${card.delta>=0?'pos':'neg'}">${delta}</span>`:''}
-     </div>
-    </div>
-    ${renderComboRow(card,ownedCount)}
-   </div>
-   ${card.conflicts.slice(0,1).map(t=>`<p class="scan-note warn">${e(t)}</p>`).join('')}
-   ${!card.conflicts.length&&card.synergies.length?`<p class="scan-note syn">${e(card.synergies[0])}</p>`:''}
-   ${card.keyItems?.length?`<div class="scan-gear"><span class="scan-gear-label">配套装备</span><div class="scan-items">${card.keyItems.map(i=>`<img class="${i.signature?'is-sig':''}" src="${e(imgSrc('item',i.id))}" alt="${e(i.name)}" title="${e(i.name)}">`).join('')}</div></div>`:''}
+ const verdict=value.verdict,owned=new Set(value.owned||[]),refreshed=new Set(value.changedSlots||[]);
+ const cardsHtml=Array.from({length:3},(_,index)=>{
+  const slot=value.slots?.[index];
+  const card=slot?.id?verdict?.cards?.find(candidate=>candidate.id===slot.id):null;
+  const refreshedClass=refreshed.has(index)?' is-refreshed':'';
+  if(!card)return `<article class="scan-card hud-surface${refreshedClass}"><p class="scan-note">识别中…</p></article>`;
+
+  const conflict=card.conflicts.length>0,tier=conflict?'C':card.tier;
+  const tierLabel=conflict?'冲突':card.recommended&&tier==='S'?'首选':tierLabels[tier];
+  const cardClass=conflict?' is-conflict':card.recommended?' is-best':'';
+  return `<article class="scan-card hud-surface${cardClass}${refreshedClass}">
+   <header class="scan-head">
+    <img src="${e(imgSrc('augment',card.id))}" alt="">
+    <b class="scan-name">${e(card.name||slot.name||'强化 #'+card.id)}</b>
+    <span class="scan-tier" data-tier="${e(tier)}">${e(tier)} ${e(tierLabel)}${card.recommended&&tier!=='S'?'<small>首选</small>':''}</span>
+   </header>
+   ${stats(card,owned.size)}
+   ${cardNote(card)}
+   ${cardFooter(card,verdict,{picked:owned.has(card.id),diagnostic:value.diagnosticOnly,conflict,layoutVersion:value.layoutVersion})}
   </article>`;
  }).join('');
-
- const alertHtml=verdict?.rerollSuggested?`<div class="scan-alert">三张均偏弱或冲突，建议刷新</div>`:'';
- root.innerHTML=`<div class="scan-wrap">${alertHtml}${value.error?`<div class="scan-empty">${e(value.error)}</div>`:`<div class="scan-grid">${cardsHtml}</div>`}</div>`;
+ const alert=verdict?.rerollSuggested?'<div class="scan-alert hud-surface">三张均偏弱或冲突，建议刷新</div>':'';
+ const body=value.error?`<div class="scan-empty hud-surface">${e(value.error)}</div>`:`<div class="scan-grid">${cardsHtml}</div>`;
+ root.innerHTML=`<div class="scan-wrap">${alert}${body}</div>`;
  reportRegions();
 }
 
 root.addEventListener('click',event=>{
  const button=event.target.closest('[data-pick-id]');
- if(button)api.pick(Number(button.dataset.pickId)).catch(()=>{});
+ if(button)api.pick(Number(button.dataset.pickId),Number(button.dataset.layoutVersion)).catch(()=>{});
 });
 window.addEventListener('resize',reportRegions);
-api.onUpdate(render);
-api.bootstrap().then(render).catch(()=>{});
+if(typeof ResizeObserver==='function')new ResizeObserver(reportRegions).observe(root);
+let receivedUpdate=false;
+api.onUpdate(value=>{receivedUpdate=true;render(value);});
+api.bootstrap().then(value=>{if(!receivedUpdate)render(value);}).catch(()=>{});

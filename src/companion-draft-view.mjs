@@ -1,8 +1,61 @@
-import {escape as e,portrait,button} from './ui.mjs';
+import {escape as e,portrait,rosterPortrait,roleIcon,icon,button} from './ui.mjs';
 import {ROLES} from './core/rules.mjs';
 import {pickEligibilityView} from './pick-eligibility-view.mjs';
 import {memberActionSummary} from './cooperation-view.mjs';
 const roleName=role=>ROLES.find(r=>r.id===role)?.name||'位置待确认';
+
+export function companionRosterView({client,slots,hero,ownRole,ranked,compact}){
+ const team=client.connected?client.session?.myTeam||[]:[];
+ const actions=(client.session?.actions||[]).flat();
+ const localCell=client.session?.localPlayerCellId;
+ const hasLocal=Number.isInteger(localCell)&&slots.some(slot=>slot.clientCellId===localCell);
+ const stateFor=(slot,champion)=>{
+  if(!slot.champion)return '';
+  const player=champion&&team.find(p=>(!Number.isInteger(slot.clientCellId)||p.cellId===slot.clientCellId)&&(Number(p.championId)===champion.key||!p.championId&&Number(p.championPickIntent)===champion.key));
+  if(!player)return '方案';
+  if(Number(player.championId)!==champion.key)return '预选';
+  const locked=player.pickState==='locked'||actions.some(action=>action.type==='pick'&&action.actorCellId===player.cellId&&action.completed===true&&(!action.championId||Number(action.championId)===champion.key));
+  return locked?'锁定':'已选';
+ };
+ const rows=slots.map(slot=>{
+  const champion=hero(slot.champion),role=roleName(slot.role),roleId=e(slot.role);
+  const local=hasLocal?slot.clientCellId===localCell:!Number.isInteger(slot.clientCellId)&&slot.role===ownRole;
+  const state=stateFor(slot,champion),stateLabel=state?' · '+state:'';
+  const identity=`${role} · ${e(champion?.name||'尚未选定')}${local?' · 你':''}`;
+  const position=slot.automaticPosition?' · 暂排':slot.manualPosition?' · 手动':'';
+  const party=!!slot.party,owner=Number.isInteger(slot.clientCellId)?slot.clientCellId:'';
+  const toggleAttrs=`data-role="${roleId}" aria-pressed="${party}" aria-label="${role}${party?'计入我们，点击移出':'队友，点击计入我们'}" title="${party?'我们 · 参与组合推荐':'队友 · 不参与组合推荐'}"`;
+  const dot='<span class="scope-check" aria-hidden="true"></span>';
+  return `<div class="companion-roster-row ${party?'in-scope':'out-of-scope'}" data-drop-role="${roleId}" data-local="${local}">
+   ${compact?`<div class="companion-roster-top"><button class="companion-scope-toggle" data-action="toggle-party" ${toggleAttrs}>${dot}</button></div>`:''}
+   <div class="companion-roster-hero roster-display" role="img" draggable="${!!slot.champion&&(!slot.publicIntent||owner!=='')}" data-drag-role="${roleId}" data-drag-owner="${owner}" data-role="${roleId}" ${slot.champion?`data-id="${e(slot.champion)}"`:''} aria-label="${identity}${party?' · 开黑成员':' · 队友'}${stateLabel}" title="${identity}${position}${stateLabel}">
+    <span class="roster-portrait">${rosterPortrait(champion,'sm')}${roleIcon(slot.role,'roster-role-mark')}${state==='锁定'?`<span class="roster-lock" data-pick-state="锁定" title="英雄已锁定，可换位" aria-label="英雄已锁定">${icon('lock')}</span>`:''}</span>
+    ${state&&state!=='锁定'?`<em class="companion-roster-state sr-only" data-pick-state="${state}">${state}</em>`:''}
+    <span><b>${e(champion?.name||'尚未选定')}</b>${compact?'':`<small class="companion-roster-state sr-only">${role}${local?' · 你':''}</small>`}</span>
+   </div>
+   ${compact?'':`<div class="companion-roster-tools">${button('toggle-party',dot+`<span class="companion-roster-state sr-only">${party?'我们':'队友'}</span>`,'','quiet small',toggleAttrs)}${slot.champion&&!slot.publicIntent?button('move-slot','换位','','quiet small',`data-role="${roleId}"`):''}</div>`}
+  </div>`;
+ }).join('');
+ return `<section data-ranked="${ranked}" class="companion-team-now ${compact?'companion-team-compact':''}" aria-label="全队当前选人"><div class="companion-roster">${rows}</div></section>`;
+}
+
+export function companionCandidateCaption(result,{title,line},communityBadge){
+ const evidence=result.pairEvidence;
+ const pairs=evidence?.pairs?.filter(pair=>Number.isSafeInteger(pair.games)&&pair.games>0)||[];
+ let source={kind:'rules',label:'规则适配 · 非胜率'};
+ if(result.catalogState?.stale)source={kind:'stale',label:'旧版参考'};
+ else if(pairs.length)source={
+  kind:evidence.current?'statistics':'stale',
+  label:`OP.GG 同队 · ${pairs.length===1?`${pairs[0].games} 局`:`${pairs.length} 对样本`}${evidence.current?'':' · 含旧版'}`,
+  title:[evidence.sourceLabel,evidence.patch,evidence.notice].filter(Boolean).join(' · ')
+ };
+ const badge=communityBadge||`<span class="candidate-source-badge" data-source-kind="${source.kind}"${source.title?` title="${e(source.title)}"`:''}>${e(source.label)}</span>`;
+ const tactic=line||title||'确认技能与跟进距离';
+ return {
+  description:`${communityBadge?'社区组合':source.label}。 ${tactic}`,
+  markup:`${badge}<span class="candidate-plan-label" title="${e(title&&title!==tactic?title+' · '+tactic:tactic)}">${e(tactic)}</span><span class="candidate-details-label">玩法${icon('chevron')}</span>`
+ };
+}
 
 export function companionEligibilityView(eligibility){
  const content=pickEligibilityView(eligibility);

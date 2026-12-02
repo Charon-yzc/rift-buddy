@@ -29,6 +29,13 @@ async function run(){
  assert.equal(await js('document.querySelector(".hex-micro-route-list").scrollTop'),top,'A live update reset the expanded list');
  payload={...payload,session:'new-isolated-session',view:5};window.webContents.send('fixture-update',payload);await delay(100);
  assert.equal(await js('document.querySelector(".hex-micro-route-list").scrollTop'),0,'A new match must reset the viewport');
+ for(const [scale,view] of [[1,5],[1.25,6]]){
+  payload={...payload,scale,presentation:{theme:'daylight',textScale:scale},view};
+  window.webContents.send('fixture-update',payload);await delay(100);
+  const rect=await js('(()=>{const {x,y,right,bottom}=document.querySelector(".hex-micro-route-list").getBoundingClientRect();return {x,y,rightInset:innerWidth-right,bottomInset:innerHeight-bottom};})()');
+  assert(Math.abs(rect.x-7*scale)<.1&&Math.abs(rect.rightInset-7*scale)<.1,'The full scroll viewport preserves both click-through margins');
+  assert(Math.abs(rect.y-31*scale)<.1&&Math.abs(rect.bottomInset-22*scale)<.1,'The full scroll viewport stays between the title and expand controls');
+ }
  const proof={passed:true,source:!release,archiveSha256:release?.archiveSha256,horizontalRetained:scroll.left,verticalRetained:top,newSessionReset:true};
  await fs.writeFile(path.join(root,'proof.json'),JSON.stringify(proof,null,2));
  console.log(JSON.stringify(proof));window.destroy();app.quit();

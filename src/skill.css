@@ -1,3 +1,78 @@
-:root{font-family:"Microsoft YaHei UI",sans-serif;color:#c6d7d0;color-scheme:dark;font-size:11px}*{box-sizing:border-box}body{margin:0;background:transparent;overflow:hidden}header{height:calc(28px * var(--text-scale,1));display:flex;align-items:center;gap:4px;padding:2px 5px 2px 8px;background:#10221fda;border:1px solid #4a685955;border-radius:5px;-webkit-app-region:drag}.skill-content{flex:1;min-width:0;font-size:calc(11px * var(--text-scale,1));font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;letter-spacing:.2px}.skill-actions{display:flex;gap:1px;-webkit-app-region:no-drag;opacity:0}header:hover .skill-actions,header:focus-within .skill-actions{opacity:1}button{font:inherit;color:#cce7dc;background:transparent;border:0;border-radius:3px;width:18px;height:20px;font-size:15px;cursor:pointer}button:hover{background:#315348}button:focus-visible{outline:1px solid #a6e7c9}
+#skill-root {
+ /* The same rounded 34px bar is the Electron shape in guide-placement.mjs. */
+ height: min(100vh, round(up, calc(34px * var(--text-scale)), 1px));
+ position: relative;
+ border-radius: 6px;
+}
+#skill-root:empty {display: none}
+#skill-root > header {
+ height: 100%;
+ gap: calc(8px * var(--text-scale));
+ padding: 0 16px 0 8px;
+ border-bottom: 0;
+ border-radius: inherit;
+}
+.skill-drag.hud-stripe {
+ position: relative;
+ width: 3px;
+ align-self: center;
+}
+.skill-drag::before {
+ content: '';
+ position: absolute;
+ inset: -8px -6px;
+ -webkit-app-region: drag;
+}
+.skill-keycaps {display: flex; gap: calc(4px * var(--text-scale)); flex: none}
+.skill-keycap {
+ box-sizing: border-box;
+ display: grid;
+ place-items: center;
+ width: calc(24px * var(--text-scale));
+ height: calc(24px * var(--text-scale));
+ border: 1px solid var(--hud-border);
+ border-radius: 5px;
+ background: color-mix(in srgb, var(--hud-ink) 7%, var(--hud-header));
+ color: var(--hud-muted);
+ font: inherit;
+ font-weight: 800;
+}
+.skill-keycap.is-next {
+ background: var(--rb-accent);
+ color: var(--rb-on-accent);
+ border-color: var(--rb-accent);
+ box-shadow: 0 0 8px color-mix(in srgb, var(--rb-accent) 50%, transparent);
+}
+.skill-content {
+ flex: 1 0 auto;
+ font-size: var(--fs-meta);
+ font-weight: 700;
+ white-space: nowrap;
+}
+.skill-content :is(b, strong) {color: color-mix(in srgb, var(--rb-accent) 65%, var(--hud-ink))}
+.skill-actions {display: flex; flex: none; gap: 2px; -webkit-app-region: no-drag; opacity: 0}
+#skill-root:hover .skill-actions, #skill-root:focus-within .skill-actions {opacity: 1}
+.skill-actions button {
+ font: inherit;
+ font-size: var(--fs-title);
+ line-height: 1;
+ padding: 0;
+ color: var(--hud-ink);
+ background: transparent;
+ border: 0;
+ border-radius: 4px;
+ width: calc(24px * var(--text-scale));
+ height: calc(24px * var(--text-scale));
+ cursor: pointer;
+}
+.skill-actions button:hover:not(:disabled) {background: color-mix(in srgb, var(--rb-ours) 24%, transparent)}
+.skill-actions button:focus-visible {outline: 2px solid var(--hud-ink); outline-offset: -2px}
+#skill-root .window-resize-grip {position: absolute; color: var(--hud-muted)}
 
-.window-resize-grip{top:calc(28px * var(--text-scale,1) - 16px);bottom:auto}
+@media (prefers-reduced-motion: reduce) {
+ .skill-keycap.is-next {box-shadow: 0 0 0 1px var(--hud-header), 0 0 0 2px var(--rb-accent)}
+}
+
+@media (forced-colors: active) {
+ .skill-keycap.is-next {background: Highlight; color: HighlightText; outline: 2px solid Highlight; outline-offset: 1px}
+}

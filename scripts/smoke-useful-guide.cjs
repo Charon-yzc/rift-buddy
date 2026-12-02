@@ -33,21 +33,21 @@ async function run(){
  await j(`document.querySelector('[data-value="half:blue"]').click()`);
  await until(()=>j('document.querySelector(".route").textContent.includes("三狼 → 魔沼蛙")'),'Blue-half rotation missing');
  assert.equal(state.jungleNotes.lane,undefined);assert.equal(state.jungleNotes.at,undefined);
- await painted(jungle);const jungleMetrics=await j('(()=>{const p=document.querySelector("main"),r=document.querySelector(".quick-notes").getBoundingClientRect();return {width:innerWidth,height:innerHeight,scroll:p.scrollHeight-p.clientHeight,controlsBottom:r.bottom,horizontal:document.documentElement.scrollWidth>innerWidth}})()');
+ await painted(jungle);const jungleMetrics=await j('(()=>{const p=document.querySelector("main"),r=document.querySelector(".jungle-actions").getBoundingClientRect();return {width:innerWidth,height:innerHeight,scroll:p.scrollHeight-p.clientHeight,controlsBottom:r.bottom,horizontal:document.documentElement.scrollWidth>innerWidth}})()');
  assert.equal(jungleMetrics.horizontal,false);assert(jungleMetrics.controlsBottom<=jungleMetrics.height,'Jungle route and controls must fit default widget');
  await fs.writeFile(path.join(output,'jungle-rotation.png'),(await jungle.webContents.capturePage()).toPNG());
  live={...live,gameTime:120};guide.publish();await until(()=>j('document.querySelector("header b").textContent.includes("首轮")'),'Opening route missing');assert.match(await j('document.querySelector(".route").textContent'),/红BUFF.*石甲虫.*锋喙鸟/);
  const newJungleCases=[];
  for(const champion of ['Elise','Lillia']){
   state=core.selectGuide(null,{id:champion,role:'jungle',mode:'rift'});live={...live,champion,level:3,gameTime:120,skills:{Q:1,W:1,E:1,R:champion==='Elise'?1:0}};guide.publish();
-  await until(()=>j(`document.querySelector('main p').textContent.includes('${champion==='Elise'?'单体三营':'Q范围伤害'}')`),champion+' specific opening absent');
-  const first=await j('document.querySelector(".route small").textContent');assert.match(first,champion==='Elise'?/红BUFF.*蓝BUFF.*魔沼蛙/:/红BUFF.*石甲虫.*锋喙鸟/);
+  await until(()=>j(`document.querySelector('.action-tip').textContent.includes('${champion==='Elise'?'单体三营':'Q范围伤害'}')`),champion+' specific opening absent');
+  const first=await j('Array.from(document.querySelectorAll(".camp-step span:last-child")).slice(0,3).map(camp=>camp.textContent).join(" → ")');assert.match(first,champion==='Elise'?/红BUFF.*蓝BUFF.*魔沼蛙/:/红BUFF.*石甲虫.*锋喙鸟/);
   await painted(jungle);await fs.writeFile(path.join(output,champion.toLowerCase()+'-opening.png'),(await jungle.webContents.capturePage()).toPNG());
   await j(`document.querySelector('[data-value="situation:invaded"]').click()`);
   await until(()=>j('document.querySelector("header b").textContent.includes("恢复")'),'Early interruption kept the old opening view');
-  assert.match(await j('document.querySelector(".route small").textContent'),/三狼.*魔沼蛙.*蓝BUFF/);
+  assert.match(await j('document.querySelector(".route p").textContent'),/三狼.*魔沼蛙.*蓝BUFF/);
   assert.equal(state.jungleNotes.situation,'invaded');assert.equal(state.jungleNotes.lane,undefined);
-  const size=await j('(()=>{const r=document.querySelector(".quick-notes").getBoundingClientRect();return {horizontal:document.documentElement.scrollWidth>innerWidth,controlsBottom:r.bottom,height:innerHeight}})()');
+  const size=await j('(()=>{const r=document.querySelector(".jungle-actions").getBoundingClientRect();return {horizontal:document.documentElement.scrollWidth>innerWidth,controlsBottom:r.bottom,height:innerHeight}})()');
   assert.equal(size.horizontal,false);assert(size.controlsBottom<=size.height,champion+' recovery controls must remain visible');
   await fs.writeFile(path.join(output,champion.toLowerCase()+'-recovery.png'),(await jungle.webContents.capturePage()).toPNG());
   await j(`document.querySelector('[data-value="resume"]').click()`);
@@ -64,12 +64,12 @@ async function run(){
  const widgetBounds=jungle.getBounds();await j(`document.querySelector('[data-value="step:Nocturne-opening-red-g0.0"]').click()`);
  await until(()=>Promise.resolve(state.jungleNotes?.routeProgress?.index===0),'Manual start not persisted');
  await j(`document.querySelector('[data-value="step:Nocturne-opening-red-g0.1"]').click()`);
- await until(()=>j('document.querySelector(".next-camp strong").textContent==="石甲虫"'),'Next camp missing');
+ await until(()=>j('document.querySelector(".next-camp strong").textContent==="下步：石甲虫"'),'Next camp missing');
  live={...live,gameTime:500};guide.publish();await delay(100);assert.equal(state.jungleNotes.stage,'opening');assert.match(await j('document.querySelector("header b").textContent'),/首轮/);
  await j(`document.querySelector('[data-action="map"]').click()`);await until(()=>j('!!document.querySelector("svg.jungle-map")'),'Map view missing');
  assert.deepEqual(jungle.getBounds(),widgetBounds,'Switching to map must not resize the widget');
  assert.equal(await j('document.querySelector(".jungle-map .current text").textContent'),'2');
- await painted(jungle);const mapMetrics=await j(`(()=>{const p=document.querySelector('main'),r=document.querySelector('[aria-label="路线半区与中断"]').getBoundingClientRect();return {width:innerWidth,height:innerHeight,scroll:p.scrollHeight-p.clientHeight,controlsBottom:r.bottom,horizontal:document.documentElement.scrollWidth>innerWidth}})()`);
+ await painted(jungle);const mapMetrics=await j(`(()=>{const p=document.querySelector('main'),r=document.querySelector('.jungle-actions').getBoundingClientRect();return {width:innerWidth,height:innerHeight,scroll:p.scrollHeight-p.clientHeight,controlsBottom:r.bottom,horizontal:document.documentElement.scrollWidth>innerWidth}})()`);
  assert.equal(mapMetrics.horizontal,false);assert(mapMetrics.controlsBottom<=mapMetrics.height,'Default map controls must remain visible');
  await fs.writeFile(path.join(output,'jungle-map.png'),(await jungle.webContents.capturePage()).toPNG());
  assert.equal(await j('!!document.querySelector("[data-action=details]")'),false,'Removed large guide entry returned');
@@ -78,7 +78,7 @@ async function run(){
   await j(`document.querySelector('[data-value="step:Nocturne-opening-red-g0.${index}"]').click()`);
   await until(()=>Promise.resolve(state.jungleNotes?.routeProgress?.index===index),'Compact route progress not saved');
  }
- await until(()=>j('document.querySelector(".next-camp strong").textContent==="蓝BUFF"'),'Compact next-step control did not advance');
+ await until(()=>j('document.querySelector(".next-camp strong").textContent==="下步：蓝BUFF"'),'Compact next-step control did not advance');
  await j(`document.querySelector('[data-value="step:Nocturne-opening-red-g0.3"]').click()`);
  await until(async()=>((await js('window.guide.bootstrap()')).model.jungle.route.current.label)==='三狼','Widget backtrack did not synchronize to guide state');
  await painted(jungle);await fs.writeFile(path.join(output,'jungle-compact-backtrack.png'),(await jungle.webContents.capturePage()).toPNG());
@@ -91,7 +91,7 @@ async function run(){
  await until(()=>j(`!!document.querySelector('[data-value="adopt:Nocturne-rotation-red-g0-t600000"]')`),'New interruption click missing');
  await j(`document.querySelector('[data-value="adopt:Nocturne-rotation-red-g0-t600000"]').click()`);
  await until(()=>Promise.resolve(state.jungleNotes?.half==='red'&&state.jungleNotes?.stage==='rotation'),'Recovery kept the old half or opening');assert.equal(state.jungleNotes.lane,undefined);
- await until(()=>j('document.querySelector(".next-camp strong").textContent==="锋喙鸟"'),'Adopted next camp missing');
+ await until(()=>j('document.querySelector(".next-camp strong").textContent==="下步：锋喙鸟"'),'Adopted next camp missing');
  const routeCases={manualStagePinned:true,compactProgressAndBacktrack:true,removedDetailsRejected:true,recoveryAdoptedHalf:state.jungleNotes.half,oldInterruptionRejected:true,mapMetrics};
  for(const side of ['blue','red']){
   state=core.selectGuide(null,{id:'Ivern',role:'jungle',mode:'rift'});live={...live,champion:'Ivern',gameTime:120,teamSide:side};guide.publish();

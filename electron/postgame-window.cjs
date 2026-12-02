@@ -1,7 +1,7 @@
 const path = require('node:path');
 const {pathToFileURL} = require('node:url');
 
-module.exports = function createPostgameWindow({root, onOpenHistory, onDismiss = () => {}, isStreamer = () => false, diagnostic = () => {}, electron = require('electron'), idleReleaseMs = 30000}) {
+module.exports = function createPostgameWindow({root, onOpenHistory, onDismiss = () => {}, isStreamer = () => false, getPresentation = () => undefined, diagnostic = () => {}, electron = require('electron'), idleReleaseMs = 30000}) {
   const {BrowserWindow, ipcMain, screen} = electron;
   let win = null;
   let currentReport = null;
@@ -100,6 +100,7 @@ module.exports = function createPostgameWindow({root, onOpenHistory, onDismiss =
   function reportForRenderer() {
     if (!currentReport) return null;
     const streamer = isStreamer();
+    const presentation = presentationForRenderer();
     let playerIndex = 0;
     const teams = currentReport.teams.map(team => ({
       ...team,
@@ -109,13 +110,18 @@ module.exports = function createPostgameWindow({root, onOpenHistory, onDismiss =
         return player;
       })
     }));
-    return {...currentReport, teams, ...(streamer ? {streamer: true, displayGameId: ''} : {})};
+    return {...currentReport, teams, ...(streamer ? {streamer: true, displayGameId: ''} : {}), ...(presentation ? {presentation} : {})};
   }
 
-  function publish() {
+  function presentationForRenderer() {
+    const value = getPresentation();
+    return value && {theme: value.theme, textScale: value.textScale};
+  }
+
+  function publish(report) {
     if (!win || win.isDestroyed()) return;
     try {
-      win.webContents.send('postgame-update', reportForRenderer());
+      win.webContents.send('postgame-update', report === undefined ? reportForRenderer() : report);
     } catch {
       diagnostic('postgame update could not be sent');
     }
@@ -188,6 +194,11 @@ module.exports = function createPostgameWindow({root, onOpenHistory, onDismiss =
     show,
     hide,
     reset,
+    refreshPresentation: () => {
+      if (!ready || !currentReport) return;
+      const presentation = presentationForRenderer();
+      if (presentation) publish({presentation, presentationOnly: true});
+    },
     refreshPrivacy: () => { if (ready && currentReport) publish(); },
     isVisible: () => !!win && !win.isDestroyed() && win.isVisible(),
     destroy: () => {

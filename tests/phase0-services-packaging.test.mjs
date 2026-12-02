@@ -883,8 +883,7 @@ test('Electron smoke listeners handle error detail objects and Hex smoke expects
   for(const level of ['info','warning','error'])window.webContents.emit('console-message',{level,message:level+' message'});
   assert.deepEqual(errors,['error message']);
  }
- const production=await sourceText('electron/guide-window.cjs');
- assert.match(production,/guideHexRoutes:\s*false/);
+ assert.notEqual(defaultState().preferences.guideHexRoutes,true,'the ordinary smoke does not opt in to Hex routes');
  for(const script of ['smoke-compact-ingame.cjs','smoke-game-transition.cjs']){
   const source=await sourceText('scripts/'+script);
   assert.match(source,/assert\.equal\(hexWindows\(\)\.length,\s*1\b/);

@@ -1022,29 +1022,32 @@ function mainSidebarStatus(count,inGame){
  const connecting=manualSyncing||client.connecting,paused=saved.preferences.autoSync===false;
  const roomSize=count===null?'':`${count} 人`;
  let state='lobby',title=phaseLabel(client.phase),detail=count===null?'':`房间 · ${count<=5?`${count}/5`:roomSize}`;
- let action='navigate',label='进入开黑房间',ico='link',ringIcon='team',attributes='data-route="room"',variant='small';
- let time='',timeAttribute='',miniText=roomSize||'已连接',secondary='';
+ let action='navigate',label='进入开黑房间',shortLabel='房间',ico='link',ringIcon='team',attributes='data-route="room"';
+ let time='',timeAttribute='',miniText=roomSize||'已连接',secondary='',miniSecondary='';
  if(!client.connected){
   state='offline';title='未连接客户端';miniText='离线';
   detail=paused?'自动连接已关闭':'启动英雄联盟后会自动连接';
   action='sync';label=connecting?'连接中…':client.needsElevation?'重试读取':paused?'开启自动连接':'立即连接';
-  ringIcon='link';attributes=`data-client-connect ${connecting?'disabled aria-busy="true"':''}`;variant='primary small';
+  shortLabel=label;
+  ringIcon='link';attributes=`data-client-connect ${connecting?'disabled aria-busy="true"':''}`;
   secondary=button('launch-game','打开游戏','play','quiet small');
  }else if(client.phase==='ChampSelect'){
   state='champ';title='选人中';detail=client.mode?.label||'';miniText=title;
   time=sidebarClock(clientDraftStatus(client,slots,data.champions).remaining);timeAttribute='data-client-countdown-short';
-  action='companion-attach';label='打开选人侧栏';ico=ringIcon='panel';attributes='';variant='primary small';
+  action='companion-attach';label='打开选人侧栏';shortLabel='侧栏';ico=ringIcon='panel';attributes='';
  }else if(inGame){
   state='game';title=miniText='对局中';detail='';
   time=mainSidebarGameTime();timeAttribute='data-sidebar-game-time';
-  label='查看实时对局';ico=ringIcon='live';attributes='data-route="ongoing"';
+  label='查看实时对局';shortLabel='实时对局';ico=ringIcon='live';attributes='data-route="ongoing"';
+  secondary=button('recover-guide','找回指引','book','quiet small');
+  miniSecondary=button('recover-guide','','book','quiet small sidebar-live-shortcut',sidebarTooltip('找回指引'));
  }
  return `<section class="sidebar-live" data-state="${state}" aria-label="客户端状态">
   <div class="sidebar-live-top"><span class="sidebar-live-dot" aria-hidden="true"></span><strong>${e(title)}</strong>${timeAttribute?`<span class="sidebar-live-time" ${timeAttribute}="">${time}</span>`:''}</div>
-  ${detail?`<div class="sidebar-live-sub">${e(detail)}</div>`:''}
-  <div class="sidebar-live-actions">${button(action,label,ico,variant,attributes)}${secondary}</div>
+  ${detail?`<div class="sidebar-live-sub" title="${e(detail)}">${e(detail)}</div>`:''}
+  <div class="sidebar-live-actions">${button(action,shortLabel,ico,'primary small',`${attributes} aria-label="${e(label)}" title="${e(label)}"`)}${secondary}</div>
   <div class="sidebar-live-mini"><button type="button" class="sidebar-live-ring" data-action="${action}" ${attributes} ${sidebarTooltip(`${title} · ${label}`)}>${icon(ringIcon)}</button>
-   <span class="sidebar-live-mini-text" ${timeAttribute?`${timeAttribute}="${miniText}"`:''}>${e(time||miniText)}</span></div>
+   <span class="sidebar-live-mini-text" ${timeAttribute?`${timeAttribute}="${miniText}"`:''}>${e(time||miniText)}</span>${miniSecondary}</div>
  </section>`;
 }
 function mainNavigationItem([id,name,ico],{badge='',meta=''}={}){
@@ -1065,7 +1068,7 @@ function mainSidebar(collapsed){
  return `<aside class="sidebar sidebar-v2" aria-label="主窗口侧边栏">
   <div class="sidebar-brand"><img class="brand-mark" src="../assets/icon.svg" alt="" />
    <div class="sidebar-brand-names"><div class="brand-name">开黑搭子</div><div class="brand-en">RIFT BUDDY</div></div>
-   <button type="button" class="sidebar-toggle" data-action="sidebar-toggle" aria-controls="main-sidebar-nav" aria-expanded="${!collapsed}" aria-label="${toggle}" title="${toggle}">${icon(collapsed?'uncollapse':'collapse')}</button>
+   <button type="button" class="sidebar-toggle" data-action="sidebar-toggle" aria-controls="main-sidebar-nav" aria-expanded="${!collapsed}" ${sidebarTooltip(toggle)}>${icon(collapsed?'uncollapse':'collapse')}</button>
   </div>${mainSidebarStatus(count,inGame)}${mainNavigation(count,inGame)}
   <footer class="sidebar-bottom sidebar-v2-bottom">${mainNavigationItem(settingsNav,{meta:`资料 ${data.version}`})}
    <div class="sidebar-foot"><span class="sidebar-version">v${e(boot.version||'0.1.0')}</span><button type="button" class="sidebar-feedback" data-action="feedback-open" ${sidebarTooltip('反馈')}>${icon('feedback')}<span class="sidebar-nav-label">反馈</span></button></div>
@@ -2717,7 +2720,11 @@ document.addEventListener('click',async event=>{
  else if(action==='scan-hex-cards'){if(!api?.scanHexCards)throw Error('识卡仅在桌面客户端中可用');const activeHero=windowLayout.docked?currentHexRound()?.hero||hexHero:hexHero;el.disabled=true;try{const res=await api.scanHexCards({hero:activeHero});if(res?.error)toast(res.error,true);else if(res?.verdict?.summary)toast(res.verdict.summary);}finally{el.disabled=false;}}
  else if(action==='scan-hex-file'){if(!api?.scanHexFile)throw Error('截图测试仅在桌面客户端中可用');const activeHero=windowLayout.docked?currentHexRound()?.hero||hexHero:hexHero;el.disabled=true;try{const res=await api.scanHexFile({hero:activeHero});if(res?.error)toast(res.error,true);else if(res?.verdict?.summary)toast(res.verdict.summary);}finally{el.disabled=false;}}
  else if(action==='guide-auto-show'){saved.preferences.guideAutoShow=saved.preferences.guideAutoShow===false;persist();render();}
- else if(action==='guide-feature'){if(!['guideEconomy','guideEquipment','guideSkills','guideJungle'].includes(el.dataset.field))return;saved.preferences[el.dataset.field]=saved.preferences[el.dataset.field]===false;persist();render();}
+ else if(action==='guide-feature'){
+  const field=el.dataset.field;
+  if(!['guideEconomy','guideEquipment','guideHexRoutes','guideSkills','guideJungle'].includes(field))return;
+  saved.preferences[field]=el.getAttribute('aria-checked')!=='true';persist();render();
+ }
  else if(action==='post-game-popup'){saved.preferences.postGamePopup=saved.preferences.postGamePopup===false;persist();render();}
  else if(action==='auto-live'){saved.preferences.autoLive=saved.preferences.autoLive===false;persist();render();}
  else if(action==='toggle-augment'){const id=Number(el.dataset.id);if(hexSelected.includes(id))hexSelected=hexSelected.filter(x=>x!==id);else{if(!hexHandbookAugments(data).some(a=>a.id===id))throw Error('当前版本没有这项强化');if(hexSelected.length>=5)throw Error('最多保留 5 项备选强化');hexSelected.push(id);}closeOverlay();render();}

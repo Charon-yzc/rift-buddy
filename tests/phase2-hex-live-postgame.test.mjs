@@ -97,6 +97,7 @@ test('main refreshes the Hex HUD on inventory changes even with the guide closed
       return {syncHud: async () => updates.push(options.getLiveInventory('Ahri'))};
     },
   });
+  ctx.getPresentation = () => ctx.state.preferences.presentation;
   const poll = vm.runInContext(mainSection(' const activeHexLive=', ' const resolveActiveHexHero=') +
     mainSection(" hexScanner=require('./hex-card-scanner.cjs')", " guard('hex-scan',") +
     mainSection(' const pollLive=', ' const observeGameWindow=') + 'pollLive', ctx);
@@ -163,6 +164,7 @@ test('window-observed Hex inventories refresh a hidden guide’s HUD and take ov
   });
   t.after(() => ctx.guide.destroy());
   const firstStatusRead = mainSection('const previousClient=latestClient,previousPhase=', '   // Reading public client data');
+  ctx.getPresentation = () => ctx.state.preferences.presentation;
   const {poll, readStatus} = vm.runInContext(mainSection(' const activeHexLive=', ' const addHexOwnedAugment=') +
     mainSection(' const observeGuidePhase=', ' const {createOpponentFocusTracker}') +
     mainSection(' const syncHexScannerContext=', ' const syncScannedHexOffers=') +
@@ -278,7 +280,9 @@ test('ARAM and Mayhem settle with missing vision and display turret totals', asy
   const root = {innerHTML: '', addEventListener() {}};
   const window = {addEventListener() {}};
   const rendererPath = new URL('../src/postgame.mjs', import.meta.url);
-  const renderer = (await fs.readFile(rendererPath, 'utf8')).replace('export function render', 'function render');
+  const renderer = (await fs.readFile(rendererPath, 'utf8'))
+    .replace("import {applyPresentation} from './presentation-view.mjs';", '')
+    .replace('export function render', 'function render');
   const context = vm.createContext({document: {getElementById: () => root}, window});
   vm.runInContext(renderer, context);
 
@@ -875,8 +879,9 @@ async function hexScannerFixture(t) {
   let inventory = {inventory: [{id: 9000, count: 1}], inventoryKnown: true};
 
   class MockWindow extends EventEmitter {
-    constructor() {
+    constructor({x,y,width,height}) {
       super();
+      this.bounds={x,y,width,height};
       this.messages = [];
       this.visible = this.destroyed = false;
       this.webContents = Object.assign(new EventEmitter(), {
@@ -887,7 +892,9 @@ async function hexScannerFixture(t) {
       windows.push(this);
     }
     loadFile(path) { this.path = path; }
-    setBounds() {}
+    setBounds(bounds) { this.bounds={...bounds}; }
+    getBounds() { return {...this.bounds}; }
+    getContentBounds() { return this.getBounds(); }
     setAlwaysOnTop() {}
     setIgnoreMouseEvents() {}
     isDestroyed() { return this.destroyed; }
@@ -977,6 +984,7 @@ test('Hex scan overrides validate the sender and catalog, recompute the verdict 
   assert.equal(overlay.messages.length, 1);
   assert.deepEqual(f.results, [initial]);
 
+  const oldLayout=overlay.messages.at(-1).payload.layoutVersion;
   const updated = correct(overlay, correction);
   assert.ok(updated, 'an enabled catalog entry can correct a detected slot');
   assert.deepEqual({...updated.slots[0]}, {slot: 0, id: 20004, name: 'Augment 20004', confidence: 1, manualOverride: true});
@@ -992,6 +1000,11 @@ test('Hex scan overrides validate the sender and catalog, recompute the verdict 
   assert.equal(overlay.messages.at(-1).channel, 'hex-scan-update');
   assert.equal(overlay.messages.at(-1).payload.verdict.bestId, 20004);
   assert.equal(overlay.messages.at(-1).payload.offerRevision, initial.offerRevision);
+  const correctedLayout=overlay.messages.at(-1).payload.layoutVersion;
+  assert.notEqual(correctedLayout,oldLayout);
+  assert.equal(f.call(overlay,'hex-scan-bootstrap').layoutVersion,correctedLayout);
+  assert.equal(f.call(overlay,'hex-scan-regions',[],{offerRevision:initial.offerRevision,layoutVersion:oldLayout,scale:1}),false);
+  assert.equal(await f.call(overlay,'hex-scan-pick',20002,oldLayout),false,'A still-offered card cannot act through old correction geometry');
 
   const next = await f.scanner.scan();
   assert.equal(f.overlay(), overlay);
@@ -1055,8 +1068,8 @@ test('Hex HUD and scan hints refresh on inventory changes and label unconfirmed 
   const root = {innerHTML: '', querySelector: () => augments, querySelectorAll: () => [], addEventListener() {}};
   const hexHud = {bootstrap: async () => null, onUpdate: handler => { render = handler; }, regions: async () => {}};
   const renderer = await fs.readFile(new URL('../src/hex-hud.mjs', import.meta.url), 'utf8');
-  vm.runInNewContext(renderer.replace(/^import .+\r?\n/, ''), {
-    e: escapeHtml, document: {getElementById: () => root}, window: {hexHud, addEventListener() {}}
+  vm.runInNewContext(renderer.replace(/^import .+\r?\n/gm, ''), {
+    e: escapeHtml, applyPresentation() {}, document: {getElementById: () => root}, window: {hexHud, addEventListener() {}}
   });
   await Promise.resolve();
   render(emptyBagHud);

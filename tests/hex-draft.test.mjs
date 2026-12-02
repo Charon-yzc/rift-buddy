@@ -32,6 +32,25 @@ test('Hex lineup and configuration pages have separate content and preserve roun
  const plan=companionView({...props,tab:'plan'});assert.match(plan,/data-hex-option-input/);assert.match(plan,/强化池/);assert.doesNotMatch(plan,/海克斯阵容|阵容备选/);assert.match(plan,/data-hex-context="one"/);assert.doesNotMatch(plan,/hex-current-hero|本局指引|companion-persistent/);
 });
 
+test('Hex keeps the shared sidebar controls and only displays a live selection clock',()=>{
+ const live=client();
+ live.receivedAt=new Date().toISOString();
+ live.session.timer={remainingMs:65000};
+ const room={mode:'host',members:[{},{}]};
+ const props={data,client:live,room,tab:'room',roomContent:'<p>房间夹具</p>'};
+ const html=companionView(props);
+ assert.match(html,/class="[^"]*hex-companion[^"]*companion-v2/);
+ assert.match(html,/class="companion-topbar"/);
+ assert.match(html,/data-client-countdown-short="">1:0[45]</);
+ assert.match(html,/data-tab="room"[^>]*aria-label="开黑房间 · 2 人"[^>]*aria-current="page"/);
+ for(const action of ['companion-full','window-fold','theme-open'])assert.ok(html.includes(`data-action="${action}"`));
+ assert.match(html,/<main class="companion-content" id="main"><p>房间夹具<\/p>/);
+
+ const reconnect=companionView({...props,tab:'recommend',client:{connected:false,phase:'Offline'},reconnectDraft:live});
+ assert.match(reconnect,/class="companion-phase" data-state="offline"/);
+ assert.doesNotMatch(reconnect,/data-client-countdown-short|data-action="hex-quick-pick"/);
+});
+
 test('same-patch hero source changes withdraw mechanical claims without hiding the real bench',()=>{
  const selected=()=>{const c=client();c.session.myTeam[0].championId=key('Ahri');c.session.myTeam[2].championId=key('Ezreal');return c;};
  assert.deepEqual(hexDraft({data,client:selected()}).candidates.find(c=>c.hero.id==='Malphite').added,['补承伤手段']);

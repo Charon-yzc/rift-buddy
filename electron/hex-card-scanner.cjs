@@ -1,6 +1,7 @@
 const path=require('node:path');
 const {pathToFileURL}=require('node:url');
 const {hexCatalogDisabled}=require('../src/core/hex-catalog.mjs');
+const {normalizePresentation}=require('../src/core/presentation.mjs');
 
 // Zero-touch automatic ARAM: Mayhem augment overlay & top-right owned-augment HUD:
 // - Passively watches the foreground Hex game window (420ms idle / 320ms while selecting).
@@ -9,12 +10,13 @@ const {hexCatalogDisabled}=require('../src/core/hex-catalog.mjs');
 // - Detects individual or full card rerolls and immediately re-recognizes changed slot(s).
 // - Displays a compact click-through top-right HUD of owned augments and equipment.
 // - Zero memory reading, zero DLL injection, zero automated game inputs.
-module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getLiveInventory=()=>null,getGameBounds,isQuitting,onPick=async()=>{},onRemove=async()=>{},onClear=async()=>{},onResult=()=>{},diagnostic=()=>{}}){
+module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getLiveInventory=()=>null,getPresentation=()=>undefined,getGameBounds,getMicroWindows=()=>undefined,isQuitting,onPick=async()=>{},onRemove=async()=>{},onClear=async()=>{},onResult=()=>{},diagnostic=()=>{}}){
  const {BrowserWindow,ipcMain,screen,desktopCapturer,nativeImage}=require('electron');
  let win=null,ready=false,hudWin=null,hudReady=false;
  let overlayWanted=false,overlayManual=false,overlayDiagnostic=false;
  let templates=null,templateVersion=null,lastResult=null,lastHud=null,lastGeometry=null,scanning=false;
- let offerRevision=0;
+ let offerRevision=0,scanLayoutVersion=0,scanMeasurement=null,lastScanPresentation=null;
+ let hudLayoutVersion=0;
  let depsCache=null,ocrWorker=null,autoSession=null,watchTimer=null,warmupTimer=null;
  let lastScanInventoryKey=null;
  let lastBandSig=null,lastBandVisible=false;
@@ -23,6 +25,43 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getL
  let ctx={active:false,foreground:false,gameId:null,hero:null};
  const hitRegions=new Map();
  let pointerTimer=null;
+
+ function withPresentation(value){
+  const presentation=getPresentation();
+  return value&&presentation?{...value,presentation}:value;
+ }
+ function scanPayload(){
+  const visible=depsCache?.hexOverlayState?.(lastResult);
+  return visible?{...withPresentation(visible),layoutVersion:scanLayoutVersion}:null;
+ }
+ const hudPayload=()=>lastHud?{...withPresentation(lastHud),layoutVersion:hudLayoutVersion}:null;
+ function scanPresentationKey(value){
+  const {theme,textScale}=normalizePresentation(value);
+  return theme+'/'+textScale;
+ }
+ function publishScanLayout(){
+  // A same-offer update may move a button or change its action. Retire its
+  // old geometry before either changing native bounds or sending new markup.
+  scanLayoutVersion++;
+  if(!win||win.isDestroyed()||!lastResult)return;
+  resetRegions(win);
+  win.setBounds(overlayBounds(lastGeometry,lastResult));
+  if(!ready||!depsCache?.hexOverlayState)return;
+  const payload=scanPayload();
+  lastScanPresentation=scanPresentationKey(payload?.presentation);
+  win.webContents.send('hex-scan-update',payload);
+ }
+ function publishPresentation(){
+  if(ready&&win?.isVisible()&&lastResult&&depsCache?.hexOverlayState&&lastScanPresentation!==scanPresentationKey(getPresentation())){
+   publishScanLayout();
+  }
+  if(hudReady&&hudWin?.isVisible()&&lastHud){
+   hudLayoutVersion++;
+   resetRegions(hudWin);
+   hudWin.setBounds(ownedHudBounds(lastHud));
+   hudWin.webContents.send('hex-hud-update',hudPayload());
+  }
+ }
 
  function hitTest(){
   const cursor=screen.getCursorScreenPoint();
@@ -47,15 +86,21 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getL
   }
  }
 
+ function resetRegions(window){
+  const entry=hitRegions.get(window);
+  if(!entry)return;
+  entry.rows=[];
+  if(entry.interactive&&!window.isDestroyed())window.setIgnoreMouseEvents(true,{forward:true});
+  entry.interactive=false;
+ }
+
  function trackPointer(window){
   const entry={rows:[],interactive:false};
   hitRegions.set(window,entry);
   window.setIgnoreMouseEvents(true,{forward:true});
   window.on('show',syncPointerTimer);
   window.on('hide',()=>{
-   entry.rows=[];
-   if(entry.interactive&&!window.isDestroyed())window.setIgnoreMouseEvents(true,{forward:true});
-   entry.interactive=false;
+   resetRegions(window);
    syncPointerTimer();
   });
   window.on('closed',()=>{hitRegions.delete(window);syncPointerTimer();});
@@ -72,6 +117,21 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getL
   entry.rows=rows.slice(0,256).filter(r=>r&&[r.x,r.y,r.width,r.height].every(Number.isFinite)&&r.width>0&&r.height>0);
   if(window.isVisible())hitTest();
   return true;
+ }
+
+ function setScanRegions(event,rows,view){
+  if(!isSender(event,win)||!lastResult||!Array.isArray(rows)||rows.length>3)return false;
+  const scale=normalizePresentation(getPresentation()).textScale;
+  if(!view||view.layoutVersion!==scanLayoutVersion||view.offerRevision!==lastResult.offerRevision||view.scale!==scale)return false;
+  const before=win.getContentBounds();
+  if(!Number.isFinite(view.width)||Math.abs(view.width-before.width)>1||!Number.isFinite(view.height)||view.height<=0)return false;
+  scanMeasurement={revision:view.offerRevision,width:before.width,scale,height:Math.ceil(view.height)};
+  const next=overlayBounds(lastGeometry,lastResult);
+  if(next.height!==before.height||next.y!==before.y)win.setBounds(next);
+  const bounds=win.getContentBounds();
+  const buttons=overlayDiagnostic?[]:rows.filter(r=>r&&r.x>=0&&r.y>=0&&r.width<=96*scale&&r.height<=28*scale&&
+   r.x+r.width<=bounds.width+.5&&r.y+r.height<=bounds.height+.5);
+  return setRegions(event,win,buttons);
  }
 
  async function loadDeps(){
@@ -104,7 +164,14 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getL
   const area=display.workArea;
   const anchor=game||area;
   const hasNotes=result?.verdict?.incompleteOffers||result?.verdict?.cards.some(card=>card.radarMatch);
-  const height=Math.min(area.height,Math.min(182,Math.max(134,Math.round(anchor.height*0.16)))+(hasNotes?64:0));
+  const scale=normalizePresentation(getPresentation()).textScale;
+  const baseHeight=Math.min(182,Math.max(134,Math.round(anchor.height*.16)))+(hasNotes?64:0);
+  const initialHeight=Math.max(baseHeight,Math.ceil((hasNotes?236:170)*scale));
+  const heightFor=width=>{
+   const measurement=scanMeasurement;
+   const current=measurement&&measurement.revision===result?.offerRevision&&measurement.width===width&&measurement.scale===scale;
+   return Math.min(Math.max(1,area.height-16),current?measurement.height:initialHeight);
+  };
   if(geometry?.normCentersX?.length===3&&Number.isFinite(geometry.normTitleY)){
    const c0=geometry.normCentersX[0]*anchor.width;
    const c1=geometry.normCentersX[1]*anchor.width;
@@ -112,6 +179,7 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getL
    const spacing=Math.max(180,(c2-c0)/2);
    // 3 equal CSS grid columns have centers at W/6, W/2, 5W/6 -> spacing = W/3 -> W = 3 * spacing.
    const width=Math.min(area.width-20,Math.max(540,Math.round(spacing*3)));
+   const height=heightFor(width);
    const x=Math.max(area.x+10,Math.min(area.x+area.width-width-10,Math.round(anchor.x+c1-width/2)));
    // Card circular icon & top border sit roughly ~16.5% H above the title center.
    const cardTopY=anchor.y+Math.max(anchor.height*0.10,(geometry.normTitleY-0.17)*anchor.height);
@@ -120,6 +188,7 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getL
   }
   // Fallback geometry when no OCR bounding boxes are available.
   const width=Math.min(area.width-24,Math.max(660,Math.round(anchor.height*0.92)));
+  const height=heightFor(width);
   const x=Math.max(area.x+12,Math.min(area.x+area.width-width-12,Math.round(anchor.x+(anchor.width-width)/2)));
   const y=Math.max(area.y+6,Math.min(area.y+area.height-height-12,Math.round(anchor.y+anchor.height*0.24-height)));
   return {x,y,width,height};
@@ -145,11 +214,13 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getL
   overlayDiagnostic=diagnosticOnly;
   overlayWanted=true;overlayManual=!!manual;
   result.offerRevision=++offerRevision;
+  scanMeasurement=null;
   lastResult=result;
   lastScanInventoryKey=JSON.stringify(inventory?.liveInventory??null);
   if(geometry)lastGeometry=geometry;
-  const bounds=overlayBounds(lastGeometry,result);
   if(!win||win.isDestroyed()){
+   publishScanLayout();
+   const bounds=overlayBounds(lastGeometry,result);
    win=new BrowserWindow({
     ...bounds,frame:false,show:false,alwaysOnTop:true,skipTaskbar:true,focusable:false,resizable:false,transparent:true,
     backgroundColor:'#00000000',title:'开黑搭子 · 海克斯三选一',icon:path.join(root,'assets/icon.png'),
@@ -167,7 +238,7 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getL
     ready=true;
     if(overlayWanted&&lastResult&&depsCache?.hexOverlayState&&(overlayManual||(ctx.active&&ctx.foreground))){
      created.setAlwaysOnTop(true,'screen-saver');
-     created.webContents.send('hex-scan-update',depsCache.hexOverlayState(lastResult));
+     publishScanLayout();
      created.showInactive();
     }
    });
@@ -176,9 +247,9 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getL
    win.loadFile(path.join(root,'src/hex-scan.html'));
    return;
   }
-  win.setBounds(bounds);
+  publishScanLayout();
   win.setAlwaysOnTop(true,'screen-saver');
-  if(ready&&depsCache?.hexOverlayState){win.webContents.send('hex-scan-update',depsCache.hexOverlayState(lastResult));win.showInactive();}
+  if(ready&&depsCache?.hexOverlayState)win.showInactive();
  }
 
  function hideOverlay(){
@@ -188,11 +259,18 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getL
  function hideHud(){lastHud=null;if(hudWin&&!hudWin.isDestroyed())hudWin.hide();}
  function hide(){hideOverlay();hideHud();}
 
+ function ownedHudBounds(plan){
+  const game=getGameBounds();
+  const area=screen.getDisplayMatching(game||screen.getPrimaryDisplay().bounds).workArea;
+  const scale=normalizePresentation(getPresentation()).textScale;
+  return depsCache.computeHexHudBounds(plan.ownedAugments.length,plan.items.length,game||area,area,{scale,nextItem:plan.nextItem,cue:plan.cue,microWindows:getMicroWindows()});
+ }
+
  async function syncHud(){
   if(isQuitting()||!ctx.active||!ctx.foreground){hideHud();return;}
   try{
    const hudVersion=ctxVersion;
-   const {tiers,computeHexHudBounds}=await loadDeps();
+   const {tiers}=await loadDeps();
    if(hudVersion!==ctxVersion||!ctx.active||!ctx.foreground||isQuitting())return;
    const hero=ctx.hero||getHero();
    const owned=getOwned(hero)||[];
@@ -205,14 +283,10 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getL
    const nextHud={...plan,images:data.imageOverrides||{}};
    const changed=JSON.stringify(nextHud)!==JSON.stringify(lastHud);
    lastHud=nextHud;
-   const game=getGameBounds();
-   const area=screen.getDisplayMatching(game||screen.getPrimaryDisplay().bounds).workArea;
-   const bounds=computeHexHudBounds(plan.ownedAugments.length,plan.items.length,game||area,area);
-   // One hint fits the layout's existing padding. Reserve one more line when both are visible.
-   if(plan.nextItem&&plan.cue){
-    bounds.height=Math.min(bounds.height+20,Math.max(200,Math.round(area.height*0.56)),area.height);
-    bounds.y=Math.min(bounds.y,area.y+area.height-bounds.height);
-   }
+   const bounds=ownedHudBounds(plan);
+   const previous=hudWin&&!hudWin.isDestroyed()?hudWin.getBounds():null;
+   const resized=!previous||bounds.width!==previous.width||bounds.height!==previous.height;
+   if(changed||resized){hudLayoutVersion++;resetRegions(hudWin);}
    if(!hudWin||hudWin.isDestroyed()){
     hudWin=new BrowserWindow({
      ...bounds,frame:false,show:false,alwaysOnTop:true,skipTaskbar:true,focusable:false,resizable:false,transparent:true,
@@ -229,7 +303,7 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getL
      hudReady=true;
      if(hudWin&&!hudWin.isDestroyed()&&lastHud&&ctx.active&&ctx.foreground&&!isQuitting()){
       hudWin.setAlwaysOnTop(true,'screen-saver');
-      hudWin.webContents.send('hex-hud-update',lastHud);
+      hudWin.webContents.send('hex-hud-update',hudPayload());
       hudWin.showInactive();
      }
     });
@@ -241,7 +315,7 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getL
    hudWin.setBounds(bounds);
    hudWin.setAlwaysOnTop(true,'screen-saver');
    if(hudReady){
-    if(changed||!hudWin.isVisible())hudWin.webContents.send('hex-hud-update',lastHud);
+    if(changed||resized||!hudWin.isVisible())hudWin.webContents.send('hex-hud-update',hudPayload());
     if(!hudWin.isVisible())hudWin.showInactive();
    }
   }catch(error){
@@ -538,12 +612,17 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getL
   win=null;ready=false;hudWin=null;hudReady=false;
  }
 
- ipcMain.handle('hex-scan-bootstrap',event=>isSender(event,win)&&lastResult&&depsCache?.hexOverlayState?depsCache.hexOverlayState(lastResult):null);
- ipcMain.handle('hex-hud-bootstrap',event=>isSender(event,hudWin)?lastHud:null);
+ ipcMain.handle('hex-scan-bootstrap',event=>isSender(event,win)&&lastResult?scanPayload():null);
+ ipcMain.handle('hex-hud-bootstrap',event=>isSender(event,hudWin)?hudPayload():null);
  ipcMain.handle('hex-scan-close',event=>{if(!isSender(event,win))return false;hideOverlay();return true;});
  ipcMain.handle('hex-scan-rescan',event=>isSender(event,win)&&!overlayDiagnostic?scan({show:true}):null);
- ipcMain.handle('hex-scan-regions',(event,rows)=>setRegions(event,win,rows));
- ipcMain.handle('hex-hud-regions',(event,rows)=>setRegions(event,hudWin,rows));
+ ipcMain.handle('hex-scan-regions',setScanRegions);
+ ipcMain.handle('hex-hud-regions',(event,rows,view)=>{
+  if(!isSender(event,hudWin)||!lastHud||view?.layoutVersion!==hudLayoutVersion)return false;
+  const {width,height}=hudWin.getContentBounds();
+  if(!Number.isFinite(view.width)||!Number.isFinite(view.height)||Math.abs(view.width-width)>1||Math.abs(view.height-height)>1)return false;
+  return setRegions(event,hudWin,rows);
+ });
  function refreshScanOwned(hero,inventory=inventoryFor(hero)){
   if(!lastResult||lastResult.diagnosticOnly||lastResult.hero!==hero)return;
   const owned=[...(getOwned(hero)||[])];
@@ -556,13 +635,10 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getL
    :lastResult.verdict;
   lastResult={...lastResult,owned,verdict};
   lastScanInventoryKey=inventoryKey;
-  if(ready&&win?.isVisible()&&depsCache?.hexOverlayState){
-   win.setBounds(overlayBounds(lastGeometry,lastResult));
-   win.webContents.send('hex-scan-update',depsCache.hexOverlayState(lastResult));
-  }
+  if(win&&depsCache?.hexOverlayState)publishScanLayout();
  }
- ipcMain.handle('hex-scan-pick',async(event,id)=>{
-  if(!isSender(event,win)||!win.isVisible()||overlayDiagnostic||!lastResult?.verdict?.cards?.some(card=>card.id===id))return false;
+ ipcMain.handle('hex-scan-pick',async(event,id,layoutVersion)=>{
+  if(!isSender(event,win)||!win.isVisible()||overlayDiagnostic||layoutVersion!==scanLayoutVersion||!lastResult?.verdict?.cards?.some(card=>card.id===id))return false;
   const hero=lastResult.hero;
   if((getOwned(hero)||[]).includes(id))await onRemove(id,hero);
   else await onPick(id,hero);
@@ -599,13 +675,10 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getL
   const verdict=depsCache.tiers.evaluateHexOffers({data,hero:lastResult.hero,offers,owned:lastResult.owned,...inventory});
   lastResult={...lastResult,slots,verdict,changedSlots:[slot]};
   lastScanInventoryKey=JSON.stringify(inventory.liveInventory);
-  if(ready&&win.isVisible()){
-   win.setBounds(overlayBounds(lastGeometry,lastResult));
-   win.webContents.send('hex-scan-update',depsCache.hexOverlayState(lastResult));
-  }
+  publishScanLayout();
   if(!overlayDiagnostic)onResult(lastResult);
   return lastResult;
  });
 
- return {scan,setContext,syncHud,hide,destroy};
+ return {scan,setContext,syncHud,publishPresentation,hide,destroy};
 };

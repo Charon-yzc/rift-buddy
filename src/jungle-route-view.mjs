@@ -4,15 +4,17 @@ export function routeStepButton(route,index,label,action='jungle',extra=''){
  const value=`step:${route.actionKey}.${index}`;
  return `<button data-action="${action}" ${action==='jungle'?'data-id':'data-value'}="${e(value)}" ${route.writable?'':'disabled'} ${extra}>${label}</button>`;
 }
-export function jungleRouteMap(route){
+export function jungleRouteMap(route,{hud=false}={}){
  if(!route.side)return '<div class="jungle-map-unknown">先在完整指引确认出生方<br>不猜测己方营地位置</div>';
  // Ivern visits each area twice; show the current passive phase rather than
  // stacking two unreadable numbers at the same spot.
  const phase=route.current?.action||(route.steps[0]?.action==='mark'?'release':'clear');
  const steps=route.steps.filter(step=>step.action===phase);
  const points=steps.map(s=>s.point.map(n=>n*5.12).join(',')).join(' ');
- return `<svg class="jungle-map" viewBox="0 0 512 512" role="img" aria-label="${route.side==='blue'?'蓝色方':'红色方'}己方营地${phase==='mark'?'画圈':phase==='release'?'成熟后回收':''}顺序示意"><image href="../assets/summoners-rift.png" width="512" height="512"/><polyline points="${points}"/><g>${steps.map(step=>{
-  const [x,y]=step.point.map(n=>n*5.12),state=route.manual?(step.index<route.index?'done':step.index===route.index?'current':''):'reference';
+ const viewBox=hud?`0 ${route.side==='blue'?182:50} 512 280`:'0 0 512 512';
+ return `<svg class="jungle-map" viewBox="${viewBox}" role="img" aria-label="${route.side==='blue'?'蓝色方':'红色方'}己方营地${phase==='mark'?'画圈':phase==='release'?'成熟后回收':''}顺序示意"><image href="../assets/summoners-rift.png" width="512" height="512"/><polyline points="${points}"/><g>${steps.map(step=>{
+  const [x,y]=step.point.map(n=>n*5.12);
+  const state=route.manual&&step.index<route.index?'done':(hud||route.manual)&&step.index===route.index?'current':'reference';
   return `<g class="${state}"><title>${step.index+1}. ${e(step.label)}</title><circle cx="${x}" cy="${y}" r="25"/><text x="${x}" y="${y}" dominant-baseline="central" text-anchor="middle">${step.index+1}</text></g>`;
  }).join('')}</g></svg>`;
 }

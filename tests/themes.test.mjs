@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
 import {THEMES,DEFAULT_THEME,normalizeTheme,themeVariables} from '../src/core/themes.mjs';
 import {normalizePresentation,changePresentation} from '../src/core/presentation.mjs';
-import {themeDialog,updateThemeDialog} from '../src/presentation-view.mjs';
+import {applyPresentation,themeDialog,updateThemeDialog} from '../src/presentation-view.mjs';
 
 const luminance=color=>{const rgb=color.slice(1).match(/../g).map(n=>parseInt(n,16)/255).map(n=>n<=.04045?n/12.92:((n+.055)/1.055)**2.4);return rgb[0]*.2126+rgb[1]*.7152+rgb[2]*.0722;};
 const contrast=(a,b)=>{const values=[luminance(a),luminance(b)].sort((x,y)=>y-x);return (values[0]+.05)/(values[1]+.05);};
@@ -32,6 +33,50 @@ test('picker exposes all themes with one selected choice and keeps earlier color
  assert.equal((html.match(/aria-pressed="true"/g)||[]).length,1);
  assert.match(html,/<details class="theme-other" open>/);
  assert.ok(html.indexOf('经典海克斯')<html.indexOf('曜石'));
+});
+
+test('a transparent HUD receives the desktop palette and all text sizes without painting its canvas',t=>{
+ const previous=globalThis.document;
+ t.after(()=>{if(previous===undefined)delete globalThis.document;else globalThis.document=previous;});
+ for(const hud of [true,false]){
+  const variables=new Map();
+  const root={dataset:{},style:{setProperty:(key,value)=>variables.set(key,String(value))},classList:{contains:name=>hud&&name==='hud-window'}};
+  globalThis.document={documentElement:root};
+  for(const theme of ['hextech','daylight'])for(const textScale of [1,1.1,1.25]){
+   applyPresentation({theme,textScale});
+   assert.equal(root.dataset.theme,theme);
+   assert.equal(variables.get('--rb-accent'),themeVariables(theme)['--rb-accent']);
+   assert.equal(variables.get('--rb-ours'),themeVariables(theme)['--rb-ours']);
+   assert.equal(variables.get('--text-scale'),String(textScale));
+   assert.equal(root.style.colorScheme,hud?undefined:theme==='daylight'?'light':'dark');
+  }
+ }
+});
+
+test('all nine standalone entries load the shared surface locally and both scrollbar palettes reach 3:1',async()=>{
+ const source=name=>readFile(new URL('../src/'+name,import.meta.url),'utf8');
+ for(const name of ['guide','skill','jungle','hex-hud','hex-micro','hex-scan','hex-tooltip','peek','postgame']){
+  const html=await source(name+'.html');
+  assert.match(html,/<html\b[^>]*class="hud-window"/,name);
+  assert.match(html,/<link\b[^>]*href="\.\/hud-base\.css"/,name);
+ }
+ for(const name of ['tokens.css','themes.css']){
+  const css=await source(name);
+  const color=part=>css.match(new RegExp('--rb-scrollbar-'+part+':\\s*(#[0-9a-f]{6})','i'))[1];
+  assert.ok(contrast(color('thumb'),color('track'))>=3,name);
+ }
+});
+
+test('the postgame scoring disclosure exceeds 5.2:1 over even a white game frame',async()=>{
+ const tokens=await readFile(new URL('../src/tokens.css',import.meta.url),'utf8');
+ const css=await readFile(new URL('../src/postgame.css',import.meta.url),'utf8');
+ assert.match(css,/\.postgame-footer\s*\{[^}]*background:\s*var\(--hud-header\)/);
+ assert.match(css,/\.postgame-footer-hint\s*\{[^}]*color:\s*var\(--hud-muted\)[^}]*var\(--fs-meta\)/);
+ const foreground=tokens.match(/--hud-muted:\s*(#[\da-f]{6})/i)[1];
+ const background=tokens.match(/--hud-header:\s*rgb\((\d+) (\d+) (\d+) \/ (\d+)%\)/);
+ const alpha=Number(background[4])/100;
+ const brightest='#'+background.slice(1,4).map(channel=>Math.ceil(Number(channel)*alpha+255*(1-alpha)).toString(16).padStart(2,'0')).join('');
+ assert.ok(contrast(foreground,brightest)>=5.2);
 });
 
 function themeFixture({empty=false}={}){

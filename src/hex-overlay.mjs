@@ -15,9 +15,7 @@ export function hexOverlayState(result){
   if(match){
    const warning=card.radarConflict||match.evidenceTier==='conflict-warning';
    const badge=warning?'套路冲突':match.completesCombo&&!conflict?'凑齐套路':'单卡匹配';
-   const title=[...match.title];
-   const shortTitle=title.length>18?title.slice(0,18).join('')+'…':match.title;
-   notes.push(`【${badge}】${shortTitle} · ${match.evidenceScope}`);
+   notes.push(`【${badge}】${match.title} · ${match.evidenceScope}`);
   }
   const synergy=card.synergies.find(note=>note!==`社区套路成型「${match?.title}」`);
   if(synergy&&!conflict)notes.push(synergy);

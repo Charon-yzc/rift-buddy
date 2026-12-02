@@ -39,13 +39,16 @@ test('comparison attributes a five-card play to its measured card and requires a
 
 // Mount the actual renderer entry points with only their preload and DOM contracts.
 function rendererHost(t,apiName){
- const list={scrollHeight:32,clientHeight:32,scrollTop:0,getBoundingClientRect:()=>({top:30,bottom:62})};
+ const list={
+  scrollHeight:32,clientHeight:32,scrollTop:0,hasAttribute:()=>false,
+  getBoundingClientRect:()=>({x:4,y:30,width:180,height:32,top:30,bottom:62}),
+ };
  const remove={
   hasAttribute:key=>key==='data-remove-id',
   getBoundingClientRect:()=>({x:40,y:25,width:16,height:16,bottom:41}),
  };
  const root={
-  innerHTML:'',addEventListener(){},querySelector:()=>list,
+  innerHTML:'',addEventListener(){},querySelector(){return this.innerHTML?list:null;},
   querySelectorAll(selector){
    if(selector==='[data-remove-id], [data-action="clear"]'&&this.innerHTML.includes('data-remove-id='))return [remove];
    return [];
@@ -56,7 +59,7 @@ function rendererHost(t,apiName){
  globalThis.window={[apiName]:api,addEventListener(){}};
  globalThis.document={getElementById:()=>root};
  t.after(()=>{delete globalThis.window;delete globalThis.document;});
- return {root,render:value=>update(value),regions:()=>regions};
+ return {root,list,render:value=>update(value),regions:()=>regions};
 }
 
 test('OCR overlay retains per-card evidence and the manual pick on incomplete recognition',async t=>{
@@ -89,9 +92,14 @@ test('HUD adds the exact first-item sample and passive cue, and clears them when
  const args={data,hero:'Sett',owned:[1152]};
  host.render(buildHexOwnedEquipmentPlan({...args,liveInventory:[]}));
  assert.match(host.root.innerHTML,/下一件推荐.*?item\/3087\.png.*?斯塔缇克电刃.*?首件 50\.8% · 7,858 局/u);
+ assert.match(host.root.innerHTML,/Mayhem:Meta · 16\.23/u);
  assert.match(host.root.innerHTML,/保留位移，贴近后再开团/u);
  assert.match(host.root.innerHTML,/data-remove-id="1152"/u);
  assert.deepEqual(host.regions(),[{x:40,y:30,width:16,height:11}]);
+ host.list.scrollHeight=96;
  host.render(buildHexOwnedEquipmentPlan({...args,data:{...data,hexItemStats:{...data.hexItemStats,patch:'16.22'},communityRadar:null}}));
- assert.doesNotMatch(host.root.innerHTML,/下一件推荐|保留位移|7,858/u);
+ assert.doesNotMatch(host.root.innerHTML,/下一件推荐|保留位移|7,858|Mayhem:Meta/u);
+ assert.deepEqual(host.regions(),[{x:40,y:30,width:16,height:11},{x:4,y:30,width:180,height:32}]);
+ host.render(null);
+ assert.deepEqual(host.regions(),[]);
 });

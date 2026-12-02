@@ -227,7 +227,29 @@ test('configuration shows current plus two whole alternatives before optional de
  assert.ok(warned.indexOf('原选择不可用 &lt;mock&gt;')>warned.indexOf('来源与版本'));assert.match(warned,/旧版参考/);
 });
 
-test('rift champ select docks one preparation receipt across tabs, including during comparison',()=>{
+test('every full configuration card shows its source before its ordered equipment',()=>{
+ const current=build(base),html=companionPlanView(data,{selection:base,build:current});
+ const cards=[...html.matchAll(/<section\b[^>]*class="configuration-choice [^"]*"[^>]*>([\s\S]*?)<\/section>/g)].map(match=>match[1]);
+ assert.ok(cards.length>=3);
+ for(const card of cards){
+  const icons=card.indexOf('class="configuration-icons"'),source=card.indexOf('class="configuration-origin"');
+  assert.ok(source>=0&&source<icons,'Source and version are visible above equipment');
+  const equipment=[...card.matchAll(/<li\b[^>]*data-item-id="[^"]+"[^>]*>([\s\S]*?)<\/li>/g)];
+  assert.ok(equipment.length>0);
+  assert.deepEqual(equipment.map(([,item])=>Number(item.match(/class="configuration-item-number"[^>]*>(\d+)</)?.[1])),equipment.map((_,index)=>index+1));
+ }
+ const core=current.reference.core[current.selectedCoreIndex];
+ assert.match(cards[0],/OP\.GG 全球翡翠及以上排位 · 16\.20/);
+ assert.ok(cards[0].includes(`核心路线 ${core.samples.toLocaleString('zh-CN')} 场`));
+ const offlineData={...data,builds:{},buildSources:{}};
+ const offline=companionPlanView(offlineData,{selection:base,build:getBuild(hero(base.id),base.role,offlineData,base)});
+ const mechanism=offline.match(/<section\b[^>]*class="configuration-choice configuration-current"[^>]*>([\s\S]*?)<\/section>/)?.[1];
+ assert.ok(mechanism&&mechanism.indexOf('人工机制整理')<mechanism.indexOf('class="configuration-icons"'));
+ assert.match(mechanism,/人工机制整理 · (?:\d+\.\d+|来源版本未单独记录)/);
+ assert.match(mechanism,/主(?:升<\/small>)? [QWER] › [QWER] › [QWER]/);
+});
+
+test('rift champ select keeps the preparation dock across tabs and preserves the configuration receipt',()=>{
  const prepared={selection:base,build:build(base),own:{id:base.id,role:base.role,positionKnown:true}};
  const client={connected:true,phase:'ChampSelect',mode:{id:'rift'},session:{gameId:'73001',localPlayerCellId:0,myTeam:[{cellId:0,championId:hero(base.id).key}],actions:[]}};
  const key=clientPreparationKey(client,clientPreparationPlan(data,prepared)),steps=Object.fromEntries(['hover','runes','spells','items'].map(step=>[step,{status:'done'}]));
@@ -241,18 +263,22 @@ test('rift champ select docks one preparation receipt across tabs, including dur
   const html=companionView({...props,tab,taskComparing});
   const dock=html.indexOf('<aside class="companion-preparation-dock"'),footer=html.indexOf('<footer class="companion-footer"');
   assert.ok(html.indexOf('</main>')<dock&&dock<footer);
-  assert.equal((html.match(/data-preparation-step=/g)||[]).length,4);
+  assert.equal((html.match(/data-preparation-step=/g)||[]).length,tab==='plan'?8:4);
   assert.ok(html.slice(dock,footer).includes(taskControls),'The dock carries the original receipt and its actions');
  }
- assert.doesNotMatch(plan,/class="configuration-receipt"/);
+ const receipt=plan.match(/<summary>其他操作<\/summary>(<details class="configuration-receipt">[\s\S]*?<\/details>)/)?.[1];
+ assert.ok(receipt?.includes('class="client-preparation-result"'));
+ assert.equal((receipt.match(/data-step-status="done"/g)||[]).length,4);
  assert.match(plan,/进游戏后在商店装备集选择“开黑搭子”/);
  const previewSelection={...base,id:'Graves',role:'jungle'},preview={selection:previewSelection,build:build(previewSelection),preview:true};
  statuses.set(clientPreparationKey(client,clientPreparationPlan(data,preview)),{complete:true,steps});
  const other=companionView({...props,tab:'plan',plan:preview,configurationStatus:configurationStatus(preview)});
- assert.match(other.slice(other.indexOf('<main'),other.indexOf('</main>')),/class="configuration-receipt"/);
+ assert.match(other.slice(other.indexOf('<main'),other.indexOf('</main>')),/<details class="configuration-receipt"\s*>/);
  statuses.set(key,{complete:false,steps:{...steps,runes:{status:'failed',message:'符文写入未完成 <mock>'}}});
  const failureControls=preparationProgressView({data,client,plan:prepared,statuses,available:true,compact:true}),failure=companionView({...props,tab:'plan',taskControls:failureControls,configurationStatus:configurationStatus(prepared)});
- assert.equal((failure.match(/data-preparation-step=/g)||[]).length,4);
+ assert.equal((failure.match(/data-preparation-step=/g)||[]).length,8);
+ const failedReceipt=failure.match(/<details class="configuration-receipt" open>[\s\S]*?<\/details>/)?.[0]||'';
+ assert.match(failedReceipt,/data-preparation-step="runes" data-step-status="failed"/);
  const dock=failure.slice(failure.indexOf('<aside class="companion-preparation-dock"'),failure.indexOf('<footer class="companion-footer"'));
  assert.ok(dock.includes(failureControls));assert.match(dock,/data-preparation-step="runes" data-step-status="failed"/);
  assert.match(dock,/符文写入未完成 &lt;mock&gt;/);assert.match(dock,/data-action="client-prepare"[^>]*data-plan="Volibear:top:rift"/);assert.match(dock,/重新执行整套/);

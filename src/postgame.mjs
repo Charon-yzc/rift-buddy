@@ -1,5 +1,6 @@
 // Post-game settlement & Local reference rating renderer.
-// Clean, modern, anti-slop presentation conforming to Rift Buddy's design system.
+import {applyPresentation} from './presentation-view.mjs';
+
 const root = document.getElementById('postgame-root');
 const api = window.postGame;
 
@@ -27,10 +28,19 @@ function renderItems(items = []) {
   return `<div class="postgame-items">${main.map(id => id > 0 ? `<img class="postgame-item-icon" src="../data/images/item/${id}.png" alt="">` : '<span class="postgame-empty-item"></span>').join('')}${trinket > 0 ? `<img class="postgame-item-icon trinket" src="../data/images/item/${trinket}.png" alt="">` : '<span class="postgame-empty-item trinket"></span>'}</div>`;
 }
 
-function renderPlayerRow(p, streamer) {
-  const score = Number(p.score) || 3.0;
+function renderScore(p) {
+  const score = p.score;
+  if (!Number.isFinite(score)) return '';
   const scoreClass = score >= 13.0 ? 'high' : score >= 10.0 ? 'mid' : 'low';
-  const badges = (p.badges || []).slice(0, 3);
+  const breakdown = Object.entries(p.breakdown || {}).map(([label, value]) => e(label) + ' ' + (value >= 0 ? '+' : '') + Number(value).toFixed(2)).join('<br>');
+  return `<div class="postgame-score-box" tabindex="0">
+    <span class="postgame-score-num hud-numbers ${scoreClass}">${score.toFixed(1)}</span>
+    <span class="postgame-score-label">表现参考</span><span class="postgame-score-detail">${breakdown}<br>区间 3–16 分 · 保留一位</span>
+  </div>`;
+}
+
+function renderPlayerRow(p, streamer, isRemake) {
+  const badges = isRemake ? [] : p.badges || [];
   const isSelf = !!p.isSelf;
   const avatarKey = p.championKey || p.championId;
   const name = e(p.summonerName || p.championName || '玩家');
@@ -44,25 +54,21 @@ function renderPlayerRow(p, streamer) {
     <div class="postgame-player-info">
       <div class="postgame-player-name-row">
         <span class="postgame-player-name" title="${streamer ? displayName : name}">${displayName}</span>
-        <span class="postgame-player-kda">${Number(p.kills) || 0} / <em>${Number(p.deaths) || 0}</em> / ${Number(p.assists) || 0} · 参团 ${pct(Number(p.killParticipation) || 0)}</span>
+        <span class="postgame-player-kda">${num(p.kills)} / <em>${num(p.deaths)}</em> / ${num(p.assists)} · 参团 ${pct(p.killParticipation)}</span>
       </div>
-      <div class="postgame-badge-cluster">
+      ${badges.length ? `<div class="postgame-badge-cluster">
         ${badges.map(b => `<span class="postgame-badge ${e(b)}">${e(BADGE_NAMES[b] || b)}</span>`).join('')}
-      </div>
+      </div>` : ''}
     </div>
     ${renderItems(p.items)}
-    <div class="postgame-score-box" tabindex="0">
-      <span class="postgame-score-num ${scoreClass}">${score.toFixed(1)}</span>
-      <span class="postgame-score-label">表现参考</span><span class="postgame-score-detail">${Object.entries(p.breakdown||{}).map(([label,value])=>e(label)+' '+(value>=0?'+':'')+Number(value).toFixed(2)).join('<br>')}<br>区间 3–16 分 · 保留一位</span>
-    </div>
+    ${isRemake ? '' : renderScore(p)}
   </div>`;
 }
 
-function renderTeamCard(team, isWinTeam, streamer, isAram) {
-  const teamClass = isWinTeam ? 'win-team' : 'loss-team';
-  const teamTitleClass = isWinTeam ? 'win-text' : 'loss-text';
+function renderTeamCard(team, streamer, isAram, isRemake) {
+  const teamClass = isRemake ? 'remake-team' : team.isWin ? 'win-team' : 'loss-team';
   const teamName = team.teamId === 100 ? '蓝色方' : '红色方';
-  const resultText = isWinTeam ? '胜方' : '败方';
+  const resultText = isRemake ? '重开' : team.isWin ? '胜方' : '败方';
   const goldK = ((Number(team.totalGold) || 0) / 1000).toFixed(1);
   const totalKills = Number(team.totalKills) || 0;
   const objectives = isAram
@@ -71,11 +77,11 @@ function renderTeamCard(team, isWinTeam, streamer, isAram) {
 
   return `<div class="postgame-team-card ${teamClass}">
     <div class="postgame-team-bar">
-      <span class="team-title ${teamTitleClass}">${teamName} ${resultText} · ${totalKills} 击杀 · ${goldK}k 经济</span>
+      <span class="team-title">${teamName} ${resultText} · ${totalKills} 击杀 · ${goldK}k 经济</span>
       <span class="team-objectives">${objectives}</span>
     </div>
     <div class="postgame-player-list">
-      ${(team.players || []).map(p => renderPlayerRow(p, streamer)).join('')}
+      ${(team.players || []).map(p => renderPlayerRow(p, streamer, isRemake)).join('')}
     </div>
   </div>`;
 }
@@ -91,34 +97,31 @@ export function render(report) {
 
   const isWin = report.isWin;
   const isAram = report.gameMode === 'ARAM' || report.gameMode === 'KIWI';
-  const isRemake = Number(report.gameDuration) > 0 && Number(report.gameDuration) < 300;
+  const isRemake = report.isRemake === true;
   const resultTagClass = isRemake ? 'remake' : isWin ? 'win' : 'loss';
   const resultTagText = isRemake ? '重开 REMAKE' : isWin ? '胜利 VICTORY' : '失败 DEFEAT';
   const queueLabel = report.queueName || report.gameMode || '对局';
   const durationText = time(report.gameDuration);
   const streamer = report.streamer === true;
 
-  // Place winning team on left, losing team on right (standard WeGame layout)
-  const winTeam = report.teams.find(t => t.isWin) || report.teams[0];
-  const lossTeam = report.teams.find(t => !t.isWin) || report.teams[1];
+  const teams = isRemake ? report.teams : [...report.teams].sort((a, b) => Number(b.isWin) - Number(a.isWin));
 
   root.innerHTML = `
-    <header class="postgame-header">
+    <header class="postgame-header hud-bar" data-result="${resultTagClass}">
       <div class="postgame-header-left">
-        <span class="postgame-brand-mark" aria-hidden="true">K</span>
+        <img class="postgame-brand-mark" src="../assets/icon.svg" alt="开黑搭子">
         <span class="postgame-result-badge ${resultTagClass}">${resultTagText}</span>
         <span class="postgame-meta">${e(queueLabel)} · ${durationText} · ${streamer ? '隐私展示' : `对局 #${e(report.gameId)}`}</span>
       </div>
       <div class="postgame-header-actions">
-        <button type="button" class="postgame-close-btn" data-action="close" title="关闭 (Esc)">×</button>
+        <button type="button" class="postgame-close-btn" data-action="close" aria-label="关闭复盘" title="关闭 (Esc)">×</button>
       </div>
     </header>
-    <main class="postgame-content">
-      ${renderTeamCard(winTeam, true, streamer, isAram)}
-      ${renderTeamCard(lossTeam, false, streamer, isAram)}
+    <main class="postgame-content hud-scroll">
+      ${teams.map(team => renderTeamCard(team, streamer, isAram, isRemake)).join('')}
     </main>
     <footer class="postgame-footer">
-      <span class="postgame-footer-hint">本地规则评分 · 非官方评分 · Esc 关闭</span>
+      <span class="postgame-footer-hint rb-honest-pill">${isRemake ? '重开不计分 · Esc 关闭' : '本地规则评分 · 非官方评分 · Esc 关闭'}</span>
       <div class="postgame-footer-actions">
         <button type="button" class="postgame-btn quiet" data-action="close">关闭</button>
         <button type="button" class="postgame-btn primary" data-action="review" data-game-id="${e(report.gameId)}">在主程序中完整复盘</button>
@@ -168,14 +171,15 @@ window.addEventListener('keydown', event => {
 });
 
 let receivedReportUpdate = false;
-if (api?.bootstrap) {
-  api.bootstrap().then(report => {
-    if (report && !receivedReportUpdate) render(report);
-  }).catch(() => {});
-}
+let receivedPresentationUpdate = false;
 
 if (api?.onUpdate) {
   api.onUpdate(report => {
+    if (report?.presentation) {
+      receivedPresentationUpdate = true;
+      applyPresentation(report.presentation);
+    }
+    if (report?.presentationOnly) return;
     receivedReportUpdate = true;
     if (report) render(report);
   });
@@ -189,4 +193,11 @@ if (api?.onReset) {
       <p>正在计算对局表现与参考…</p>
     </div>`;
   });
+}
+
+if (api?.bootstrap) {
+  api.bootstrap().then(report => {
+    if (!receivedPresentationUpdate && report?.presentation) applyPresentation(report.presentation);
+    if (report && !receivedReportUpdate) render(report);
+  }).catch(() => {});
 }

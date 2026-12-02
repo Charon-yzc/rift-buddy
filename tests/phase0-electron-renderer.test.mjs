@@ -75,7 +75,7 @@ test('main scan IPC accepts only a picker-selected file and diagnostic or stale 
   let scanner, dialogResult = {canceled: false, filePaths: ['mock-selected.png']}, ids = [1047, 1048];
   let publishedRounds = 0, guideSyncs = 0;
   const context = vm.createContext({
-    hexRounds, data, publicClientGameId, latestClient: {...active, game: {gameId: '100'}},
+    hexRounds, data, publicClientGameId, latestClient: {...active, game: {gameId: '100'}}, getPresentation: () => ({}),
     root: '.', diagnostic() {},
     resolveActiveHexHero: () => 'Ashe', isQuitting: () => false,
     publishHexRound: () => { publishedRounds++; },
@@ -494,6 +494,7 @@ function wave2WindowHarness() {
     loadFile(path) { this.path = path; }
     setBounds(bounds) { this.bounds = bounds; }
     getBounds() { return {...this.bounds}; }
+    getContentBounds() { return {...this.bounds}; }
     setOpacity() {}
     setAlwaysOnTop() {}
     setMinimumSize() {}
@@ -523,7 +524,7 @@ function wave2WindowHarness() {
     electron: {BrowserWindow: Window, ipcMain, screen}};
 }
 
-function wave2HexHarness() {
+function wave2HexHarness(getPresentation) {
   const fixture = wave2WindowHarness();
   const timers = new Map(), results = [], fileReads = [], picks = [];
   let recognizeLines = async () => [];
@@ -570,7 +571,7 @@ function wave2HexHarness() {
   vm.runInNewContext(scannerCode, sandbox);
   const scanner = module.exports({
     root: process.cwd(), getData: () => ({version: 'test', champions: [], augments: []}),
-    getHero: () => 'Ashe', getOwned: () => owned, getGameBounds: () => fixture.area,
+    getHero: () => 'Ashe', getOwned: () => owned, getGameBounds: () => fixture.area, getPresentation,
     isQuitting: () => false, onResult: result => results.push(result), onPick: (...args) => picks.push(args)
   });
   return {...fixture, scanner, results, fileReads, picks, testOverlay: sandbox.testOverlay,
@@ -592,7 +593,11 @@ test('Wave 2 Hex scanner guards IPC owners, tolerates cold dependencies and remo
     assert.deepEqual(f.fileReads, ['selected-screenshot.png']);
     assert.equal(result.diagnosticOnly, true);
     assert.equal(result.gameId, '321');
-    assert.equal(f.call(win, 'hex-scan-bootstrap'), result);
+    const initialView=f.call(win,'hex-scan-bootstrap');
+    assert.equal(initialView.offerRevision,result.offerRevision);
+    assert.equal(initialView.verdict,result.verdict);
+    assert.ok(Number.isSafeInteger(initialView.layoutVersion));
+    assert.equal(Object.hasOwn(result,'layoutVersion'),false);
     assert.equal(f.call(win, 'hex-scan-override'), result);
     assert.equal(f.call(win, 'hex-hud-bootstrap'), null);
     for (const channel of ['hex-scan-bootstrap', 'hex-scan-close', 'hex-scan-rescan', 'hex-scan-override']) {
@@ -632,6 +637,53 @@ test('Wave 2 Hex scanner guards IPC owners, tolerates cold dependencies and remo
   assert.ok(f.windows.every(win => win.isDestroyed()));
 });
 
+test('Hex scanner and owned HUD carry presentation at bootstrap, ready, live update and reopen', async () => {
+  let presentation = {theme: 'hextech', textScale: 1};
+  const f = wave2HexHarness(() => presentation);
+  try {
+    f.scanner.setContext({active: true, foreground: true, hero: 'Ashe', gameId: '321'});
+    await f.scanner.syncHud();
+    const result = await f.scanner.scan({imagePath: 'selected-screenshot.png'});
+    const windows = ['hud', 'scan'].map(kind => [kind, f.windows.find(win => win.path.endsWith(`hex-${kind}.html`))]);
+    for (const [kind, window] of windows) {
+      assert.deepEqual(f.call(window, `hex-${kind}-bootstrap`).presentation, presentation);
+    }
+    f.testOverlay.showOverlay(result,{normCentersX:[.2,.5,.8],normTitleY:.52},{manual:true});
+    const scan = windows[1][1],initialScanBounds=scan.getBounds();
+    presentation = {theme: 'daylight', textScale: 1.25};
+    f.scanner.publishPresentation();
+    for (const [, window] of windows) {
+      window.emit('ready-to-show');
+      assert.deepEqual(window.messages.at(-1).payload.presentation, presentation);
+    }
+    assert.ok(scan.getBounds().height>initialScanBounds.height,'Scan fits the new size before showing');
+    assert.equal(scan.getBounds().y+scan.getBounds().height,initialScanBounds.y+initialScanBounds.height,'The game card anchor stays fixed');
+    const hud=windows[0][1],{width,height}=hud.getContentBounds();
+    const oldHudView={width,height,layoutVersion:f.call(hud,'hex-hud-bootstrap').layoutVersion};
+    const hudButton={x:12,y:30,width:25,height:25};
+    f.cursor({x:hud.getBounds().x+15,y:hud.getBounds().y+32});
+    assert.equal(f.call(hud,'hex-hud-regions',[hudButton],oldHudView),true);
+    assert.equal(hud.ignored,false);
+    presentation = {theme: 'deep-gold', textScale: 1.1};
+    f.scanner.publishPresentation();
+    assert.equal(hud.ignored,true);
+    assert.equal(f.call(hud,'hex-hud-regions',[hudButton],oldHudView),false);
+    for (const [kind, window] of windows) {
+      assert.equal(window.messages.at(-1).channel, `hex-${kind}-update`);
+      assert.deepEqual(window.messages.at(-1).payload.presentation, presentation);
+    }
+    assert.equal(Object.hasOwn(result, 'presentation'), false);
+    f.scanner.hide();
+    presentation = {theme: 'daylight', textScale: 1.25};
+    f.scanner.publishPresentation();
+    await f.scanner.syncHud();
+    await f.scanner.scan({imagePath: 'selected-screenshot.png'});
+    for (const [, window] of windows) assert.deepEqual(window.messages.at(-1).payload.presentation, presentation);
+  } finally {
+    f.scanner.destroy();
+  }
+});
+
 test('Wave 2 Hex overlays reject delayed diagnostic IPC after a live scan with the same card', async () => {
   const f = wave2HexHarness();
   f.setOwned([]);
@@ -662,7 +714,7 @@ test('Wave 2 Hex overlays reject delayed diagnostic IPC after a live scan with t
     diagnostic.emit('closed');
     assert.equal(live.isVisible(), true);
     assert.deepEqual(f.picks, []);
-    assert.equal(await f.call(live, 'hex-scan-pick', 58), true);
+    assert.equal(await f.call(live, 'hex-scan-pick', 58, activeResult.layoutVersion), true);
     assert.deepEqual(f.picks, [[58, 'Ashe']]);
 
     await f.scanner.scan({imagePath: 'new-selected-screenshot.png'});
@@ -683,17 +735,114 @@ test('Wave 2 Hex overlays reject delayed diagnostic IPC after a live scan with t
   }
 });
 
-test('the Hex scan overlay offers a pick only for live recognized cards', async t => {
+test('Hex scan sizes to the rendered cards while only validated pick buttons intercept the game', async () => {
+  const f = wave2HexHarness();
+  f.setOwned([]);
+  f.scanner.setContext({active: true, foreground: true, hero: 'Ashe', gameId: '321'});
+  try {
+    const result=await f.scanner.scan();
+    f.testOverlay.showOverlay(result,{normCentersX:[.2,.5,.8],normTitleY:.52},{manual:true});
+    const win=f.windows.at(-1);
+    win.emit('ready-to-show');
+    const initial=win.getBounds();
+    const {layoutVersion}=f.call(win,'hex-scan-bootstrap');
+    const view={height:206,width:initial.width,scale:1,offerRevision:result.offerRevision,layoutVersion};
+    const button={x:16,y:95,width:60,height:24};
+    const report=(rows,measurement=view)=>f.call(win,'hex-scan-regions',rows,measurement);
+    assert.equal(report([button],{...view,offerRevision:view.offerRevision-1}),false);
+    assert.equal(report([button],{...view,width:initial.width-4}),false);
+    assert.equal(report([button]),true);
+    const fitted=win.getBounds();
+    assert.equal(fitted.height,206);
+    assert.equal(fitted.y+fitted.height,initial.y+initial.height);
+    const at=(x,y)=>f.cursor({x:fitted.x+x,y:fitted.y+y});
+    at(button.x+1,button.y+1);
+    assert.equal(report([button]),true);
+    assert.equal(win.ignored,false);
+    at(button.x+button.width+1,button.y+1);
+    report([button]);
+    assert.equal(win.ignored,true);
+    at(button.x+1,button.y+1);
+    report([{...button,width:300,height:100}]);
+    assert.equal(win.ignored,true);
+    report([{...button,x:fitted.width-12}]);
+    assert.equal(win.ignored,true);
+  } finally {
+    f.scanner.destroy();
+  }
+});
+
+test('same-offer inventory and zoom changes retire earlier Hex pick geometry before repaint', async () => {
+  let presentation={theme:'hextech',textScale:1};
+  const f=wave2HexHarness(()=>presentation);
+  f.setOwned([]);
+  f.scanner.setContext({active:true,foreground:true,hero:'Ashe',gameId:'321'});
+  try {
+    await f.scanner.scan();
+    const win=f.windows.at(-1);
+    win.emit('ready-to-show');
+    const snapshot=()=>f.call(win,'hex-scan-bootstrap');
+    const button={x:16,y:35,width:60,height:24};
+    const report=(view,scale=presentation.textScale)=>{
+      const {x,y,width}=win.getBounds();
+      f.cursor({x:x+button.x+1,y:y+button.y+1});
+      return f.call(win,'hex-scan-regions',[button],{width,height:130,scale,offerRevision:view.offerRevision,layoutVersion:view.layoutVersion});
+    };
+    const before=snapshot();
+    assert.equal(report(before),true);
+    assert.equal(report(before),true);
+    assert.equal(win.ignored,false);
+    f.scanner.publishPresentation();
+    f.testOverlay.refreshScanOwned('Ashe');
+    assert.equal(snapshot().layoutVersion,before.layoutVersion);
+    assert.equal(win.ignored,false,'Repeated state keeps a currently reported button actionable');
+
+    f.setOwned([57]);
+    f.testOverlay.refreshScanOwned('Ashe');
+    const refresh=snapshot();
+    assert.equal(refresh.offerRevision,before.offerRevision);
+    assert.notEqual(refresh.layoutVersion,before.layoutVersion);
+    assert.equal(win.messages.at(-1).payload.layoutVersion,refresh.layoutVersion);
+    assert.equal(win.ignored,true,'Retire the hit region before sending a same-offer refresh');
+    assert.equal(report(before),false);
+    assert.equal(await f.call(win,'hex-scan-pick',58,before.layoutVersion),false);
+    assert.equal(report(refresh),true);
+    // A height measurement can move the window with the same local rectangle.
+    assert.equal(report(refresh),true);
+    assert.equal(win.ignored,false);
+
+    presentation={theme:'daylight',textScale:1.25};
+    f.scanner.publishPresentation();
+    const zoom=snapshot();
+    assert.equal(zoom.offerRevision,refresh.offerRevision);
+    assert.notEqual(zoom.layoutVersion,refresh.layoutVersion);
+    assert.equal(win.ignored,true);
+    assert.equal(report(refresh),false,'Matching the new scale does not grant the old layout');
+    assert.equal(await f.call(win,'hex-scan-pick',58,refresh.layoutVersion),false);
+    assert.equal(report(zoom,1),false,'A fresh layout also requires its current scale');
+    assert.equal(report(zoom),true);
+    assert.equal(report(zoom),true);
+    assert.equal(win.ignored,false);
+    assert.equal(await f.call(win,'hex-scan-pick',58,zoom.layoutVersion),true);
+    assert.deepEqual(f.picks,[[58,'Ashe']]);
+  } finally {
+    f.scanner.destroy();
+  }
+});
+
+test('the Hex scan overlay shows complete evidence and offers a pick only for live recognized cards', async t => {
   const {hexOverlayState} = await import('../src/hex-overlay.mjs');
-  const root = {innerHTML: '', addEventListener() {}, querySelectorAll: () => []};
-  let render;
-  const api = {bootstrap: async () => null, onUpdate(fn) { render = fn; }, regions: async () => {}};
+  let render,click;
+  const reports=[],picks=[];
+  const root = {innerHTML:'',addEventListener(_event,fn){click=fn;},querySelectorAll:()=>[]};
+  const api = {bootstrap:async()=>null,onUpdate(fn){render=fn;},regions:async(...args)=>reports.push(args),pick:async(...args)=>picks.push(args)};
   globalThis.window = {hexScan: api, addEventListener() {}};
   globalThis.document = {getElementById: () => root};
   t.after(() => { delete globalThis.window; delete globalThis.document; });
   await import('../src/hex-scan.mjs');
-  const card = {id: 58, tier: 'B', tierLabel: '参考', winRate: null, conflicts: [], synergies: []};
-  const scan = {slots: [{id: 58}], verdict: {cards: [card]}};
+  const card = {id: 58, name:'完整强化名称', tier:'S', winRate:57.8, games:412, recommended:true, conflicts:[], synergies:[]};
+  const conflict={...card,id:1004,name:'回归基本功',recommended:false,conflicts:['回归基本功会禁用终极技能']};
+  const scan = {offerRevision:3,layoutVersion:41,slots:[{id:58},{id:1004}],verdict:{cards:[card,conflict],source:'Mayhem:Meta',patch:'16.20',rerollSuggested:true}};
   const diagnostic = hexOverlayState({...scan, diagnosticOnly: true});
   assert.equal(diagnostic.diagnosticOnly, true);
   render(diagnostic);
@@ -702,7 +851,11 @@ test('the Hex scan overlay offers a pick only for live recognized cards', async 
   const live = hexOverlayState(scan);
   assert.equal(live.diagnosticOnly, false);
   render(live);
-  assert.match(root.innerHTML, /class="scan-pick" data-pick-id="58"/);
+  assert.match(root.innerHTML, /class="scan-pick" data-pick-id="58" data-layout-version="41"/);
+  assert.equal(reports.at(-1)[1].layoutVersion,41);
+  click({target:{closest:()=>({dataset:{pickId:'58',layoutVersion:'41'}})}});
+  assert.deepEqual(picks,[[58,41]]);
+  for(const label of ['完整强化名称','S 首选','单选胜率','组合协同','412 局 · Mayhem:Meta · 16.20','C 冲突','禁用大招 R','建议跳过','三张均偏弱或冲突'])assert.ok(root.innerHTML.includes(label),label);
   assert.equal(hexOverlayState(null), null);
 });
 
@@ -821,7 +974,9 @@ test('Wave 2 postgame projects player privacy at update and bootstrap while pres
         return f.call(win, 'postgame-open-history', id);
       }
     };
-    vm.runInNewContext(source('src/postgame.mjs').replace('export function render', 'function render'), {
+    vm.runInNewContext(source('src/postgame.mjs')
+      .replace("import {applyPresentation} from './presentation-view.mjs';", '')
+      .replace('export function render', 'function render'), {
       document: {getElementById: () => root},
       window: {postGame: api, addEventListener: (name, fn) => windowListeners.set(name, fn)}
     });

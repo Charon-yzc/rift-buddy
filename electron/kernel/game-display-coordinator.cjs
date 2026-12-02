@@ -24,9 +24,9 @@ function createGameDisplayCoordinator({
   client.connected &&
   canSetGameDisplay(client.phase) &&
   getState().preferences.guideAutoShow !== false &&
-  ['guideEquipment', 'guideEconomy', 'guideSkills', 'guideJungle'].some(
+  (getState().preferences.guideHexRoutes === true || ['guideEquipment', 'guideEconomy', 'guideSkills', 'guideJungle'].some(
    key => getState().preferences[key] !== false
-  );
+  ));
 
  const canReadGameDisplay = client => {
   const observed = getObservedWindows();

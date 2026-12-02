@@ -120,10 +120,53 @@ test('fetchPostGameReport binds results to the current summoner when own identit
   assert.equal(report.isWin, true);
 });
 
-const fetchFixture=raw=>fetchPostGameReport({ownPuuid:'own-puuid-123'},{discover:async()=>({port:23456}),request:async(_a,route)=>route.includes('current-summoner')?{puuid:'own-puuid-123'}:raw});
+const fetchFixture=(raw,game={})=>fetchPostGameReport({ownPuuid:'own-puuid-123',game},{discover:async()=>({port:23456}),request:async(_a,route)=>route.includes('current-summoner')?{puuid:'own-puuid-123'}:raw});
 test('incomplete and unsupported results remain unscored, rather than guessing zero or a winner',async()=>{
  const changes=[r=>delete r.teams[0].isWinningTeam,r=>r.teams[0].players.pop(),r=>r.teams[0].players[0].stats={},r=>r.teams[0].players[0].stats.GOLD_EARNED=null,r=>r.teams[0].players[0].stats.GOLD_EARNED=Infinity,r=>r.gameLength=200,r=>r.gameMode='CHERRY',r=>r.queueId=450,r=>r.teams[1].isWinningTeam=true,r=>delete r.teams[0].players[0].puuid];
  for(const change of changes){const raw=structuredClone(mockRawEog);change(raw);assert.equal(await fetchFixture(raw),null,change.toString());}
+});
+
+test('an explicitly flagged 5v5 remake retains raw statistics and equipment without assigning results or scores',async()=>{
+ const raw=structuredClone(mockRawEog);
+ raw.gameLength=170;raw.gameEndedInEarlySurrender=true;
+ for(const team of raw.teams){
+  team.isWinningTeam=false;
+  for(const p of team.players)Object.assign(p.stats,{CHAMPIONS_KILLED:0,NUM_DEATHS:0,ASSISTS:0});
+ }
+ const local=raw.teams[0].players[0];
+ local.wasAfk=true;local.items=[1055,0,0,0,0,0,3340];local.stats.CHAMPIONS_KILLED=1;
+ const report=await fetchFixture(raw,{gameId:raw.gameId,gameMode:'CLASSIC',queueId:420,mapId:11});
+ assert.ok(report);
+ assert.equal(report.isRemake,true);
+ assert.equal(report.isWin,null);
+ assert.deepEqual(report.teams.map(t=>[t.isWin,t.players.length,t.totalKills]),[[null,5,1],[null,5,0]]);
+ const own=report.teams[0].players[0];
+ assert.equal(own.isSelf,true);
+ assert.deepEqual(own.items,local.items);
+ assert.equal(own.killParticipation,1);
+ assert.equal(report.teams[1].players[0].killParticipation,null);
+ for(const p of report.teams.flatMap(t=>t.players)){
+  assert.equal(p.score,undefined);
+  assert.equal(p.breakdown,undefined);
+  assert.equal(p.badges,undefined);
+ }
+});
+
+test('the remake exception still requires the explicit flag, complete stats, and the current account and game',async()=>{
+ const raw={...structuredClone(mockRawEog),gameLength:170,gameEndedInEarlySurrender:true};
+ const changes=[
+  r=>{delete r.gameEndedInEarlySurrender;r.teams[0].players[0].stats.gameEndedInEarlySurrender=true;},
+  r=>{r.gameEndedInEarlySurrender=false;},r=>{r.gameEndedInEarlySurrender='true';},
+  r=>{r.gameLength=0;},r=>{r.queueId=999;},r=>{r.teams[1].teamId=100;},r=>{r.teams[0].players.pop();},
+  r=>{r.teams[0].players[0].stats.GOLD_EARNED=null;},r=>{delete r.teams[0].players[0].puuid;},
+  r=>{r.teams[1].players[0].puuid='own-puuid-123';},
+ ];
+ for(const change of changes){
+  const invalid=structuredClone(raw);change(invalid);
+  assert.equal(await fetchFixture(invalid),null,change.toString());
+ }
+ assert.equal(await fetchFixture(raw,{gameId:123}),null);
+ assert.equal(await fetchFixture(raw,{gameId:raw.gameId,queueId:440}),null);
 });
 test('summonerId-only identity works, an unrelated local-player flag cannot override the account, surrender is not AFK',async()=>{
  const raw=structuredClone(mockRawEog);raw.teams[0].players[0].summonerId=123;raw.teams[1].players[0].isLocalPlayer=true;raw.teams[0].players[0].stats.WAS_SURRENDER_OR_AFK=1;

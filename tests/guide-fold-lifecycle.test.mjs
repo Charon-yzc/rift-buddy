@@ -6,7 +6,7 @@ import {EventEmitter} from 'node:events';
 import {createRequire} from 'node:module';
 
 const source=new URL('../electron/guide-window.cjs',import.meta.url),nativeRequire=createRequire(source);
-function fixture(prepareCurrent,{autoShow=true}={}){
+function fixture(prepareCurrent,{autoShow=true,activateSkill=()=>false}={}){
  const windows=[],handlers=new Map(),polls=[],area={x:0,y:0,width:1920,height:1040};let cursor={x:0,y:0};
  let state={selection:{id:'Ashe',role:'bottom',mode:'rift'},match:{gameId:'1'},clickThrough:true,compactBounds:{x:100,y:100,width:350,height:260}};
  class Window extends EventEmitter{
@@ -18,7 +18,8 @@ function fixture(prepareCurrent,{autoShow=true}={}){
  const screen=Object.assign(new EventEmitter(),{getPrimaryDisplay:()=>({bounds:area}),getDisplayMatching:()=>({workArea:area}),getCursorScreenPoint:()=>cursor});
  const electron={BrowserWindow:Window,ipcMain:{handle:(name,fn)=>handlers.set(name,fn)},screen};
  const quiet=new Proxy({},{get:()=>()=>false});
- function load(file){const module={exports:{}};vm.runInNewContext(fs.readFileSync(file,'utf8'),{module,process,setTimeout,clearTimeout,setInterval:fn=>{polls.push(fn);return {unref(){}};},clearInterval(){},require:name=>name==='electron'?electron:['./window-peek.cjs','./window-resize.cjs'].includes(name)?load(new URL('../electron/'+name.slice(2),import.meta.url)):['./skill-window.cjs','./jungle-window.cjs','./hex-micro-windows.cjs'].includes(name)?()=>quiet:nativeRequire(name)});return module.exports;}
+ const skill=new Proxy({activate:activateSkill},{get:(target,key)=>target[key]||quiet[key]});
+ function load(file){const module={exports:{}};vm.runInNewContext(fs.readFileSync(file,'utf8'),{module,process,setTimeout,clearTimeout,setInterval:fn=>{polls.push(fn);return {unref(){}};},clearInterval(){},require:name=>name==='electron'?electron:['./window-peek.cjs','./window-resize.cjs'].includes(name)?load(new URL('../electron/'+name.slice(2),import.meta.url)):name==='./skill-window.cjs'?()=>skill:['./jungle-window.cjs','./hex-micro-windows.cjs'].includes(name)?()=>quiet:nativeRequire(name)});return module.exports;}
  const guide=load(source)({root:'D:/isolated-guide',getState:()=>state,setState:async next=>{state=next;},getModel:()=>({mode:'rift',champion:{id:'Ashe'},live:{matched:true}}),currentSelection:()=>state.selection,prepareCurrent,isQuitting:()=>true,showMain(){},diagnostic(){},getPreferences:()=>({guideAutoShow:autoShow})});
  const call=(window,channel,...args)=>handlers.get(channel)({sender:window.webContents,senderFrame:window.webContents.mainFrame},...args);
  return {area,screen,guide,windows,call,state:()=>state,ready:()=>windows.forEach(window=>window.emit('ready-to-show')),poll:()=>polls.forEach(fn=>fn()),cursor:value=>{cursor=value;}};
@@ -42,7 +43,7 @@ test('folding equipment during delayed automatic preparation preserves the edge 
  }finally{release(true);f.guide.destroy();}
 });
 
-async function pointerFixture(){const f=fixture(async()=>true,{autoShow:false});f.guide.setInteractionHotkey(true);f.guide.show();f.ready();await f.guide.phase('InProgress',true);return {...f,gear:f.guide.window()};}
+async function pointerFixture(options){const f=fixture(async()=>true,{autoShow:false,...options});f.guide.setInteractionHotkey(true);f.guide.show();f.ready();await f.guide.phase('InProgress',true);return {...f,gear:f.guide.window()};}
 function query(f,x,y){const b=f.gear.getBounds();f.cursor({x:b.x+x,y:b.y+y});const count=f.gear.sent.length;f.poll();const message=f.gear.sent.slice(count).find(row=>row.channel==='guide-pointer');assert(message,'The OS fallback must ask the real renderer, not infer a fixed strip');return message.payload;}
 
 test('guide pointer fallback releases body input and reuses renderer header/grip hits at the current zoom',async()=>{
@@ -52,6 +53,25 @@ test('guide pointer fallback releases body input and reuses renderer header/grip
   const lower=query(f,12,90);f.call(f.gear,'guide-hover',false,lower.id);assert.equal(f.gear.ignored,true,'The poll must release the header even when no DOM move arrives');
   f.gear.zoom=1.25;const grip=query(f,325,245);assert.equal(grip.x,260);assert.equal(grip.y,196);f.call(f.gear,'guide-hover',true,grip.id);assert.equal(f.gear.ignored,false);
   f.cursor({x:-100,y:-100});f.poll();assert.equal(f.gear.ignored,true,'Leaving the window cannot wait for a renderer reply');
+ }finally{f.guide.destroy();}
+});
+
+test('only a visible interactive equipment card may explicitly hand keyboard focus to the enabled skill window',async()=>{
+ let activations=0;const f=await pointerFixture({activateSkill:()=>++activations>0});
+ const activate=()=>f.call(f.gear,'guide-control','focus-skill');
+ try{
+  assert.equal(await activate(),false);
+  await f.guide.interact();
+  assert.equal((await activate()).model.champion.id,'Ashe');
+  f.state().skillWidget={enabled:false};
+  assert.equal(await activate(),false);
+  f.state().skillWidget.enabled=true;
+  f.guide.show(true);
+  assert.equal(await activate(),false);
+  f.guide.show();
+  await f.call(f.gear,'guide-control','hide');
+  assert.equal(await activate(),false);
+  assert.equal(activations,1);
  }finally{f.guide.destroy();}
 });
 

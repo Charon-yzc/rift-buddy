@@ -1,20 +1,31 @@
 const path=require('node:path');const {pathToFileURL}=require('node:url');
-const {HEX_WINDOWS,hexMicroPlacement,hexMicroOffset,hexMicroPayload}=require('../src/core/hex-micro.mjs');
+const {HEX_WINDOWS,HEX_MICRO_GEOMETRY,hexMicroPlacement,hexMicroOffset,hexMicroPayload}=require('../src/core/hex-micro.mjs');
 const {tooltipPlacement}=require('../src/core/window-placement.mjs');
 const {hexMicroHint}=require('../src/core/hex-micro-hint.mjs');
 const {orderHexCards}=require('../src/core/hex-route-card.mjs');
 const {guideRenderContext}=require('../src/guide-render-context.mjs');
+const {normalizePresentation}=require('../src/core/presentation.mjs');
+const {themeVariables}=require('../src/core/themes.mjs');
+
+function fullRouteScrollRegion(rect,bounds,scale,expandable){
+ const left=rect.x/scale,right=(bounds.width-rect.x-rect.width)/scale;
+ const top=rect.y/scale,bottom=(bounds.height-rect.y-rect.height)/scale;
+ // The title, border and inset place the scroll viewport at 31 DIP.
+ const inset=HEX_MICRO_GEOMETRY.headerHeight+3;
+ const bottomInset=expandable?22:2;
+ return left>=6&&left<=8&&right>=6&&right<=8&&Math.abs(top-inset)<=1&&Math.abs(bottom-bottomInset)<=1;
+}
 
 module.exports=function createHexMicroWindows({root,getState,setState,getPayload,getArea,getGameBounds,getScale,isActive,isQuitting,onHide,onChange,diagnostic,getPreferences=()=>({}),tooltipIdleReleaseMs=15000}){
  const {BrowserWindow,ipcMain,screen}=require('electron'),entries=Object.fromEntries(HEX_WINDOWS.map(kind=>[kind,{win:null,requested:false,ready:false,adjusting:false,expectedBounds:null,last:'',timer:null,payload:null,layout:'full',view:0,regions:[],lastIgnore:true,lastPointer:null}]));
  let everShown=false,suspended=true,placementWrites=Promise.resolve(),placementEpoch=0,resetting=0,tooltip=null,tooltipLoaded=null,tooltipReleaseTimer=null,hoverSerial=0,tipKey='',tipKind=null,pointerTimer=null;
- let routeSession=null,expanded=false,pinned=[];
+ let routeSession=null,expanded=false,pinned=[],tipContent=null;
  const active=()=>isActive();
- const enabled=kind=>kind==='economy'?getPreferences().guideEconomy!==false:getPreferences().guideHexRoutes!==false&&getState()?.selection?.mode==='hex'&&getPreferences().guideEquipment!==false;
+ const enabled=kind=>kind==='economy'?getPreferences().guideEconomy!==false:getPreferences().guideHexRoutes!==false&&getState()?.selection?.mode==='hex';
  const windowVisible=e=>e.win&&!e.win.isDestroyed()&&e.win.isVisible();
  const visible=()=>Object.values(entries).some(e=>e.peek.visible()||windowVisible(e));
  const requested=()=>Object.values(entries).some(e=>e.requested);
- for(const kind of HEX_WINDOWS){const e=entries[kind];e.peek=require('./window-peek.cjs')({root,getWindow:()=>e.win,getArea,title:kind==='economy'?'双方经济':'海克斯配置',level:'screen-saver',onRestore:()=>{if(!suspended&&active()&&enabled(kind)&&e.requested&&e.payload?.active&&e.ready){publish();e.win.showInactive();}syncPointerTimer();}});}
+ for(const kind of HEX_WINDOWS){const e=entries[kind];e.peek=require('./window-peek.cjs')({root,getWindow:()=>e.win,getArea,getPresentation:()=>getPreferences().presentation||e.payload?.presentation,title:kind==='economy'?'双方经济':'海克斯配置',level:'screen-saver',onRestore:()=>{if(!suspended&&active()&&enabled(kind)&&e.requested&&e.payload?.active&&e.ready){publish();e.win.showInactive();}syncPointerTimer();}});}
  const cancelTooltipRelease=()=>{clearTimeout(tooltipReleaseTimer);tooltipReleaseTimer=null;};
  function scheduleTooltipRelease(){
   if(!(tooltipIdleReleaseMs>0)||tooltipReleaseTimer||!tooltip||tooltip.isDestroyed()||tipKind!==null)return;
@@ -28,10 +39,10 @@ module.exports=function createHexMicroWindows({root,getState,setState,getPayload
   },tooltipIdleReleaseMs);
   tooltipReleaseTimer.unref?.();
  }
- function hideTooltip(){hoverSerial++;tipKey='';tipKind=null;if(tooltip&&!tooltip.isDestroyed()){tooltip.hide();scheduleTooltipRelease();}}
+ function hideTooltip(){hoverSerial++;tipKey='';tipKind=null;tipContent=null;if(tooltip&&!tooltip.isDestroyed()){tooltip.hide();scheduleTooltipRelease();}}
  function createTooltip(){
   cancelTooltipRelease();
-  const win=new BrowserWindow({width:190,height:96,frame:false,show:false,alwaysOnTop:true,skipTaskbar:true,focusable:false,resizable:false,transparent:true,backgroundColor:'#00000000',webPreferences:{contextIsolation:true,nodeIntegration:false,sandbox:true}});tooltip=win;
+  const win=new BrowserWindow({width:240,height:96,frame:false,show:false,alwaysOnTop:true,skipTaskbar:true,focusable:false,resizable:false,transparent:true,backgroundColor:'#00000000',webPreferences:{contextIsolation:true,nodeIntegration:false,sandbox:true}});tooltip=win;
   win.setAlwaysOnTop(true,'screen-saver');win.setIgnoreMouseEvents(true);win.webContents.setWindowOpenHandler(()=>({action:'deny'}));
   const tooltipFile=path.join(root,'src/hex-tooltip.html');
   const allowedUrl=pathToFileURL(tooltipFile).href;
@@ -41,18 +52,61 @@ module.exports=function createHexMicroWindows({root,getState,setState,getPayload
   tooltipLoaded.catch(()=>{if(tooltip===win&&!win.isDestroyed())win.destroy();});
   return win;
  }
+ const samePresentation=(a,b)=>a?.theme===b?.theme&&a?.textScale===b?.textScale;
+ function paintTooltip(win,content){
+  if(content.pending)return content.pending;
+  const {kind,title,text,source,pointer,serial}=content,e=entries[kind];
+  const current=()=>serial===hoverSerial&&tooltip===win&&!win.isDestroyed()&&active()&&enabled(kind)&&e.requested&&windowVisible(e);
+  content.pending=(async()=>{
+   await tooltipLoaded;
+   while(current()){
+    const presentation=e.payload.presentation;
+    const area=getArea(),width=Math.ceil(240*(presentation?.textScale||1));
+    const preferredSide=kind==='economy'?'right':'left';
+    const slot=tooltipPlacement(source,area,{width,height:64,pointer,prefer:preferredSide});
+    if(!slot||slot.height<64)break;
+    const previous=win.getBounds();
+    if(previous.width!==slot.width)win.setBounds({...previous,width:slot.width});
+    const apply=presentation?`
+     const root=document.documentElement;
+     root.dataset.theme=${JSON.stringify(presentation.theme)};
+     for(const [name,value] of ${JSON.stringify(Object.entries(themeVariables(presentation.theme)))})root.style.setProperty(name,value);
+     root.style.setProperty('--text-scale',${presentation.textScale});
+    `:'';
+    const measured=await win.webContents.executeJavaScript(`(() => {
+     ${apply}
+     document.querySelector('b').textContent = ${JSON.stringify(title)};
+     document.querySelector('p').textContent = ${JSON.stringify(text)};
+     return Math.ceil(document.body.getBoundingClientRect().height);
+    })()`);
+    if(!current())break;
+    if(!samePresentation(presentation,e.payload.presentation))continue;
+    const height=Math.max(64,measured);
+    const next=tooltipPlacement(source,area,{width:slot.width,height,pointer,prefer:preferredSide});
+    if(!next||next.height<64)break;
+    const before=win.getBounds();
+    if(['x','y','width','height'].some(key=>before[key]!==next[key]))win.setBounds(next);
+    if(!win.isVisible())win.showInactive();
+    return true;
+   }
+   if(serial===hoverSerial)hideTooltip();
+   return false;
+  })().catch(()=>{if(serial===hoverSerial)hideTooltip();return false;}).finally(()=>{content.pending=null;});
+  return content.pending;
+ }
  function resetPointer(e){
   if(!e.lastIgnore&&e.win&&!e.win.isDestroyed())e.win.setIgnoreMouseEvents(true,{forward:true});
   e.lastIgnore=true;e.lastPointer=null;
  }
  function hideWindow(e){if(windowVisible(e))e.win.hide();resetPointer(e);}
- function fit(kind){const e=entries[kind];if(!e.win||e.win.isDestroyed()||e.timer)return;const b=hexMicroPlacement(kind,getState()?.hexWindows?.[kind],getArea(),getGameBounds(),getScale(),e.payload?.routes,e.payload?.expanded,e.layout),old=e.win.getBounds();e.expectedBounds=b;if(['x','y','width','height'].some(k=>Math.abs(old[k]-b[k])>2)){if(tipKind===kind)hideTooltip();const resized=old.width!==b.width||old.height!==b.height;if(resized)e.regions=[];e.adjusting=true;e.win.setBounds(b);e.adjusting=false;if(resized)e.win.webContents.send('hex-micro-measure');}}
+ function fit(kind,keepTooltip=false){const e=entries[kind];if(!e.win||e.win.isDestroyed()||e.timer)return;const b=hexMicroPlacement(kind,getState()?.hexWindows?.[kind],getArea(),getGameBounds(),getScale(),e.payload?.routes,e.payload?.expanded,e.layout),old=e.win.getBounds();e.expectedBounds=b;if(['x','y','width','height'].some(k=>Math.abs(old[k]-b[k])>2)){if(tipKind===kind&&!keepTooltip)hideTooltip();const resized=old.width!==b.width||old.height!==b.height;if(resized)e.regions=[];e.adjusting=true;e.win.setBounds(b);e.adjusting=false;if(resized)e.win.webContents.send('hex-micro-measure');}}
  function remember(kind){const e=entries[kind];clearTimeout(e.timer);e.timer=null;if(resetting||!e.win||e.win.isDestroyed()||!getState())return;const epoch=placementEpoch,offset=hexMicroOffset(e.win.getBounds(),getArea(),getGameBounds());
   e.expectedBounds=e.win.getBounds();
   placementWrites=placementWrites.then(async()=>{if(epoch!==placementEpoch)return;const state=getState();if(!state)return;await setState({...state,hexWindows:{...state.hexWindows,[kind]:offset}},state);onChange();}).catch(error=>diagnostic('hex micro placement not saved '+error.message));return placementWrites;
  }
  async function reset(clear=()=>{}){resetting++;placementEpoch++;for(const e of Object.values(entries)){clearTimeout(e.timer);e.timer=null;e.layout='full';e.peek.unfold();}expanded=false;hideTooltip();try{await placementWrites;await clear();}finally{resetting--;}}
  function publish(value=getPayload()){
+  const presentation=value?.presentation?normalizePresentation(value.presentation):null;
   for(const kind of HEX_WINDOWS){const e=entries[kind],previous=e.payload,next={...hexMicroPayload(value,kind),...(kind==='routes'?{interactionContext:guideRenderContext(value)}:{})};
    if(kind==='routes'){
     if(next.session!==routeSession){routeSession=next.session;expanded=false;pinned=[];}
@@ -61,20 +115,26 @@ module.exports=function createHexMicroWindows({root,getState,setState,getPayload
    }
    next.layout=e.layout;
    const key=JSON.stringify(next),changed=e.last!==key;
+   const presentationChanged=!samePresentation(previous?.presentation,presentation);
+   const keepTooltip=presentationChanged&&previous?.active&&next.active&&previous.context===next.context&&previous.layout===next.layout;
    const sameEconomy=kind==='economy'&&previous?.active&&next.active&&previous.context===next.context&&previous.layout===next.layout&&previous.scale===next.scale;
    // Economy controls use the current layout. Price changes cannot invalidate
    // a click in progress in the way a changed route or a new layout can.
-   next.view=changed&&!sameEconomy?++e.view:e.view;e.payload=next;
+   next.view=changed&&!sameEconomy?++e.view:e.view;
+   if(presentation)next.presentation=presentation;
+   e.payload=next;
    if(changed){
     e.last=key;if(!sameEconomy)e.regions=[];
     // The pointer renderer revalidates the hovered player on each inventory
     // update. Keep the tooltip open when a different player buys something.
-    if(tipKind===kind&&!(sameEconomy&&previous.equipment?.available&&next.equipment?.available))hideTooltip();
-    if(e.win&&!e.win.isDestroyed())e.win.webContents.send('hex-micro-update',next);
+    if(tipKind===kind&&!keepTooltip&&!(sameEconomy&&previous.equipment?.available&&next.equipment?.available))hideTooltip();
    }
+   if((changed||presentationChanged)&&e.win&&!e.win.isDestroyed())e.win.webContents.send('hex-micro-update',next);
+   if(presentationChanged)e.peek.refreshPresentation?.();
    const show=!suspended&&active()&&enabled(kind)&&e.requested&&next.active;
-   if(e.win&&!e.win.isDestroyed()){fit(kind);if(!show||e.peek.active()){if(tipKind===kind)hideTooltip();hideWindow(e);}}
+   if(e.win&&!e.win.isDestroyed()){fit(kind,keepTooltip);if(!show||e.peek.active()){if(tipKind===kind)hideTooltip();hideWindow(e);}}
    e.peek.sync(show);
+   if(keepTooltip&&tipKind===kind&&tipContent)paintTooltip(tooltip,tipContent);
   }
   syncPointerTimer();
  }
@@ -119,14 +179,16 @@ module.exports=function createHexMicroWindows({root,getState,setState,getPayload
  // renderer refreshes them after scrolling; only an overflowing list accepts input.
  guard('hex-micro-regions',(kind,input)=>{
   const e=entries[kind],p=e.payload;
-  if(input?.context!==p?.context||input?.view!==p?.view||!Array.isArray(input.rows)||input.rows.length>36)return false;
+  if(!p?.active||input?.context!==p.context||input?.view!==p.view||!Array.isArray(input.rows)||input.rows.length>36)return false;
   const b=e.win.getBounds(),s=p.scale||1;
+  const {headerHeight,lineGripHeight,routeLineHeight}=HEX_MICRO_GEOMETRY;
+  const gripHeight=e.layout==='line'?lineGripHeight:headerHeight;
   e.regions=input.rows.filter(r=>r&&['x','y','width','height'].every(k=>Number.isFinite(r[k]))&&r.x>=0&&r.y>=0&&r.width>0&&r.height>0&&r.x+r.width<=b.width+1&&r.y+r.height<=b.height+1&&(
-   ['line','fold','hide'].includes(r.action)&&r.y<=20*s&&r.width<=20*s&&r.height<=22*s||
-   kind==='routes'&&e.layout==='line'&&r.action==='scroll-line'&&r.x===0&&r.y===0&&r.width<=b.width+1&&r.width>=b.width-1&&r.height<=Math.min(b.height,92*s)+1||
+   ['line','fold','hide'].includes(r.action)&&r.y+r.height<=gripHeight*s+1&&r.width<=20*s&&r.height<=22*s||
+   kind==='routes'&&e.layout==='line'&&r.action==='scroll-line'&&r.x===0&&r.y===0&&Math.abs(r.width-b.width)<=1&&Math.abs(r.height-Math.min(b.height,routeLineHeight*s))<=1||
    kind==='routes'&&e.layout==='full'&&(r.action==='expand'&&p.routes.length>3&&r.width<=26*s&&r.height<=22*s||
    r.action==='pin'&&p.expanded&&p.routes.some(route=>route.id===r.id)&&r.width<=18*s&&r.height<=30*s||
-   r.action==='scroll'&&r.x>=4*s&&r.x<=8*s&&r.y>=24*s&&r.y<=26*s&&r.width>=b.width-16*s&&r.width<=b.width-8*s&&r.height<=b.height-24*s)));
+   r.action==='scroll'&&p.routes.length>0&&fullRouteScrollRegion(r,b,s,p.routes.length>3))));
   return true;
  });
  guard('hex-micro-hover',async(kind,input)=>{
@@ -150,22 +212,15 @@ module.exports=function createHexMicroWindows({root,getState,setState,getPayload
    else{const list=input.kind==='augment'?route.augments:input.kind==='item'?route.items:null,entry=list?.find(row=>String(row.id)===String(input.id));if(!entry)return false;({name,brief}=hexMicroHint(route,entry,input.kind));}
   }
   const r=input.rect,b=e.win.getBounds();if(!r||!['x','y','width','height'].every(k=>Number.isFinite(r[k]))||r.x<0||r.y<0||r.width<1||r.height<1||r.x+r.width>b.width+1||r.y+r.height>b.height+1)return false;
-  const key=JSON.stringify([kind,p.context,name,brief,r]);if(key===tipKey)return true;hideTooltip();cancelTooltipRelease();tipKey=key;tipKind=kind;const serial=hoverSerial,pointer=screen.getCursorScreenPoint();
+  const identity=JSON.stringify([kind,p.context,input.kind,input.route,input.side,input.index,input.id]);
+  const key=JSON.stringify([identity,name,brief,r]);if(key===tipKey)return true;
+  if(tipContent?.identity===identity)hoverSerial++;else hideTooltip();
+  cancelTooltipRelease();tipKey=key;tipKind=kind;
   try{
    const win=tooltip&&!tooltip.isDestroyed()?tooltip:createTooltip();
-   const current=()=>serial===hoverSerial&&tooltip===win&&!win.isDestroyed()&&active()&&enabled(kind)&&e.requested&&windowVisible(e);
-   await tooltipLoaded;if(!current()){if(serial===hoverSerial)hideTooltip();return false;}
-   const title=String(name).slice(0,48),text=String(brief).slice(0,100);
-   const measured=await win.webContents.executeJavaScript(`(() => {
-    document.querySelector('b').textContent = ${JSON.stringify(title)};
-    document.querySelector('p').textContent = ${JSON.stringify(text)};
-    return Math.ceil(document.body.getBoundingClientRect().height);
-   })()`);
-   if(!current()){if(serial===hoverSerial)hideTooltip();return false;}
-   const height=Math.min(136,Math.max(64,measured)),area=getArea(),next=tooltipPlacement({x:b.x,y:b.y+r.y,width:b.width,height:r.height},area,{width:190,height,pointer,prefer:kind==='economy'?'right':'left'});
-   if(!next||next.height<64){hideTooltip();return false;}
-   win.setBounds(next);win.showInactive();return true;
-  }catch{if(serial===hoverSerial)hideTooltip();return false;}
+   tipContent={kind,identity,serial:hoverSerial,title:String(name).slice(0,48),text:String(brief).slice(0,100),source:{x:b.x,y:b.y+r.y,width:b.width,height:r.height},pointer:screen.getCursorScreenPoint()};
+   return await paintTooltip(win,tipContent);
+  }catch{hideTooltip();return false;}
  });
  // Forward pointer coordinates without intercepting game clicks. Only the
  // drag strip, explicit controls and an overflowing list accept mouse input.
@@ -185,7 +240,8 @@ module.exports=function createHexMicroWindows({root,getState,setState,getPayload
   for(const kind of HEX_WINDOWS){
    const e=entries[kind],win=e.win;if(!windowVisible(e))continue;
    const b=win.getBounds(),x=p.x-b.x,y=p.y-b.y,inside=x>=0&&y>=0&&x<b.width&&y<b.height,s=e.payload?.scale||1;
-   const header=e.layout==='line'?x>b.width-58*s&&y<40*s:y<20*s;
+   const {lineGripWidth,lineGripHeight,headerHeight}=HEX_MICRO_GEOMETRY;
+   const header=e.layout==='line'?x>=b.width-lineGripWidth*s&&y<lineGripHeight*s:y<headerHeight*s;
    const control=inside&&e.regions.some(r=>x>=r.x&&x<r.x+r.width&&y>=r.y&&y<r.y+r.height);
    const nextIgnore=!(inside&&(header||control)),pointerKey=inside?`${x},${y}`:'out';
    if(nextIgnore!==e.lastIgnore){win.setIgnoreMouseEvents(nextIgnore,{forward:true});e.lastIgnore=nextIgnore;}

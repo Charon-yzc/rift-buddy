@@ -18,9 +18,13 @@ export function parsePostGameReport(raw,{own,game={},champions=[]}={}){
   mode==='ARAM'&&queue===450||mode==='KIWI'&&queue===2400;
  if(!supportedQueue||map!==undefined&&Number(map)!==(isAram?12:11)||raw.queueId!==undefined&&game.queueId!==undefined&&Number(raw.queueId)!==Number(game.queueId))return null;
  const duration=stat(raw,'gameLength','gameDuration');
- if(duration===null||duration<300||duration>21600||!Array.isArray(raw.teams)||raw.teams.length!==2)return null;
+ if(duration===null||duration<=0||duration>21600||!Array.isArray(raw.teams)||raw.teams.length!==2)return null;
+ // A short game alone can be incomplete data. Use the game's explicit EOG flag.
+ const isRemake=duration<300&&raw.gameEndedInEarlySurrender===true;
+ if(duration<300&&!isRemake)return null;
  const teams=raw.teams;
- if(!teams.every(t=>[100,200].includes(t.teamId)&&typeof t.isWinningTeam==='boolean'&&Array.isArray(t.players)&&t.players.length===5)||new Set(teams.map(t=>t.teamId)).size!==2||teams.filter(t=>t.isWinningTeam).length!==1)return null;
+ if(!teams.every(t=>[100,200].includes(t?.teamId)&&Array.isArray(t.players)&&t.players.length===5)||new Set(teams.map(t=>t.teamId)).size!==2)return null;
+ if(!isRemake&&(!teams.every(t=>typeof t.isWinningTeam==='boolean')||teams.filter(t=>t.isWinningTeam).length!==1))return null;
  if(!own||!own.puuid&&!id(own.summonerId))return null;
  const champs=new Map(champions.map(c=>[Number(c.key),c])),players=[];
  for(const team of teams)for(const p of team.players){
@@ -37,11 +41,17 @@ export function parsePostGameReport(raw,{own,game={},champions=[]}={}){
   const neutral=stat(s,'NEUTRAL_MINIONS_KILLED','neutralMinionsKilled');if(neutral!==null)row.cs+=neutral;
   players.push(row);
  }
- if(players.filter(p=>p.isSelf).length!==1)return null;
- const winningTeamId=teams.find(t=>t.isWinningTeam).teamId;
- const scored=calculatePerformanceScores({players,winningTeamId,gameDuration:duration,mode:isAram?'aram':'rift'});
- return {gameId:raw.gameId,gameMode:mode,queueId:queue,queueName:queueName(queue),gameDuration:duration,isWin:scored.find(p=>p.isSelf).teamId===winningTeamId,
-  teams:teams.map(t=>{const rows=scored.filter(p=>p.teamId===t.teamId);return {teamId:t.teamId,isWin:t.isWinningTeam,totalKills:rows.reduce((n,p)=>n+p.kills,0),totalDamage:rows.reduce((n,p)=>n+p.damageDealt,0),totalGold:rows.reduce((n,p)=>n+p.goldEarned,0),objectives:{dragon:stat(t.stats||{},'DRAGON_KILLS','dragonKills'),baron:stat(t.stats||{},'BARON_KILLS','baronKills'),tower:stat(t.stats||{},'TURRETS_KILLED','towerKills')},players:rows};})};
+ const self=players.filter(p=>p.isSelf);
+ if(self.length!==1)return null;
+ const winningTeamId=isRemake?null:teams.find(t=>t.isWinningTeam).teamId;
+ const results=isRemake?players:calculatePerformanceScores({players,winningTeamId,gameDuration:duration,mode:isAram?'aram':'rift'});
+ return {gameId:raw.gameId,gameMode:mode,queueId:queue,queueName:queueName(queue),gameDuration:duration,isRemake,isWin:isRemake?null:self[0].teamId===winningTeamId,
+  teams:teams.map(t=>{
+   const rows=results.filter(p=>p.teamId===t.teamId),totalKills=rows.reduce((n,p)=>n+p.kills,0);
+   return {teamId:t.teamId,isWin:isRemake?null:t.isWinningTeam,totalKills,totalDamage:rows.reduce((n,p)=>n+p.damageDealt,0),totalGold:rows.reduce((n,p)=>n+p.goldEarned,0),
+    objectives:{dragon:stat(t.stats||{},'DRAGON_KILLS','dragonKills'),baron:stat(t.stats||{},'BARON_KILLS','baronKills'),tower:stat(t.stats||{},'TURRETS_KILLED','towerKills')},
+    players:isRemake?rows.map(p=>({...p,killParticipation:totalKills>0?Math.min(1,(p.kills+p.assists)/totalKills):null})):rows};
+  })};
 }
 export async function fetchPostGameReport({installPath='',own,game={},ownPuuid='',champions=[]}={}, {discover=discoverClient,request=lcuRequest}={}){
  try{

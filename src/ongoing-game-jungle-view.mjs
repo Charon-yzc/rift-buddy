@@ -24,7 +24,7 @@ function preference(j){
 function map(j,heatmap){
  const positions=(j.minutePositions||[]).filter(validPoint),kills=(j.gankPositions||[]).filter(validPoint);
  if(!positions.length&&!kills.length)return '<p class="ongoing-muted">没有读取到历史位置点</p>';
- const base='<path class="ongoing-map-lanes" d="M8 8V92H92V8ZM8 92L92 8M8 15Q40 40 85 92M15 8Q60 60 92 85"/><path class="ongoing-map-river" d="M8 8L92 92"/><text x="5" y="98">蓝</text><text x="87" y="7">红</text>';
+ const base='<path class="ongoing-map-lanes" d="M8 8V92H92V8ZM8 92L92 8M8 15Q40 40 85 92M15 8Q60 60 92 85"/><path class="ongoing-map-river" d="M8 8L92 92"/><text x="5" y="98">蓝</text><text x="98" y="2" text-anchor="end" dominant-baseline="hanging">红</text>';
  let marks='';
  if(heatmap){
   const cells=new Map();

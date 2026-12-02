@@ -4,10 +4,11 @@ import {THEMES,getTheme,themeVariables} from './core/themes.mjs';
 export function applyPresentation(value,{theme=true}={}){
  const p=normalizePresentation(value),root=document.documentElement;
  root.style.setProperty('--text-scale',p.textScale);
- if(!theme)return;
+ if(!theme||root.dataset.theme===p.theme)return;
  for(const [key,color] of Object.entries(themeVariables(p.theme)))root.style.setProperty(key,color);
  root.style.setProperty('--rb-on-accent',getTheme(p.theme).scheme==='light'?'#ffffff':'#07131b');
- root.style.colorScheme=getTheme(p.theme).scheme;root.dataset.theme=p.theme;
+ root.dataset.theme=p.theme;
+ if(!root.classList.contains('hud-window'))root.style.colorScheme=getTheme(p.theme).scheme;
 }
 export function themeDialog(value){
  const selected=normalizePresentation(value).theme;

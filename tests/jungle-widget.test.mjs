@@ -17,7 +17,8 @@ async function renderer(jungle,time=120){
  let update,click;const calls=[],root={innerHTML:'',contains:()=>true,addEventListener:(type,handler)=>{if(type==='click')click=handler;}},api={bootstrap:async()=>({jungle,time}),onUpdate:fn=>{update=fn;},control:async(...args)=>calls.push(args)};
  const source=fs.readFileSync(new URL('../src/jungle.mjs',import.meta.url),'utf8').replace(/^import .*;\r?\n/gm,'');
  await vm.runInNewContext(`(async()=>{${source}\n})()`,{document:{getElementById:()=>root,addEventListener(){}},window:{jungleWidget:api},setTimeout,clearTimeout,holdRenderDuringPointer,guideRenderContext,e,jungleRouteMap,routeStepButton,applyPresentation:()=>{},windowResizeGrip:'',installWindowResize:()=>{}});
- return {html:()=>root.innerHTML,update:(j,time)=>update({jungle:j,time}),click:async value=>click({target:{closest:()=>({dataset:{action:'note',value},isConnected:false})}}),calls};
+ const action=(action,value)=>click({target:{closest:()=>({dataset:{action,value},isConnected:false})}});
+ return {html:()=>root.innerHTML,update:(j,time)=>update({jungle:j,time}),click:value=>action('note',value),map:()=>action('map'),calls};
 }
 const route=html=>html.match(/<div class="route"[^>]*>([\s\S]*?)<\/div>/)?.[1]||'';
 test('the actual jungle renderer replaces an early opening with recovery camps and keeps stage controls separate',async()=>{
@@ -26,12 +27,41 @@ test('the actual jungle renderer replaces an early opening with recovery camps a
   await view.click('stage:rotation');assert.deepEqual(view.calls,[['note','stage:rotation']]);
   const notes=changeJungleNotes({stage:'opening'},'situation','invaded',120);
   view.update(make(champion,notes),120);
-  assert.match(view.html(),/刷野路线 · 中断恢复/);assert.match(route(view.html()),/三狼.*魔沼蛙.*蓝BUFF/);
+  assert.match(view.html(),/野区中断恢复/);assert.match(route(view.html()),/三狼.*魔沼蛙.*蓝BUFF/);
   assert.doesNotMatch(route(view.html()),/红BUFF.*石甲虫/);assert.doesNotMatch(view.html(),/stage:rotation|stage:opening/);
   assert.match(view.html(),/入口已确认安全才走/);assert.match(view.html(),/data-value="resume"/);
-  view.update(make(champion,{stage:'opening'},600),600);assert.match(view.html(),/刷野路线 · 首轮参考/);assert.match(route(view.html()),/红BUFF/);
-  view.update(make(champion,{stage:'rotation'},120),120);assert.match(view.html(),/刷野路线 · 后续轮转/);assert.match(view.html(),/stage:opening/);
+  view.update(make(champion,{stage:'opening'},600),600);assert.match(view.html(),/野区首轮/);assert.match(route(view.html()),/红BUFF/);
+  view.update(make(champion,{stage:'rotation'},120),120);assert.match(view.html(),/野区后续轮转/);assert.match(view.html(),/stage:opening/);
  }
+});
+
+test('jungle HUD shows the next full camp name, marks only manual progress and preserves explicit recovery',async()=>{
+ const makeNotes=index=>({start:'red',stage:'opening',routeProgress:{key:'Nocturne-opening-red',index}});
+ const view=await renderer(make('Nocturne'));
+ assert.match(view.html(),/野区首轮 · 0\/6/);
+ assert.doesNotMatch(view.html(),/camp-step is-done/);
+ assert.match(view.html(),/起手参考 · 进度手动标记/);
+ assert.match(view.html(),/data-value="start:red" aria-pressed="true"[^>]*>红区开/);
+ assert.match(view.html(),/data-value="start:blue" aria-pressed="false"[^>]*>蓝区开/);
+ view.update(make('Nocturne',makeNotes(2)),120);
+ assert.match(view.html(),/野区首轮 · 2\/6/);
+ assert.match(view.html(),/下步：锋喙鸟/);
+ assert.match(view.html(),/>下一步 ›<\/button>/);
+ assert.equal(route(view.html()).match(/is-done/g).length,2);
+ await view.map();
+ assert.match(view.html(),/viewBox="0 182 512 280"/);
+ assert.equal([...view.html().matchAll(/class="done"/g)].length,2);
+ assert.match(view.html(),/class="current"><title>3\. 锋喙鸟/);
+ view.update(make('Nocturne',makeNotes(6)),120);
+ assert.match(view.html(),/野区首轮 · 6\/6/);
+ assert.match(view.html(),/检查营地 \/ 回城/);
+ assert.doesNotMatch(view.html(),/>下一步 ›<\/button>/);
+ const recovery=make('Nocturne',changeJungleNotes(makeNotes(2),'situation','invaded',120));
+ view.update(recovery,120);
+ assert.match(view.html(),/jungle-warning.*确认入口安全/);
+ assert.match(view.html(),/data-value="adopt:[^"]+"[^>]*>安全，采用/);
+ assert.match(view.html(),/data-value="resume">取消/);
+ assert.doesNotMatch(view.html(),/data-value="(?:start|half|step):/);
 });
 
 test('the jungle window accepts only valid stage controls from its own renderer and persists the route plan',async()=>{
@@ -47,10 +77,12 @@ test('the jungle window accepts only valid stage controls from its own renderer 
  const jungleWindow=module.exports({root:fileURLToPath(new URL('..',import.meta.url)),getState:()=>state,setState:async next=>{state=next;},getPayload:payload,getArea:()=>area,getGameBounds:()=>null,getScale:()=>1,isQuitting:()=>false,onChange:()=>{},showDetails:()=>{},diagnostic:()=>{}});
  jungleWindow.show();const win=windows[0],event={sender:win.webContents,senderFrame:win.webContents.mainFrame},control=handlers['jungle-control'];
  jungleWindow.publish();assert.equal(win.sent.at(-1)[0],'jungle-update');assert.equal(win.sent.at(-1)[1].interactionContext,guideRenderContext(payload()),'Reduced updates retain the same complete identity as bootstrap');
+ await control(event,'note','start:blue');assert.equal(state.jungleNotes.start,'blue');assert.equal(state.jungleNotes.lane,'mid');
  await control(event,'note','stage:rotation');assert.equal(state.jungleNotes.stage,'rotation');assert.equal(state.jungleNotes.at,100);assert.equal(state.jungleNotes.pushed,true);
  await control(event,'note','situation:recalled');assert.equal(state.jungleNotes.stage,'rotation');assert.equal(state.jungleNotes.lane,undefined);
  await control(event,'note','resume');assert.equal(state.jungleNotes.stage,'rotation');assert.equal(state.jungleNotes.situation,undefined);
  await assert.rejects(control(event,'note','stage:done'),/标记不正确/);
+ await assert.rejects(control(event,'note','start:other'),/标记不正确/);
  assert.throws(()=>control({sender:{},senderFrame:{}},'note','stage:opening'),/不允许/);
  jungleWindow.destroy();
 });

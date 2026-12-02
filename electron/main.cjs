@@ -28,6 +28,14 @@ const preparationLedger=createPreparationLedger();
 const sharedDataFields=new Map();
 function appWindows(){return [win,companion?.getWindow()].filter(w=>w&&!w.isDestroyed());}
 function publishWindows(channel,value,exclude){for(const window of appWindows())if(window.webContents!==exclude)window.webContents.send(channel,value);}
+const getPresentation=()=>state?.preferences?.presentation;
+function publishHudPresentation(){
+ guide?.publish();
+ hexScanner?.publishPresentation();
+ mainPeek.refreshPresentation();
+ companion?.refreshPresentation();
+ postgame?.refreshPresentation();
+}
 function publishPreparation(event){if(event)for(const window of appWindows())try{window.webContents.send('preparation-update',event);}catch{diagnostic('preparation result notification unavailable');}return event;}
 function observePreparation(){publishPreparation(preparationLedger.observe(latestClient));}
 function beginPreparation(kind,payload){observePreparation();const operation=preparationLedger.begin(kind,payload);publishPreparation(operation.event);if(kind!=='items')latestNoticeOperation=operation.token.operationId;return operation.token;}
@@ -71,7 +79,7 @@ if(helperFlag){
 const quitRequested=process.argv.includes('--quit');
 const lock=app.requestSingleInstanceLock();if(!lock||quitRequested)app.quit();
 if(quitRequested)return;
-const mainPeek=require('./window-peek.cjs')({root,getWindow:()=>win,getArea:()=>screen.getDisplayMatching(win?.getBounds()||screen.getPrimaryDisplay().bounds).workArea,title:'完整助手',onRestore:()=>showMainWindow()});
+const mainPeek=require('./window-peek.cjs')({root,getWindow:()=>win,getPresentation,getArea:()=>screen.getDisplayMatching(win?.getBounds()||screen.getPrimaryDisplay().bounds).workArea,title:'完整助手',onRestore:()=>showMainWindow()});
 function showMainWindow(){mainDismissed=false;mainExplicitInGame=shouldHideMainForGame();mainRelease.cancel();mainPeek.unfold();if(!win){if(mainBootReady)createWindow();}else{if(win.isMinimized())win.restore();win.show();win.focus();}diagnostic(`show-main-window ${!!win?.isVisible()}`);}
 app.on('second-instance',(_event,argv)=>{if(argv.includes('--quit')){quitting=true;app.quit();}else if(argv.includes('--show-guide'))guide?.show();else showMainWindow();});
 function createWindow({automatic=false}={}){
@@ -186,7 +194,7 @@ async function boot(){
  const {selectBuildSource,buildSourcePendingKey,normalizeBuildSource,requireBuildSource}=await import('../src/core/build-source.mjs');
  const {windowSources,noteWindowSource,sourceBindingCurrent,setHelperSourceLock}=createWindowSourceTracker({requireBuildSource});
  guard('note-build-source',(value,{sender})=>{noteWindowSource(sender,value?.source,value?.epoch);return true;},true);
- const guideFeatureSignature=()=>JSON.stringify(['guideEconomy','guideEquipment','guideSkills','guideJungle'].map(key=>state.preferences[key]!==false));let lastGuideFeatures=guideFeatureSignature();
+ const guideFeatureSignature=()=>JSON.stringify([...['guideEconomy','guideEquipment','guideSkills','guideJungle'].map(key=>state.preferences[key]!==false),state.preferences.guideHexRoutes===true]);let lastGuideFeatures=guideFeatureSignature();
  synchronizeSavedState=previous=>{if((previous?.ongoing?.streamer===true)!==(state.preferences?.ongoing?.streamer===true))postgame?.refreshPrivacy();if(JSON.stringify(data.buildSource)!==JSON.stringify(normalizeBuildSource(state.preferences.buildSource))){selectBuildSource(data,state.preferences.buildSource);refreshCatalogAvailability();sharedDataFields.set('builds',data.builds);publishData(['buildSource','catalogInfo']);}if(state.preferences.autoLive===false)latestLive=null;roomUsagePublisher?.sync();postgameLifecycle?.observe();const signature=guideFeatureSignature();if(signature!==lastGuideFeatures){lastGuideFeatures=signature;guide?.publish();}};
  const {createPairStatisticsCache}=await import('../services/pair-statistics-cache.mjs');
  const pairCache=createPairStatisticsCache({root:path.join(storeRoot,'data'),getData:()=>data});
@@ -257,7 +265,12 @@ async function boot(){
   publishProgress:snapshot=>publishWindows('app-update-progress',snapshot),
  });
  const {changePresentation}=await import('../src/core/presentation.mjs');
- const setPresentation=async change=>{await saveCurrentState(current=>({...current,preferences:{...current.preferences,presentation:changePresentation(current.preferences.presentation,change)}}));publishWindows('presentation-update',state.preferences.presentation);guide?.publish();return state.preferences.presentation;};
+ const setPresentation=async change=>{
+  await saveCurrentState(current=>({...current,preferences:{...current.preferences,presentation:changePresentation(current.preferences.presentation,change)}}));
+  publishWindows('presentation-update',getPresentation());
+  publishHudPresentation();
+  return getPresentation();
+ };
  const {gameReference}=await import('../src/core/game-reference.mjs');
  let guideReferenceBase=data,guideReferenceRevision=1;
  const getGuideReferenceRevision=()=>{if(data!==guideReferenceBase){guideReferenceBase=data;guideReferenceRevision++;}return guideReferenceRevision;};
@@ -589,14 +602,14 @@ async function boot(){
   showHexSource:(id,routeId)=>{pendingBuild=null;pendingMainPage={route:'hex-source',id,routeId};showMainWindow();if(rendererReady){win.webContents.send('main-page',pendingMainPage);pendingMainPage=null;}},
   showMain:selection=>{if(selection)pendingBuild=selection;showMainWindow();if(rendererReady&&pendingBuild){win.webContents.send('open-build',pendingBuild);pendingBuild=null;}}});
  hexScanner=require('./hex-card-scanner.cjs')({
-  root,getData:()=>data,getHero:()=>resolveActiveHexHero(),
+  root,getPresentation,getData:()=>data,getHero:()=>resolveActiveHexHero(),
   getOwned:(hero=resolveActiveHexHero())=>hexRoundForHero(hexRounds.snapshot(),hero)?.owned||[],
   getLiveInventory:(hero=resolveActiveHexHero())=>{
    const live=activeHexLive();
    return live&&live.champion===hero&&hero===resolveActiveHexHero()
     ?{inventory:live.inventory,inventoryKnown:live.inventoryKnown!==false}:null;
   },
-  getGameBounds:()=>guide?.getGameBounds?.()||null,isQuitting:()=>quitting,
+  getGameBounds:()=>guide?.getGameBounds?.()||null,getMicroWindows:()=>guide?.windowInfo?.(),isQuitting:()=>quitting,
   onPick:async(id,hero)=>{await addHexOwnedAugment(id,hero);},
   onRemove:(id,hero)=>removeHexOwnedAugments(hero,id),
   onClear:hero=>removeHexOwnedAugments(hero),
@@ -615,7 +628,7 @@ async function boot(){
  companion=require('./client-companion.cjs')({root,getWindow:()=>win,showMain:showMainWindow,getClient:()=>latestClient,getPreferences:()=>state.preferences,savePlacement:patch=>saveCurrentState(current=>{const preferences={...current.preferences};for(const [key,value] of Object.entries(patch)){if(value===undefined)delete preferences[key];else preferences[key]=value;}return {...current,preferences};}),placement,diagnostic});
  let postgameOwner=null,postgameTransport=null;
  const {createPostGameLifecycle}=await import('../services/post-game-lifecycle.mjs');
- postgame=require('./postgame-window.cjs')({root,diagnostic,isStreamer:()=>state.preferences?.ongoing?.streamer===true,onDismiss:gameId=>postgameLifecycle?.dismiss(gameId),onOpenHistory:gameId=>{
+ postgame=require('./postgame-window.cjs')({root,diagnostic,getPresentation,isStreamer:()=>state.preferences?.ongoing?.streamer===true,onDismiss:gameId=>postgameLifecycle?.dismiss(gameId),onOpenHistory:gameId=>{
   pendingMainPage={route:'history',gameId};showMainWindow();
   if(rendererReady&&pendingMainPage){win.webContents.send('main-page',pendingMainPage);pendingMainPage=null;}
  }});
@@ -1300,7 +1313,8 @@ async function boot(){
   if(windowSources.get(sender)?.helperLocked)throw Error('连接助手正在应用该窗口的配置，请完成后再导入');
   const result=await openDialog({title:'导入收藏与偏好',properties:['openFile'],filters:[{name:'JSON',extensions:['json']}]},window);if(result.canceled)return null;
   const incoming=await storage.readBackup(result.filePaths[0]);
-  await saveCurrentState(current=>{const entry=windowSources.get(sender);if(entry?.helperLocked)throw Error('连接助手正在应用该窗口的配置，请完成后再导入');if(epoch!==undefined&&entry&&epoch<entry.epoch)throw Error('配置来源已变化，请重新导入');const merged=storage.mergeState(current,incoming,data.champions),previous=entry?.source||source;if(!isDeepStrictEqual(previous,merged.preferences.buildSource))noteWindowSource(sender,merged.preferences.buildSource,epoch,{saveFallback:epoch===undefined});return merged;});closeAutoRoomIfRevoked();publishWindows('presentation-update',state.preferences.presentation);guide.publish();companion.sync();return state;
+  await saveCurrentState(current=>{const entry=windowSources.get(sender);if(entry?.helperLocked)throw Error('连接助手正在应用该窗口的配置，请完成后再导入');if(epoch!==undefined&&entry&&epoch<entry.epoch)throw Error('配置来源已变化，请重新导入');const merged=storage.mergeState(current,incoming,data.champions),previous=entry?.source||source;if(!isDeepStrictEqual(previous,merged.preferences.buildSource))noteWindowSource(sender,merged.preferences.buildSource,epoch,{saveFallback:epoch===undefined});return merged;});closeAutoRoomIfRevoked();publishWindows('presentation-update',getPresentation());
+  publishHudPresentation();companion.sync();return state;
  },true);
  Menu.setApplicationMenu(null);mainBootReady=true;createWindow();
  try{tray=new Tray(nativeImage.createFromPath(path.join(root,'assets/icon.png')));tray.setToolTip('开黑搭子');tray.setContextMenu(Menu.buildFromTemplate([{label:'打开开黑搭子',click:showMainWindow},{label:'本局指引',click:()=>prepareCurrentGuide().then(()=>guide.show()).catch(()=>guide.show())},{label:'识别海克斯三选一 (Alt+Q)',click:()=>triggerHexScan().catch(()=>{})},{label:'找回指引到当前屏幕',click:()=>prepareCurrentGuide().then(()=>guide.recover()).catch(()=>guide.recover().catch(()=>{}))},{label:'切换指引交互 / 鼠标穿透',click:()=>guide.interact().catch(()=>{})},{label:'退出',click:()=>{quitting=true;app.quit();}}]));tray.on('double-click',showMainWindow);}catch{}

@@ -42,10 +42,16 @@ test('partial bags pause purchase and damage advice while skills and manual targ
  assert.ok(model.situation.candidates.every(c=>c.action===null));assert.equal(model.estimate,null);
  assert.ok(model.skillAdvice);assert.equal(model.live.gold,800);
  const html=renderGuide({model,connected:true,phase:'InProgress'},'items',false,()=>'<img>');
- assert.ok(html.includes('背包待恢复')&&html.includes('持有待确认'));
+ assert.match(html,/<div class="compact-next"><span>背包待恢复<\/span>/);
+ assert.match(html,/成装 — \/ 6/);
+ assert.doesNotMatch(html,/class="compact-target"|下一件：|回城目标：/);
  assert.equal(html.includes('本次回城 · 可买组件'),false);assert.equal(html.includes('扣除已有组件约'),false);
  const recovered=createGuideModel(data,state,complete);
  assert.deepEqual(recovered.action,before.action);assert.equal(recovered.purchaseTarget,'3031');
+ const recoveredHtml=renderGuide({model:recovered,connected:true,phase:'InProgress'},'items',false,()=>'<img>');
+ assert.ok(recoveredHtml.includes(`回城目标：<b>${recovered.next.name}</b>`));
+ assert.match(recoveredHtml,/class="compact-target"/);
+ assert.doesNotMatch(recoveredHtml,/背包待恢复|成装 — \/ 6/);
  assert.equal(state.purchaseTarget,'3031');
 });
 

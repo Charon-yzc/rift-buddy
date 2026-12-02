@@ -1,7 +1,7 @@
 const path=require('node:path');const {pathToFileURL}=require('node:url');
 const {jungleWidgetPlacement,jungleWidgetOffset,guideWindowLimits}=require('../src/core/guide-placement.mjs');
 const {guideRenderContext}=require('../src/guide-render-context.mjs');
-module.exports=function createJungleWindow({root,getState,setState,getPayload,getArea,getGameBounds,getScale,isQuitting,onChange,diagnostic,isActive=()=>getState()?.selection?.mode!=='hex',idleReleaseMs=45000}){
+module.exports=function createJungleWindow({root,getState,setState,getPayload,getPresentation=()=>getPayload()?.presentation,getArea,getGameBounds,getScale,isQuitting,onChange,diagnostic,isActive=()=>getState()?.selection?.mode!=='hex',idleReleaseMs=45000}){
  const {BrowserWindow,ipcMain}=require('electron');let win=null,moving=false,timer,releaseTimer=null,last='',requested=false;
  const cancelRelease=()=>{clearTimeout(releaseTimer);releaseTimer=null;};
  function scheduleRelease({allowRequested=false}={}){
@@ -19,7 +19,7 @@ module.exports=function createJungleWindow({root,getState,setState,getPayload,ge
   },idleReleaseMs);
   releaseTimer.unref?.();
  }
- const peek=require('./window-peek.cjs')({root,getWindow:()=>win,getArea,title:'野区规划',onRestore:()=>show()});
+ const peek=require('./window-peek.cjs')({root,getWindow:()=>win,getArea,getPresentation,title:'野区规划',onRestore:()=>show()});
  const resize=require('./window-resize.cjs')({getWindow:()=>win,getArea,getLimits:area=>guideWindowLimits('jungle',area,getScale()),onStart:()=>clearTimeout(timer),onEnd:remember});
  async function remember(){clearTimeout(timer);timer=null;if(!win||win.isDestroyed()||!getState())return;const state=getState(),b=win.getBounds();try{await setState({...state,jungleWidget:{...state.jungleWidget,offset:jungleWidgetOffset(b,getArea(),getGameBounds()),size:{width:b.width,height:b.height}}},state);onChange();}catch(error){diagnostic('jungle placement not saved '+error.message);}}
  const visible=()=>!!win&&!win.isDestroyed()&&(win.isVisible()||peek.visible());
@@ -43,7 +43,7 @@ module.exports=function createJungleWindow({root,getState,setState,getPayload,ge
   if(action==='hide'){await close();return true;}if(action==='details')throw Error('详情窗口已移除');
   if(action==='note'){
    const m=getPayload()?.model,current=getState();if(!m?.jungle||!current)throw Error('当前不是峡谷打野指引');
-   if(typeof value!=='string'||value.length>100||!(['situation:invaded','situation:recalled','situation:no-window','half:red','half:blue','stage:opening','stage:rotation','resume'].includes(value)||/^(?:step:[A-Za-z][A-Za-z0-9-]{1,79}\.(?:\d{1,2}|reset)|adopt:[A-Za-z][A-Za-z0-9-]{1,79})$/.test(value)))throw Error('野区标记不正确');
+   if(typeof value!=='string'||value.length>100||!(['situation:invaded','situation:recalled','situation:no-window','start:red','start:blue','half:red','half:blue','stage:opening','stage:rotation','resume'].includes(value)||/^(?:step:[A-Za-z][A-Za-z0-9-]{1,79}\.(?:\d{1,2}|reset)|adopt:[A-Za-z][A-Za-z0-9-]{1,79})$/.test(value)))throw Error('野区标记不正确');
    const [field,choice]=value.split(':'),{changeJungleNotes}=require(path.join(root,'src/core/jungle-guidance.mjs'));
    await setState({...current,jungleNotes:changeJungleNotes(current.jungleNotes,field,choice,m.live?.matched?m.live.gameTime:null,m.jungle.route)},current);onChange();return true;
   }throw Error('不支持此操作');

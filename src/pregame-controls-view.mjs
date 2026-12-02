@@ -1,4 +1,4 @@
-import {escape as e,button,icon} from './ui.mjs';
+import {escape as e,button,icon,roleIcon} from './ui.mjs';
 import {ROLES} from './core/rules.mjs';
 import {partyRoleConflicts} from './core/party-range.mjs';
 import {buildSourceLabel} from './core/build-source.mjs';
@@ -10,12 +10,13 @@ export function pregameControls({scope='party',style='balanced',ownRole='',slots
  const lobbyCount=Number.isInteger(party?.lobbyCount)?party.lobbyCount:party?.status==='known'?party.members?.length:null;
  const partyCount=new Set(slots.filter(slot=>slot.party&&ROLES.some(role=>role.id===slot.role)).map(slot=>slot.role)).size;
  const unlocatedSelf=party?.status==='unknown'&&partyCount===0;
+ const roleBadge=compact&&ownRole?roleIcon(ownRole,'pregame-role-mark'):'';
  const joined=room&&['host','client'].includes(room.mode);
  const roomLabel=joined?`${room.room?`房间 ${e(room.room)}`:'房间'}${Array.isArray(room.members)?` · ${room.members.length} 人`:''}`:'连接队友';
  const choice=(action,field,id,label,active,extra='')=>button(action,e(label),'',`pregame-choice${active?' active':''}`,`data-${field}="${e(id)}" aria-pressed="${active}" ${extra}`);
  return `<section class="pregame-controls${compact?' pregame-controls-compact':''}" aria-label="选人条件" aria-busy="${busy}" data-role-conflict="${!!conflicts.length}">
   ${ranked?'':`<div class="pregame-primary">
-   <label class="pregame-role" data-role-needed="${!ownRole}"><span>预选</span><select id="solo-role" class="select" aria-label="预选分路" ${busy?'disabled':''}><option value="" ${ownRole?'':'selected'}>分路</option>${ROLES.map(role=>`<option value="${e(role.id)}" ${ownRole===role.id?'selected':''}>${e(role.name)}</option>`).join('')}</select></label><div class="pregame-hero-choice" data-selected="${!!preselection?.champion}">${button('pregame-hero',preselectionHero||icon('user')+'<span>英雄</span>','','pregame-hero','aria-label="选择英雄" title="选择英雄"')}${preselection?.kind==='hero'&&preselection.champion&&!preselection.attemptedGameId?button('pregame-clear','','close','pregame-cancel','aria-label="取消预选英雄" title="取消预选英雄"'):''}</div>
+   <label class="pregame-role" data-role-needed="${!ownRole}"><span>${roleBadge?roleBadge+'<span class="sr-only">预选</span>':'预选'}</span><select id="solo-role" class="select" aria-label="预选分路" ${busy?'disabled':''}><option value="" ${ownRole?'':'selected'}>分路</option>${ROLES.map(role=>`<option value="${e(role.id)}" ${ownRole===role.id?'selected':''}>${e(role.name)}</option>`).join('')}</select></label><div class="pregame-hero-choice" data-selected="${!!preselection?.champion}">${button('pregame-hero',preselectionHero||icon('user')+'<span>英雄</span>','','pregame-hero','aria-label="选择英雄" title="选择英雄"')}${preselection?.kind==='hero'&&preselection.champion&&!preselection.attemptedGameId?button('pregame-clear','','close','pregame-cancel','aria-label="取消预选英雄" title="取消预选英雄"'):''}</div>
   </div>`}
   ${!ranked&&preselection?.buildSource?`<small class="pregame-source" title="已确认预选使用的配置来源">预选来源 · ${e(buildSourceLabel(preselection.buildSource))}</small>`:''}
   <div class="pregame-secondary">

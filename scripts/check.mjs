@@ -18,6 +18,27 @@ import {validAbilityReference} from '../src/core/abilities.mjs';
 import {DEFAULT_BUILD_SOURCE,projectBuildSources} from '../src/core/build-source.mjs';
 const execFileAsync=promisify(execFile);
 const root=path.resolve('.');const errors=[];
+// Follow the same local stylesheet links and imports that the packaged renderers load.
+const rendererDir=path.join(root,'src');
+const stylesheets=new Set();
+function addStylesheet(from,href){
+ const target=path.resolve(path.dirname(from),href),relative=path.relative(root,target);
+ if(/^(?:[a-z][\w+.-]*:|[/\\])/i.test(href)||relative.startsWith('..'+path.sep)||path.isAbsolute(relative)){
+  errors.push(`Non-local stylesheet in ${path.relative(root,from)}: ${href}`);
+ }else stylesheets.add(target);
+}
+for(const name of (await fs.readdir(rendererDir)).filter(name=>name.endsWith('.html'))){
+ const file=path.join(rendererDir,name),html=await fs.readFile(file,'utf8');
+ for(const [tag] of html.matchAll(/<link\b[^>]*>/gi)){
+  if(/\brel=["']stylesheet["']/i.test(tag))addStylesheet(file,tag.match(/\bhref=["']([^"']+)["']/i)?.[1]||'');
+ }
+}
+for(const file of stylesheets){
+ try{
+  const css=await fs.readFile(file,'utf8');
+  for(const [,href] of css.matchAll(/@import\s+(?:url\(\s*)?["']?([^\s"');]+)\b/gi))addStylesheet(file,href);
+ }catch{errors.push(`Unreadable stylesheet: ${path.relative(root,file)}`);}
+}
 async function collectJsFiles(folder,out=[]){
  for(const item of await fs.readdir(folder,{withFileTypes:true})){
   const file=path.join(folder,item.name);
@@ -126,5 +147,5 @@ const assetErrors=[];
 await runPool([...assets],32,async name=>{try{const stat=await fs.stat(path.join('data/images',name));if(stat.size<100)assetErrors.push(`Empty asset: ${name}`);}catch{assetErrors.push(`Missing asset: ${name}`);}});
 assetErrors.sort();
 errors.push(...assetErrors);
-console.log(`Checked ${checked} JavaScript files, ${data.champions.length} champions, ${Object.keys(data.builds).length} role builds, ${Object.keys(data.hexBuilds).length} Hex builds, ${assets.size} referenced images.`);
+console.log(`Checked ${checked} JavaScript files, ${stylesheets.size} local stylesheets, ${data.champions.length} champions, ${Object.keys(data.builds).length} role builds, ${Object.keys(data.hexBuilds).length} Hex builds, ${assets.size} referenced images.`);
 if(errors.length){console.error(errors.join('\n'));process.exitCode=1;}else console.log('All checks passed.');
