@@ -471,7 +471,7 @@ test('Wave 2 preload unsubscribes the exact preselection listener and forwards a
   assert.deepEqual(calls, [['cancel-preselection'], ['cancel-preselection', {champion: 'Ashe'}]]);
 });
 
-function wave2WindowHarness() {
+function wave2WindowHarness({scaleFactor = 1, contentBoundsDelta = 0} = {}) {
   const windows = [], handlers = new Map(), removed = [];
   const area = {x: 0, y: 0, width: 1280, height: 720};
   let cursor = {x: 0, y: 0};
@@ -494,7 +494,10 @@ function wave2WindowHarness() {
     loadFile(path) { this.path = path; }
     setBounds(bounds) { this.bounds = bounds; }
     getBounds() { return {...this.bounds}; }
-    getContentBounds() { return {...this.bounds}; }
+    getContentBounds() {
+      const {x, y, width, height} = this.bounds;
+      return {x, y, width: width + contentBoundsDelta, height: height + contentBoundsDelta};
+    }
     setOpacity() {}
     setAlwaysOnTop() {}
     setMinimumSize() {}
@@ -509,7 +512,7 @@ function wave2WindowHarness() {
     hide() { this.visible = false; this.emit('hide'); }
     destroy() { this.visible = false; this.destroyed = true; this.emit('closed'); }
   }
-  const display = {id: 'display', bounds: area, workArea: area, scaleFactor: 1};
+  const display = {id: 'display', bounds: area, workArea: area, scaleFactor};
   const screen = Object.assign(new EventEmitter(), {
     getPrimaryDisplay: () => display, getDisplayMatching: () => display,
     getCursorScreenPoint: () => cursor
@@ -524,11 +527,11 @@ function wave2WindowHarness() {
     electron: {BrowserWindow: Window, ipcMain, screen}};
 }
 
-function wave2HexHarness(getPresentation) {
-  const fixture = wave2WindowHarness();
+function wave2HexHarness(getPresentation, windowOptions) {
+  const fixture = wave2WindowHarness(windowOptions);
   const timers = new Map(), results = [], fileReads = [], picks = [];
   let recognizeLines = async () => [];
-  let owned = [57], captures = 0;
+  let owned = [57], captures = 0, pointerPoll;
   const slots = [{id: 57, ocrScore: 1}, {id: 58, ocrScore: 1}, {id: 59, ocrScore: 1}];
   const image = (width = 1280, height = 720) => ({
     getSize: () => ({width, height}), isEmpty: () => false,
@@ -563,7 +566,8 @@ function wave2HexHarness(getPresentation) {
     importTestDependency: async specifier => dependencies[specifier.split('/').at(-1)],
     setTimeout: fn => { const token = {}; timers.set(token, fn); return token; },
     clearTimeout: token => timers.delete(token),
-    setInterval: () => ({}), clearInterval() {}
+    setInterval: fn => { pointerPoll = fn; return {}; },
+    clearInterval: () => { pointerPoll = undefined; }
   };
   const scannerCode = source('electron/hex-card-scanner.cjs')
     .replaceAll('import(', 'importTestDependency(')
@@ -575,6 +579,7 @@ function wave2HexHarness(getPresentation) {
     isQuitting: () => false, onResult: result => results.push(result), onPick: (...args) => picks.push(args)
   });
   return {...fixture, scanner, results, fileReads, picks, testOverlay: sandbox.testOverlay,
+    pollPointer: () => pointerPoll(),
     captures: () => captures, setOwned: value => { owned = value; }, setRecognition: fn => { recognizeLines = fn; },
     tick: () => { const [timer, fn] = [...timers].at(-1); timers.delete(timer); return fn(); }};
 }
@@ -750,7 +755,7 @@ test('Hex scan sizes to the rendered cards while only validated pick buttons int
     const button={x:16,y:95,width:60,height:24};
     const report=(rows,measurement=view)=>f.call(win,'hex-scan-regions',rows,measurement);
     assert.equal(report([button],{...view,offerRevision:view.offerRevision-1}),false);
-    assert.equal(report([button],{...view,width:initial.width-4}),false);
+    assert.equal(report([button],{...view,width:initial.width-5}),false);
     assert.equal(report([button]),true);
     const fitted=win.getBounds();
     assert.equal(fitted.height,206);
@@ -767,6 +772,100 @@ test('Hex scan sizes to the rendered cards while only validated pick buttons int
     assert.equal(win.ignored,true);
     report([{...button,x:fitted.width-12}]);
     assert.equal(win.ignored,true);
+  } finally {
+    f.scanner.destroy();
+  }
+});
+
+test('fractional Windows DPI keeps all three Hex scan pick buttons reachable after resizing', async () => {
+  const f = wave2HexHarness(undefined, {scaleFactor: 1.75, contentBoundsDelta: 4});
+  Object.assign(f.area, {width: 1920, height: 1080});
+  f.setOwned([]);
+  f.scanner.setContext({active: true, foreground: true, hero: 'Ashe', gameId: '321'});
+  try {
+    const result = await f.scanner.scan({show: false});
+    f.testOverlay.showOverlay(result, {normCentersX: [.375, .5, .625], normTitleY: .55}, {manual: true});
+    const win = f.windows.at(-1);
+    win.emit('ready-to-show');
+    const initial = win.getBounds(), content = win.getContentBounds();
+    assert.deepEqual([initial.width, initial.height], [720, 173]);
+    assert.deepEqual([content.width, content.height], [724, 177]);
+    const {offerRevision, layoutVersion} = f.call(win, 'hex-scan-bootstrap');
+    const view = {width: content.width, height: 229.625, scale: 1, offerRevision, layoutVersion};
+    // The rightmost DOM rectangle rounds one DIP past the native edge.
+    const buttons = [142, 382, content.width - 62].map(x => ({x, y: 180.25, width: 63, height: 30.5}));
+    assert.ok(buttons.every(button => button.y > content.height));
+    const report = (rows, measurement = view) => f.call(win, 'hex-scan-regions', rows, measurement);
+    assert.equal(report(buttons, {...view, width: content.width - 5}), false);
+    assert.equal(report(buttons, {...view, height: Infinity}), false);
+    assert.equal(report([...buttons, buttons[0]]), false);
+    assert.equal(f.handlers.get('hex-scan-regions')({sender: win.webContents, senderFrame: {}}, buttons, view), false);
+    assert.equal(report(buttons), true);
+    const fitted = win.getBounds();
+    assert.equal(fitted.height, Math.ceil(view.height));
+    assert.equal(fitted.y + fitted.height, initial.y + initial.height);
+
+    const at = (x, y) => {
+      f.cursor({x: fitted.x + x, y: fitted.y + y});
+      f.pollPointer();
+    };
+    for (const [index, button] of buttons.entries()) {
+      at(button.x - 1, button.y + 1);
+      assert.equal(win.ignored, true);
+      at(button.x + 1, button.y + 1);
+      assert.equal(win.ignored, false, `Pick button ${index + 1} intercepts the mouse`);
+      assert.equal(await f.call(win, 'hex-scan-pick', result.verdict.cards[index].id, layoutVersion), true);
+    }
+    assert.deepEqual(f.picks, [[57, 'Ashe'], [58, 'Ashe'], [59, 'Ashe']]);
+
+    const lastButton = buttons.at(-1);
+    assert.equal(report([{...lastButton, height: 34.5}]), true);
+    assert.equal(win.ignored, true, 'An oversized button does not intercept the mouse');
+    assert.equal(report(buttons, {...view, width: content.width - 4}), true);
+    assert.equal(win.ignored, false, 'The renderer may report four fewer DIPs than the native bounds');
+    at(content.width, lastButton.y + 1);
+    assert.equal(win.ignored, true, 'Rounding never makes a point outside the native window clickable');
+  } finally {
+    f.scanner.destroy();
+  }
+});
+
+test('fractional Windows DPI keeps Hex HUD remove and clear regions usable for the current layout', async () => {
+  const f = wave2HexHarness(undefined, {scaleFactor: 1.75});
+  f.scanner.setContext({active: true, foreground: true, hero: 'Ashe', gameId: '321'});
+  try {
+    await f.scanner.syncHud();
+    const hud = f.windows.at(-1);
+    hud.emit('ready-to-show');
+    const {x, y, width, height} = hud.getContentBounds();
+    const {layoutVersion} = f.call(hud, 'hex-hud-bootstrap');
+    const clear = {x: 245, y: 10, width: 42, height: 24};
+    const remove = {x: 260, y: 45, width: 24, height: 24};
+    const report = view => f.call(hud, 'hex-hud-regions', [clear, remove], view);
+    const at = control => {
+      f.cursor({x: x + control.x + 1, y: y + control.y + 1});
+      f.pollPointer();
+    };
+    const view = {width: width - 3, height: height + 2, layoutVersion};
+    assert.equal(report({...view, width: width - 100}), false);
+    assert.equal(report({...view, height: height + 100}), false);
+    for (const delta of [1, 2, 3]) {
+      assert.equal(report({...view, width: width - delta, height: height + delta}), true);
+    }
+    at(clear);
+    assert.equal(hud.ignored, false);
+    at({x: 100, y: 20});
+    assert.equal(hud.ignored, true);
+    at(remove);
+    assert.equal(hud.ignored, false);
+
+    f.scanner.publishPresentation();
+    const currentLayout = f.call(hud, 'hex-hud-bootstrap').layoutVersion;
+    assert.notEqual(currentLayout, layoutVersion);
+    assert.equal(report(view), false);
+    assert.equal(hud.ignored, true);
+    assert.equal(report({...view, layoutVersion: currentLayout}), true);
+    assert.equal(hud.ignored, false);
   } finally {
     f.scanner.destroy();
   }

@@ -5,19 +5,19 @@ export function computeHexHudBounds(ownedCount,itemCount,anchor,area,{scale=1,ne
  const width=Math.min(area.width,Math.ceil(256*scale));
  // One column. The header stays pinned and unusually long rows or notes can scroll.
  const listHeight=rows*35+(rows-1)*5;
- const gearHeight=itemCount?32:0;
+ const gearRows=Math.ceil(itemCount/6);
+ const wrappedLabelHeight=gearRows>1?Math.ceil(16*scale)+4:0;
+ // The gear section has 13 DIP of spacing, 25 DIP icons and 4 DIP row gaps.
+ const gearHeight=gearRows>0?13+gearRows*25+(gearRows-1)*4+wrappedLabelHeight:0;
  const nextHeight=nextItem?(Number.isFinite(nextItem.winRate)?70:26)*scale:0;
  const cueHeight=cue?Math.ceil(36*scale):0;
  const height=Math.min(area.height,Math.max(200,Math.round(area.height*.56)),
   Math.ceil(44+listHeight+gearHeight+nextHeight+cueHeight));
- const economy=hexMicroPlacement('economy',null,area,anchor,scale);
  const windows=microWindows?[microWindows.economy,microWindows.routes]
-  .filter(window=>window?.visible&&window.bounds).map(window=>window.bounds):[economy];
- const beside=economy.x+economy.width+12;
- const fitsBeside=beside+width<=Math.min(area.x+area.width,anchor.x+anchor.width);
+  .filter(window=>window?.visible&&window.bounds).map(window=>window.bounds):[hexMicroPlacement('economy',null,area,anchor,scale)];
  const maxX=area.x+area.width-width,maxY=area.y+area.height-height,bottom=area.y+area.height;
- const preferred={x:Math.max(area.x,Math.min(maxX,fitsBeside?beside:economy.x)),
-  y:Math.max(area.y,Math.min(maxY,fitsBeside?economy.y:economy.y+economy.height+8)),width,height};
+ const preferred={x:Math.max(area.x,Math.min(maxX,Math.round(anchor.x+anchor.width-width-14))),
+  y:Math.max(area.y,Math.min(maxY,Math.round(anchor.y+Math.max(40,anchor.height*0.044)))),width,height};
 
  // Try positions beside, above and below the actual windows. Keep the full
  // content height when possible, then use the tallest available slot and scroll.

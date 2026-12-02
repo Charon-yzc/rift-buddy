@@ -37,26 +37,55 @@ test('computeHexHudBounds expands cleanly for 1..8 owned augments and never clip
  assert.ok(capped.x>=small.x&&capped.y>=small.y&&capped.y+capped.height<=small.y+small.height);
 });
 
-test('the owned HUD sits beside economy at normal sizes and scrolls below it when 853×480 cannot fit all three windows on one row',()=>{
+test('the owned HUD reserves equipment rows above six icons and caps their combined height',()=>{
+ const oneGearRow=computeHexHudBounds(1,6,game,area);
+ const twoGearRows=computeHexHudBounds(1,7,game,area);
+ const twoAugments=computeHexHudBounds(2,7,game,area);
+ assert.ok(twoGearRows.height-oneGearRow.height>=25+4,'extra equipment row needs an icon height and gap');
+ assert.equal(computeHexHudBounds(1,12,game,area).height,twoGearRows.height);
+ assert.ok(computeHexHudBounds(1,13,game,area).height-twoGearRows.height>=25+4);
+ assert.equal(twoAugments.height-twoGearRows.height,40);
+ for(const bounds of [area,{x:0,y:0,width:320,height:260}]){
+  const capped=computeHexHudBounds(20,30,bounds,bounds,{scale:1.25,microWindows:{}});
+  assert.equal(capped.height,Math.max(200,Math.round(bounds.height*0.56)));
+ }
+});
+
+test('the owned HUD stays top-right with routes hidden and avoids both visible windows',()=>{
  const scale=1.25;
- for(const bounds of [area,{x:0,y:0,width:853,height:480}]){
-  const economy=hexMicroPlacement('economy',null,bounds,bounds,scale);
-  const routes=hexMicroPlacement('routes',null,bounds,bounds,scale,recipes,true);
+ const displays=[{bounds:area,anchor:game},{bounds:{x:0,y:0,width:853,height:480}},
+  {bounds:{x:-1920,y:-1040,width:1920,height:1040}},{bounds:{x:-853,y:-480,width:853,height:480}}];
+ for(const {bounds,anchor=bounds} of displays){
+  const economy=hexMicroPlacement('economy',null,bounds,anchor,scale);
+  const routes=hexMicroPlacement('routes',null,bounds,anchor,scale,recipes,true);
   const hints={scale,nextItem:{winRate:53},cue:'强化说明'};
-  const unblocked=computeHexHudBounds(8,6,bounds,bounds,hints);
-  const hud=computeHexHudBounds(8,6,bounds,bounds,{...hints,microWindows:{economy:surface(economy),routes:surface(routes)}});
+  const unblocked=computeHexHudBounds(8,6,anchor,bounds,{...hints,microWindows:{economy:surface(economy),routes:surface(routes,'full',false)}});
+  assert.equal(unblocked.x,anchor.x+anchor.width-unblocked.width-14);
+  assert.equal(unblocked.y,Math.round(anchor.y+Math.max(40,anchor.height*0.044)));
+  assert.ok(!overlaps(unblocked,economy));
+  assert.deepEqual(computeHexHudBounds(8,6,anchor,bounds,hints),unblocked);
+
+  const hud=computeHexHudBounds(8,6,anchor,bounds,{...hints,microWindows:{economy:surface(economy),routes:surface(routes)}});
   assert.ok(!overlaps(economy,routes));
+  assert.ok(overlaps(unblocked,routes),'visible routes must obstruct the default position');
   assert.ok(!overlaps(hud,economy)&&!overlaps(hud,routes));
+  assert.ok(hud.x+hud.width<=routes.x||hud.y>=routes.y+routes.height);
   assert.ok(hud.x>=bounds.x&&hud.x+hud.width<=bounds.x+bounds.width);
   assert.ok(hud.y>=bounds.y&&hud.y+hud.height<=bounds.y+bounds.height);
-  if(bounds===area){
-   assert.deepEqual(hud,unblocked);
-   assert.equal(hud.x,economy.x+economy.width+12);
-   assert.equal(hud.y,economy.y);
+  if(bounds.width===1920){
+   assert.equal(hud.height,unblocked.height);
   }else{
-   assert.ok(hud.y>=economy.y+economy.height&&hud.height>=64&&hud.height<unblocked.height);
+   assert.ok(hud.height>=64&&hud.height<unblocked.height,'narrow displays keep a scrollable slot');
   }
  }
+});
+
+test('the owned HUD clamps the game-relative top-right position inside the display work area',()=>{
+ const display={x:-1280,y:-700,width:1280,height:680};
+ const oversizedGame={x:-1280,y:-770,width:1320,height:770};
+ const hud=computeHexHudBounds(2,6,oversizedGame,display,{microWindows:{}});
+ assert.equal(hud.x+hud.width,display.x+display.width);
+ assert.equal(hud.y,display.y);
 });
 
 test('the owned HUD uses saved-position bounds and visible folded tabs without reserving hidden windows',()=>{

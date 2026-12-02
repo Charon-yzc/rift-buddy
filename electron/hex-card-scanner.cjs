@@ -2,6 +2,7 @@ const path=require('node:path');
 const {pathToFileURL}=require('node:url');
 const {hexCatalogDisabled}=require('../src/core/hex-catalog.mjs');
 const {normalizePresentation}=require('../src/core/presentation.mjs');
+const VIEW_ROUNDING_TOLERANCE=4;
 
 // Zero-touch automatic ARAM: Mayhem augment overlay & top-right owned-augment HUD:
 // - Passively watches the foreground Hex game window (420ms idle / 320ms while selecting).
@@ -124,13 +125,14 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getL
   const scale=normalizePresentation(getPresentation()).textScale;
   if(!view||view.layoutVersion!==scanLayoutVersion||view.offerRevision!==lastResult.offerRevision||view.scale!==scale)return false;
   const before=win.getContentBounds();
-  if(!Number.isFinite(view.width)||Math.abs(view.width-before.width)>1||!Number.isFinite(view.height)||view.height<=0)return false;
+  if(!Number.isFinite(view.width)||Math.abs(view.width-before.width)>VIEW_ROUNDING_TOLERANCE||!Number.isFinite(view.height)||view.height<=0)return false;
   scanMeasurement={revision:view.offerRevision,width:before.width,scale,height:Math.ceil(view.height)};
   const next=overlayBounds(lastGeometry,lastResult);
   if(next.height!==before.height||next.y!==before.y)win.setBounds(next);
   const bounds=win.getContentBounds();
-  const buttons=overlayDiagnostic?[]:rows.filter(r=>r&&r.x>=0&&r.y>=0&&r.width<=96*scale&&r.height<=28*scale&&
-   r.x+r.width<=bounds.width+.5&&r.y+r.height<=bounds.height+.5);
+  const maxRight=Math.max(bounds.width,next.width)+2,maxBottom=Math.max(bounds.height,next.height)+2;
+  const buttons=overlayDiagnostic?[]:rows.filter(r=>r&&r.x>=0&&r.y>=0&&r.width<=96*scale&&r.height<=34*scale&&
+   r.x+r.width<=maxRight&&r.y+r.height<=maxBottom);
   return setRegions(event,win,buttons);
  }
 
@@ -169,7 +171,8 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getL
   const initialHeight=Math.max(baseHeight,Math.ceil((hasNotes?236:170)*scale));
   const heightFor=width=>{
    const measurement=scanMeasurement;
-   const current=measurement&&measurement.revision===result?.offerRevision&&measurement.width===width&&measurement.scale===scale;
+   // Windows can report a different content width than requested at fractional DPI.
+   const current=measurement&&measurement.revision===result?.offerRevision&&Math.abs(measurement.width-width)<=8&&measurement.scale===scale;
    return Math.min(Math.max(1,area.height-16),current?measurement.height:initialHeight);
   };
   if(geometry?.normCentersX?.length===3&&Number.isFinite(geometry.normTitleY)){
@@ -620,7 +623,8 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getL
  ipcMain.handle('hex-hud-regions',(event,rows,view)=>{
   if(!isSender(event,hudWin)||!lastHud||view?.layoutVersion!==hudLayoutVersion)return false;
   const {width,height}=hudWin.getContentBounds();
-  if(!Number.isFinite(view.width)||!Number.isFinite(view.height)||Math.abs(view.width-width)>1||Math.abs(view.height-height)>1)return false;
+  if(!Number.isFinite(view.width)||!Number.isFinite(view.height)||
+   Math.abs(view.width-width)>VIEW_ROUNDING_TOLERANCE||Math.abs(view.height-height)>VIEW_ROUNDING_TOLERANCE)return false;
   return setRegions(event,hudWin,rows);
  });
  function refreshScanOwned(hero,inventory=inventoryFor(hero)){
