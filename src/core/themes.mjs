@@ -406,10 +406,10 @@ export const THEMES=Object.freeze([
   "bg": "#edf1f6",
   "panel": "#ffffff",
   "raised": "#e0e7ef",
-  "line": "#aab9cb",
+  "line": "#7d92a8",
   "ink": "#172b43",
   "muted": "#405972",
-  "subtle": "#546c83",
+  "subtle": "#4b6379",
   "accent": "#245bb4",
   "ours": "#087c80",
   "success": "#246b50",
@@ -418,7 +418,7 @@ export const THEMES=Object.freeze([
   "scopeLine": "#5b9991",
   "ballot": "#e0e9f8",
   "actionBg": "#d7e6fd",
-  "actionLine": "#7597c7",
+  "actionLine": "#5b7eae",
   "voteBg": "#d5eadd",
   "id": "daylight",
   "group": "other",
@@ -429,6 +429,6 @@ const lookup=new Map(THEMES.map(theme=>[theme.id,theme]));
 export const normalizeTheme=value=>lookup.has(value)?value:DEFAULT_THEME;
 export const getTheme=value=>lookup.get(normalizeTheme(value));
 export function themeVariables(value){
- const p=getTheme(value),tokens={bg:p.bg,panel:p.panel,raised:p.raised,line:p.line,ink:p.ink,muted:p.muted,subtle:p.subtle,accent:p.accent,'accent-hover':p.ink,tint:p.tint,warning:p.accent,success:p.success,ours:p.ours,action:p.action||p.accent,'scope-bg':p.scope,'scope-line':p.scopeLine,'ballot-bg':p.ballot,'ballot-line':p.line,'action-bg':p.actionBg,'action-line':p.actionLine,'vote-bg':p.voteBg,'vote-line':p.line,'config-bg':p.ballot,'config-line':p.line};
+ const p=getTheme(value),tokens={bg:p.bg,panel:p.panel,raised:p.raised,line:p.line,ink:p.ink,muted:p.muted,subtle:p.subtle,accent:p.accent,'accent-hover':p.ink,tint:p.tint,selected:p.tint,warning:p.accent,success:p.success,ours:p.ours,action:p.action||p.accent,'scope-bg':p.scope,'scope-line':p.scopeLine,'ballot-bg':p.ballot,'ballot-line':p.line,'action-bg':p.actionBg,'action-line':p.actionLine,'vote-bg':p.voteBg,'vote-line':p.line,'config-bg':p.ballot,'config-line':p.line};
  return Object.fromEntries(Object.entries(tokens).map(([key,color])=>['--rb-'+key,color]));
 }

@@ -1,6 +1,5 @@
 import {isCurrentHexData,isReadableHexData} from './hex-data-current.mjs';
 import {communityHexAugmentFingerprint,validCommunityAugmentReview,validCommunityExclusions,validCommunityCoreBrief} from './community-augment-review.mjs';
-import itemsReview from './hex-route-items.json' with {type:'json'};
 import {hexRouteItemFingerprint,communityHexItemFingerprint,validCommunityItemReview,validCommunityRequiredItems,validCommunityEquipmentTextScope,validHexRoutePurchase} from './community-item-review.mjs';
 export {hexRouteItemFingerprint} from './community-item-review.mjs';
 import {currentHexReview,hexChampionReview} from './hex-review.mjs';

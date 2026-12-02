@@ -11,19 +11,21 @@ import {rebaseWindowState} from '../src/core/window-state.mjs';
 import {currentEnemyRoles} from '../src/core/enemy-roles.mjs';
 import {preparationIdentity,upsertPreparation} from '../src/core/preparation.mjs';
 import {EventEmitter} from 'node:events';
+import {createRequire} from 'node:module';
 import {requireBuildSource} from '../src/core/build-source.mjs';
 
+const kernelRequire=createRequire(import.meta.url);
+const {mergeSavedFields,mergeSavedPreparations}=kernelRequire('../electron/kernel/state-merge.cjs');
+const {createWindowSourceTracker}=kernelRequire('../electron/kernel/window-source-tracker.cjs');
 const source=await fs.readFile(new URL('../electron/main.cjs',import.meta.url),'utf8');
-const merge=source.slice(source.indexOf('function mergeSavedFields('),source.indexOf('function saveCurrentState('));
 const handler=source.slice(source.indexOf(" guard('save-state'"),source.indexOf(" const {createClientSync}"));
-const sourceBindings=source.slice(source.indexOf(' const windowSources=new WeakMap()'),source.indexOf(" guard('note-build-source'"));
 const slots=()=>['top','jungle','mid','bottom','support'].map(role=>({role,champion:null,party:false,locked:false}));
 function base(){const value=storage.defaultState();value.draft={slots:slots(),partyCount:0,scope:'party',style:'fun',clientGameId:'123'};return storage.validateState(value);}
 async function setup(current=base(),gameId='123'){
  const root=await fs.mkdtemp(path.join(os.tmpdir(),'rift-scope-save-'));let save;
- const sender=new EventEmitter(),context=vm.createContext({state:current,stateRevision:0,selectionWriteRevision:0,storage,structuredClone,isDeepStrictEqual,requireBuildSource,publicClientGameId,reconcileClientDraft,currentEnemyRoles,preparationIdentity,upsertPreparation,data:{champions:[]},latestClient:{connected:true,phase:'ChampSelect',game:{gameId},session:{gameId,localPlayerCellId:0,myTeam:[],actions:[]}},guard(name,callback,withContext){assert.equal(name,'save-state');assert.equal(withContext,true);save=callback;},closeAutoRoomIfRevoked(){},guide:{publish(){}},companion:{sync(){}}});
+ const sender=new EventEmitter(),context=vm.createContext({mergeSavedFields,mergeSavedPreparations,...createWindowSourceTracker({requireBuildSource}),state:current,stateRevision:0,selectionWriteRevision:0,storage,structuredClone,isDeepStrictEqual,requireBuildSource,publicClientGameId,reconcileClientDraft,currentEnemyRoles,preparationIdentity,upsertPreparation,data:{champions:[]},latestClient:{connected:true,phase:'ChampSelect',game:{gameId},session:{gameId,localPlayerCellId:0,myTeam:[],actions:[]}},guard(name,callback,withContext){assert.equal(name,'save-state');assert.equal(withContext,true);save=callback;},closeAutoRoomIfRevoked(){},guide:{publish(){}},companion:{sync(){}}});
  context.saveCurrentState=async update=>{const next=update(structuredClone(context.state));await storage.saveState(root,next);context.state=next;context.stateRevision++;};
- vm.runInContext(sourceBindings+merge+handler,context);
+ vm.runInContext(handler,context);
  return {context,save:(next,previous,preparationGuard,sourceEpoch)=>save(next,previous,preparationGuard,sourceEpoch,{sender}),read:()=>storage.readState(root)};
 }
 

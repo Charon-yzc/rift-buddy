@@ -27,7 +27,7 @@ export function resultReviewedSubgroups(r,data){
 export const preferenceNoticeView=r=>r.preferenceNotice?`<p class="callout warning">${e(r.preferenceNotice)}</p>`:'';
 export function recommendationLoading(memberCount){
  const count=Math.max(1,Math.min(5,Number.isInteger(memberCount)?memberCount:1));
- return `<div class="recommendation-loading" role="status"><span class="recommendation-loading-status">正在搭配阵容</span><div aria-hidden="true">${Array.from({length:3},()=>`<div class="recommendation-loading-row"><div class="recommendation-loading-members" data-member-count="${count}" style="--loading-members:${count}">${Array.from({length:count},()=>'<span><i></i></span>').join('')}</div><i class="recommendation-loading-action"></i><i class="recommendation-loading-caption"></i></div>`).join('')}</div></div>`;
+ return `<div class="recommendation-loading" role="status"><span class="recommendation-loading-status">正在搭配阵容</span><div aria-hidden="true">${Array.from({length:3},()=>`<div class="recommendation-loading-row"><div class="recommendation-loading-members" data-member-count="${count}">${Array.from({length:count},()=>'<span><i></i></span>').join('')}</div><i class="recommendation-loading-action"></i><i class="recommendation-loading-caption"></i></div>`).join('')}</div></div>`;
 }
 export function candidateSummary(r,data={}){
  const plan=resultCooperation(r),combo=r.trio||r.duo;

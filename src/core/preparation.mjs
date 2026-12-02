@@ -4,14 +4,9 @@ import {effectiveDraftScope} from './draft.mjs';
 import {canonicalFamiliarity} from './recommendation-familiarity.mjs';
 import {canonicalRoomFamiliarity} from './room-familiarity.mjs';
 import {enemyRolesSignature} from './enemy-roles.mjs';
+import {CONFIGURATION_FIELDS,preparationIdentity,PREPARATION_LIMIT,configurationKey,configurationPatch} from './configuration-key.mjs';
 
-export const preparationIdentity=s=>[s.id,s.role,s.mode,s.comboId||''].join(':');
-export const PREPARATION_LIMIT=500;
-export const CONFIGURATION_FIELDS=['coreIndex','coreId','coreAuto','conditions','loadoutId','runeId','customRunePage','skillId','customSkillOrder','summonerIds','comboId','creativePlan','laterIds','bottomQuestPlan','startId','bootsId','sourceOpponent','sharedEquipment'];
-export function configurationKey(selection){return JSON.stringify([selection.id,selection.role,selection.mode,CONFIGURATION_FIELDS.map(field=>field==='conditions'?[...(selection.conditions||[])].sort():field==='bottomQuestPlan'?!!selection[field]:selection[field]??null)]);}
-export function configurationPatch(previous,next){
- return CONFIGURATION_FIELDS.filter(field=>JSON.stringify(previous?.[field])!==JSON.stringify(next?.[field]));
-}
+export {preparationIdentity,PREPARATION_LIMIT,CONFIGURATION_FIELDS,configurationKey,configurationPatch};
 export function mergeConfiguration(current,next,fields=CONFIGURATION_FIELDS){
  const merged={...current};
  for(const field of fields)if(CONFIGURATION_FIELDS.includes(field)){if(next[field]===undefined)delete merged[field];else merged[field]=next[field];}

@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import {createRequire} from 'node:module';
 import test from 'node:test';
 import vm from 'node:vm';
+
+const {mergeSavedFields, mergeSavedPreparations} = createRequire(import.meta.url)('../electron/kernel/state-merge.cjs');
 
 // Main process and startup
 const mainPerfSource=await fs.readFile(new URL('../electron/main.cjs',import.meta.url),'utf8');
@@ -19,12 +22,12 @@ test('main save-state processes 500 bulk updates with linear identity work and s
  const before=storage.validateState({...storage.defaultState(),preparations:Array.from({length:500},(_,i)=>({id:'Ashe',role:'bottom',mode:'rift',comboId:'configuration-'+i}))});
  let save,calls=0;
  const preparationModule={preparationIdentity(value){calls++;return preparationIdentity(value);},validatePreparation,PREPARATION_LIMIT};
- const context=vm.createContext({state:before,stateRevision:0,selectionWriteRevision:0,storage,structuredClone,isDeepStrictEqual,preparationModule,
+ const context=vm.createContext({mergeSavedFields,mergeSavedPreparations,state:before,stateRevision:0,selectionWriteRevision:0,storage,structuredClone,isDeepStrictEqual,preparationModule,
   publicClientGameId,reconcileClientDraft,latestClient:{connected:false,phase:'None'},guide:{publish(){}},companion:{sync(){}},
   closeAutoRoomIfRevoked(){},guard(name,handler,withContext){assert.equal(name,'save-state');assert.equal(withContext,true);save=handler;}});
  context.saveCurrentState=async update=>{context.state=structuredClone(update(structuredClone(context.state)));context.stateRevision++;};
  const saveHandler=mainPerfSlice(" guard('save-state'"," const {createClientSync}");
- vm.runInContext(mainPerfSlice('function mergeSavedFields(','function saveCurrentState(')+`
+ vm.runInContext(`
   (function boot(){
    const {preparationIdentity,validatePreparation,PREPARATION_LIMIT}=preparationModule;
    ${saveHandler}
@@ -42,10 +45,8 @@ test('main save-state processes 500 bulk updates with linear identity work and s
 });
 
 test('main preparation merge preserves first matches, duplicate positions, recency and conflict messages',async()=>{
- const {isDeepStrictEqual}=await import('node:util');
  const {preparationIdentity,validatePreparation,PREPARATION_LIMIT}=await import('../src/core/preparation.mjs');
- const mergePreparations=vm.runInNewContext(mainPerfSlice('function mergeSavedFields(','function saveCurrentState(')+'mergeSavedPreparations;', {isDeepStrictEqual});
- const merge=(before,next,current)=>mergePreparations(before,next,current,{preparationIdentity,validatePreparation,PREPARATION_LIMIT});
+ const merge=(before,next,current)=>mergeSavedPreparations(before,next,current,{preparationIdentity,validatePreparation,PREPARATION_LIMIT});
  const make=(comboId,fields)=>validatePreparation({id:'Ashe',role:'bottom',mode:'rift',comboId,...fields});
  const a=make('a'),b=make('b'),laterDuplicate=make('b',{coreIndex:2}),manual=make('a',{sourceOpponent:'Lux'});
  const current=[manual,b,laterDuplicate,make('a',{coreIndex:3})],changed=make('a',{coreIndex:1});

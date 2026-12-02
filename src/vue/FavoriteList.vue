@@ -1,14 +1,14 @@
 <template>
  <div v-if="rows.length" class="favorite-list">
   <article v-for="f in rows" :key="f.rowKey" class="favorite-card" :data-favorite-id="f.id">
-   <div style="display:flex;justify-content:space-between">
+   <div class="favorite-card-head">
     <span :class="'badge '+(f.type==='hex'?'purple':'green')">{{ f.type==='hex'?'海克斯灵感':f.type==='build'?'英雄配置':'开黑组合' }}</span>
     <button class="favorite-button" data-action="delete-favorite" :data-index="f.index" :aria-label="'删除收藏'+f.title">
      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7"/></svg>
     </button>
    </div>
    <h3>{{ f.title }}</h3>
-   <div style="display:flex;gap:8px;margin-top:12px">
+   <div class="favorite-card-heroes">
     <template v-for="(cid, position) in heroIds(f)" :key="position">
      <img v-if="cid" class="portrait sm" :src="data.imageOverrides?.['champion/'+cid]||'../data/images/champion/'+cid+'.png'"
       :data-fallback="hero(cid)?.icon||''" :alt="hero(cid)?.name||cid" loading="lazy" />

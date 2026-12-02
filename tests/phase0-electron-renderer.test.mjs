@@ -34,6 +34,7 @@ const mainProcessSource = source('electron/main.cjs');
 const mainProcessTurn = () => new Promise(resolve => setImmediate(resolve));
 
 test('main native dialogs prefer the visible invoking window and safely fall back', () => {
+  const {createDialogHelpers} = require('../electron/kernel/ipc-guard.cjs');
   const calls = [], options = {title: 'Mock file picker'};
   const dialog = {
     showOpenDialog: (...args) => calls.push(['open', ...args]),
@@ -43,18 +44,18 @@ test('main native dialogs prefer the visible invoking window and safely fall bac
   const main = visible(), companion = visible();
   const hidden = {isDestroyed: () => false, isVisible: () => false};
   const destroyed = {isDestroyed: () => true, isVisible: () => assert.fail('queried a destroyed window')};
-  const context = vm.createContext({dialog, win: main});
-  const {openDialog, saveDialog} = vm.runInContext(section(mainProcessSource, 'const dialogParent=', 'async function boot(){') + '({openDialog,saveDialog})', context);
+  let win = main;
+  const {openDialog, saveDialog} = createDialogHelpers({dialog, getMainWindow: () => win});
   openDialog(options, companion);
   saveDialog(options, hidden);
-  context.win = hidden;
+  win = hidden;
   openDialog(options, destroyed);
-  context.win = destroyed;
+  win = destroyed;
   saveDialog(options);
-  context.win = null;
+  win = null;
   openDialog(options, companion);
   assert.deepEqual(calls, [['open', companion, options], ['save', main, options], ['open', options], ['save', options], ['open', companion, options]]);
-  assert.equal((mainProcessSource.match(/dialog\.show(?:Open|Save)Dialog\(/g) || []).length, 4, 'Only the two wrappers call native dialog methods');
+  assert.equal((mainProcessSource.match(/dialog\.show(?:Open|Save)Dialog\(/g) || []).length, 0, 'main.cjs delegates all native dialogs through electron/kernel/ipc-guard.cjs');
 });
 
 test('main scan IPC accepts only a picker-selected file and diagnostic or stale results leave round options intact', async () => {
@@ -165,42 +166,43 @@ test('fresh Hex scanner context reaches OCR while guide projection is waiting on
 });
 
 test('all six optional main feeds share the idle gate and flush after primary activation', async () => {
-  const factories = ['createHexRankingsCache', 'createHexItemsFeedSync', 'createCommunityRadarFeedSync',
+  const {createOptionalFeedCoordinator} = require('../electron/kernel/optional-feeds.cjs');
+  const factoryNames = ['createHexRankingsCache', 'createHexItemsFeedSync', 'createCommunityRadarFeedSync',
     'createPairsFeedSync', 'createAbilitiesFeedSync', 'createExtraBuildsFeedSync'];
   const gates = [], events = [];
   const primary = Promise.withResolvers();
-  const context = vm.createContext({
-    feedIdle: false, updating: false, applyingRunes: false, importingItemSet: false, mutating: false,
-    data: {}, storeRoot: 'mock-profile', path: {join: (...parts) => parts.join('/')},
-    catalogStore: {isMutating: () => context.mutating},
+  const state = {feedIdle: false, updating: false, applyingRunes: false, importingItemSet: false, mutating: false};
+  const canActivateOptionalFeed = () => state.feedIdle && !state.updating && !state.applyingRunes && !state.importingItemSet && !state.mutating;
+  const factories = Object.fromEntries(factoryNames.map(name => [name, ({canActivate}) => {
+    gates.push(canActivate);
+    return {flushPending: async () => { if (canActivate()) events.push(name); }};
+  }]));
+  const {dataFeed} = createOptionalFeedCoordinator({
+    dataRoot: 'mock-profile/data',
+    getData: () => ({}),
+    canActivate: canActivateOptionalFeed,
+    publishData() {},
+    factories,
     generation: {activate: () => { events.push('generation'); return primary.promise; }, hasAccepted: () => false, summary: () => ({phase: 'idle'})},
     legacyFeed: {activate: () => events.push('legacy')},
-    communityFeed: {activate: () => events.push('community')}, publishData() {}
+    communityFeed: {activate: () => events.push('community')},
   });
-  for (const name of factories) {
-    context[name] = ({canActivate}) => {
-      gates.push(canActivate);
-      return {flushPending: async () => { if (canActivate()) events.push(name); }};
-    };
-  }
-  const integration = section(mainProcessSource, ' const canActivateOptionalFeed=', ' data.dataFeed=dataFeed.summary();')
-    .split('\n').filter(line => !line.includes('=await import')).join('\n');
-  const {dataFeed, canActivateOptionalFeed} = vm.runInContext(integration + '\n({dataFeed,canActivateOptionalFeed})', context);
   assert.equal(gates.length, 6);
   assert.ok(gates.every(gate => gate === canActivateOptionalFeed));
   assert.equal(canActivateOptionalFeed(), false);
-  context.feedIdle = true;
+  state.feedIdle = true;
   for (const busy of ['updating', 'applyingRunes', 'importingItemSet', 'mutating']) {
-    context[busy] = true;
+    state[busy] = true;
     assert.equal(canActivateOptionalFeed(), false, busy);
-    context[busy] = false;
+    state[busy] = false;
   }
   const activation = dataFeed.activate();
   assert.deepEqual(events, ['generation']);
   primary.resolve(false);
   await activation;
   assert.deepEqual(events.slice(0, 3), ['generation', 'legacy', 'community']);
-  assert.deepEqual(new Set(events.slice(3)), new Set(factories));
+  assert.deepEqual(new Set(events.slice(3)), new Set(factoryNames));
+  assert.match(source('electron/main.cjs'), /const canActivateOptionalFeed=\(\)=>feedIdle&&!updating&&!applyingRunes&&!importingItemSet&&!catalogStore\.isMutating\(\);/);
 });
 
 test('cancel preselection supersedes stage requests awaiting status or the save queue', async () => {

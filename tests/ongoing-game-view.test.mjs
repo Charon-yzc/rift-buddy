@@ -66,7 +66,7 @@ test('teams are retained, champ-select labels do not assume actual side, and are
  // team average is invented across allies and opponents.
  arena.roster.players.forEach((p,i)=>{p.group=Math.floor(i/2)+1;});rendered=ongoingGameView(arena,data);
  assert.equal((rendered.match(/data-ongoing-team="CHERRY-\d+"/g)||[]).length,8);assert.equal((rendered.match(/<h2>斗魂小队 \d+/g)||[]).length,8);
- assert.doesNotMatch(rendered,/is-large|队伍历史分析|历史胜率 <b>/);assert.equal((rendered.match(/--ongoing-cards:2/g)||[]).length,8);
+ assert.doesNotMatch(rendered,/is-large|队伍历史分析|历史胜率 <b>/);assert.equal((rendered.match(/data-ongoing-cards="2"/g)||[]).length,8);
  const css=await readFile(new URL('../src/ongoing-game.css',import.meta.url),'utf8');assert.match(css,/\.ongoing-team-scroll\{[^}]*overflow-x:scroll/);assert.match(css,/width:240px;flex:0 0 240px/);assert.doesNotMatch(css,/100vw|position:fixed/);
 });
 

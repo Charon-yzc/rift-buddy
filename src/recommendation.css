@@ -12,6 +12,7 @@ body.companion-mode {background:var(--rb-bg);color:var(--rb-ink)}
 .companion-shell.recommendation-ui {--accent:var(--rb-accent);--muted:var(--rb-muted);--text:var(--rb-ink);--border:var(--rb-line);background:var(--rb-bg);color:var(--rb-ink)}
 body:has(.recommendation-ui,.recommendation-app) #overlay-root :is(.modal,.drawer,.plan-drawer) {background:var(--rb-panel);border-color:var(--rb-line);color:var(--rb-ink)}
 body:has(.recommendation-ui,.recommendation-app) #overlay-root :is(.modal-header,.modal-footer,.modal-controls,.drawer-header) {border-color:var(--rb-line);background:transparent}
+body:has(.recommendation-ui,.recommendation-app) #overlay-root .drawer>.modal-header {background:var(--rb-panel)}
 body:has(.recommendation-ui,.recommendation-app) #overlay-root :is(input,select,.search-wrap,.champ-option) {background:var(--rb-bg);border-color:var(--rb-line);color:var(--rb-ink)}
 body:has(.recommendation-ui,.recommendation-app) #overlay-root .champ-option:hover {background:var(--rb-tint);border-color:var(--rb-accent)}
 body:has(.recommendation-ui,.recommendation-app) #overlay-root :is(.chip,.btn) {background:var(--rb-raised);border-color:var(--rb-line);color:var(--rb-ink)}
@@ -528,6 +529,8 @@ body:has(.recommendation-ui,.recommendation-app) #overlay-root :is(button,input,
  .recommendation-ui .companion-candidate:has(.candidate-members[data-member-count="5"]) .candidate-members {grid-column:2;grid-row:1;width:100%}
  .recommendation-ui .companion-candidate:has(.candidate-members[data-member-count="5"]) .candidate-actions {grid-column:2;grid-row:2;justify-self:end}
  .recommendation-ui .room-ballot-row:has(.ballot-heroes[data-member-count="5"]) .ballot-row-top {grid-column:1 / -1;grid-row:1}
+ .recommendation-ui .room-ballot-row:has(.ballot-heroes:is([data-member-count="4"],[data-member-count="5"])) .ballot-row-top {flex-wrap:wrap;row-gap:3px}
+ .recommendation-ui .room-ballot-row:has(.ballot-heroes:is([data-member-count="4"],[data-member-count="5"])) .ballot-proposers {flex:1 0 100%;width:100%;max-height:18px;-webkit-line-clamp:1}
  .recommendation-ui .room-ballot-row:has(.ballot-heroes[data-member-count="5"]) .ballot-row-actions {grid-column:2;grid-row:2}
  .recommendation-ui .room-ballot-row:has(.ballot-heroes[data-member-count="5"]) .ballot-row-detail {grid-column:1;grid-row:2;flex-wrap:wrap}
 }

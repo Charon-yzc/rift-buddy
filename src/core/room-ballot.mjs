@@ -1,6 +1,6 @@
 import {proposalKey,ballotVotes} from './room.mjs';
 import {CROSS_SYNERGIES,RULES_PATCH,RULES_VERSION} from './rules.mjs';
-import {analyzeTeam,selectedCatalogCombo,currentCombo} from './recommend.mjs';
+import {analyzeTeam,selectedCatalogCombo,currentCombo} from './team-analysis.mjs';
 import {communityRecommendation} from './recommendation-community.mjs';
 import {createCooperationGraph} from './cooperation.mjs';
 import {compositionFit} from './composition-fit.mjs';

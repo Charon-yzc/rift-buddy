@@ -6,7 +6,10 @@ import vm from 'node:vm';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {EventEmitter} from 'node:events';
+import {createRequire} from 'node:module';
 import * as placement from '../src/core/window-placement.mjs';
+const require=createRequire(import.meta.url);
+const {createIpcGuard,createDialogHelpers}=require('../electron/kernel/ipc-guard.cjs');
 const source=await fs.readFile(new URL('../electron/main.cjs',import.meta.url),'utf8');
 const bootWindowLine=source.split('\n').find(line=>line.trim().startsWith('Menu.setApplicationMenu(null);'));
 assert(bootWindowLine);
@@ -21,7 +24,7 @@ function fixture(){
  }
  const peek={folded:false,unfold(){this.folded=false;},destroy(){this.folded=false;}};
  const c=vm.createContext({win:undefined,data:{champions:[]},state:{preferences:{}},rendererReady:false,mainBootReady:false,mainDismissed:false,mainExplicitInGame:false,quitting:false,
-  root:'D:/fixture',__dirname:'D:/fixture/electron',path,pathToFileURL,process:{env:{}},BrowserWindow:Window,mainRequests:new Map(),companion:null,inGame:()=>false,observedWindows:null,observedAt:0,OBSERVATION_MAX_AGE_MS:5000,mainPeek:peek,mainRelease:{cancel(){},activity(){},request(){}},diagnostic(){},latestClient:{connected:false,phase:'Offline'},
+  root:'D:/fixture',__dirname:'D:/fixture/electron',path,pathToFileURL,process:{env:{}},BrowserWindow:Window,mainRequests:new Map(),companion:null,inGame:()=>false,observedWindows:null,observedAt:0,OBSERVATION_MAX_AGE_MS:5000,mainPeek:peek,mainRelease:{cancel(){},activity(){},request(){}},diagnostic(){},latestClient:{connected:false,phase:'Offline'},createIpcGuard,createDialogHelpers,dialog:{},
   screen:{getPrimaryDisplay:()=>({bounds:{x:0,y:0,width:1920,height:1080}}),getDisplayMatching:()=>({workArea:{x:0,y:0,width:1920,height:1080}})},require:()=>placement,app:{on:(name,fn)=>events.set(name,fn)},ipcMain:{handle:(name,fn)=>ipc.set(name,fn)},Menu:{setApplicationMenu(){}}
  });
  const start=source.indexOf('function showMainWindow(){'),end=source.indexOf('async function boot(){');assert(start>=0&&end>start);

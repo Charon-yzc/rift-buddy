@@ -49,8 +49,8 @@ const summary=historySummaryView;
 const OBJECTIVES={baron:'大龙',dragon:'小龙',tower:'防御塔',inhibitor:'水晶',riftHerald:'先锋',horde:'巢虫',atakhan:'厄塔汗'};
 const total=(players,key)=>players.length&&players.every(p=>Number.isFinite(p[key]))?players.reduce((sum,p)=>sum+p[key],0):null;
 function damageCell(p,game,key){
- const value=p[key],max=Math.max(1,...game.participants.map(player=>player[key]).filter(Number.isFinite));
- return `<div class="history-damage-cell" ${historyTipAttributes(key==='damage'?'damage':'taken',p.id,context(p,game))}><span>${num(value)}</span><div class="history-stat-bar" aria-hidden="true"><i style="width:${Number.isFinite(value)?value/max*100:0}%"></i></div></div>`;
+ const value=p[key],max=Math.max(1,...game.participants.map(player=>player[key]).filter(Number.isFinite)),width=Math.max(0,Math.min(100,Number.isFinite(value)?value/max*100:0));
+ return `<div class="history-damage-cell" ${historyTipAttributes(key==='damage'?'damage':'taken',p.id,context(p,game))}><span>${num(value)}</span><div class="history-stat-bar" aria-hidden="true"><svg class="history-stat-fill" viewBox="0 0 100 5" preserveAspectRatio="none" aria-hidden="true"><rect width="${width.toFixed(2)}" height="5" rx="2" fill="currentColor"/></svg></div></div>`;
 }
 export function historyMatchSummaryView(data,d){
  const game=d.game;

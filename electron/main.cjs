@@ -15,6 +15,10 @@ let saveTask=Promise.resolve();
 let stateRevision=0,dataRevision=0,latestNoticeOperation=null,selectionWriteRevision=0;
 const {createPreparationLedger,preservePreparationResult}=require('./preparation-ledger.cjs');
 const {shouldRequestElevatedRead,shouldWakeClientRead,OBSERVATION_MAX_AGE_MS}=require('./elevated-read-gate.cjs');
+const {mergeSavedFields,mergeSavedPreparations}=require('./kernel/state-merge.cjs');
+const {createIpcGuard,createDialogHelpers}=require('./kernel/ipc-guard.cjs');
+const {createWindowSourceTracker}=require('./kernel/window-source-tracker.cjs');
+const {createOptionalFeedCoordinator}=require('./kernel/optional-feeds.cjs');
 const preparationLedger=createPreparationLedger();
 const sharedDataFields=new Map();
 function appWindows(){return [win,companion?.getWindow()].filter(w=>w&&!w.isDestroyed());}
@@ -39,48 +43,6 @@ const mainRequests=new Map(),inGame=()=>latestClient.connected&&['GameStart','In
 const shouldHideMainForGame=()=>{const age=Date.now()-observedAt;return inGame()||!latestClient.connected&&!!observedWindows?.game&&age>=0&&age<OBSERVATION_MAX_AGE_MS;};
 const mainRelease=require('./main-window-release.cjs')({getWindow:()=>win,canRelease:()=>shouldHideMainForGame()&&!mainExplicitInGame&&!!tray&&!quitting,isBusy:window=>!!mainRequests.get(window.webContents.id)||applyingRunes||importingItemSet||updating,getSaveTask:()=>saveTask,release:window=>{rendererReady=false;diagnostic('released hidden main renderer for game');window.destroy();},diagnostic});
 let synchronizeSavedState=()=>{},observeRoomPreferences=()=>{};
-function mergeSavedFields(current,previous,next,message){
- const merged={...current};for(const field of new Set([...Object.keys(previous),...Object.keys(next)])){if(isDeepStrictEqual(next[field],previous[field]))continue;if(!isDeepStrictEqual(current[field],previous[field])&&!isDeepStrictEqual(current[field],next[field]))throw Error(message);if(next[field]===undefined)delete merged[field];else merged[field]=next[field];}return merged;
-}
-function mergeSavedPreparations(before,next,current,{preparationIdentity,validatePreparation,PREPARATION_LIMIT}){
- const firstById=values=>{
-  const index=new Map();
-  for(const value of values){
-   const identity=preparationIdentity(value);
-   if(!index.has(identity))index.set(identity,value);
-  }
-  return index;
- };
- const beforeById=firstById(before),nextById=firstById(next),currentById=new Map();
- const positionsById=new Map(),entries=new Map();
- let position=0,modified=false;
- for(const value of current){
-  const identity=preparationIdentity(value);
-  if(!currentById.has(identity))currentById.set(identity,value);
-  if(!positionsById.has(identity))positionsById.set(identity,[]);
-  positionsById.get(identity).push(position);
-  entries.set(position++,value);
- }
- // Advance one cursor across the original entries and appended changes.
- const oldest=entries.keys(),message='这位英雄的配置同时发生变化，请刷新后重新保存',same=isDeepStrictEqual;
- for(const identity of new Set([...beforeById.keys(),...nextById.keys()])){
-  const previous=beforeById.get(identity),changed=nextById.get(identity);
-  if(same(previous,changed))continue;
-  const accepted=currentById.get(identity);
-  if((!changed||!accepted)&&!same(accepted,previous)&&!same(accepted,changed))throw Error(message);
-  const value=changed&&validatePreparation(accepted?mergeSavedFields(accepted,previous||{},changed,message):changed);
-  const key=value?preparationIdentity(value):identity;
-  for(const index of positionsById.get(key)||[])entries.delete(index);
-  positionsById.delete(key);
-  if(value){
-   positionsById.set(key,[position]);
-   entries.set(position++,value);
-   while(entries.size>PREPARATION_LIMIT)entries.delete(oldest.next().value);
-  }
-  modified=true;
- }
- return modified?[...entries.values()]:current;
-}
 function saveCurrentState(update,exclude,onCommitted){
  saveTask=saveTask.catch(()=>{}).then(async()=>{const snapshot=structuredClone(update?update(structuredClone(state)):state);await storage.saveState(storeRoot,snapshot);const previous=state.preferences;state=snapshot;observeRoomPreferences(previous,state.preferences);if(onCommitted)onCommitted(state);synchronizeSavedState(previous);publishWindows('state-update',{state,revision:++stateRevision},exclude);return state;});return saveTask;
 }
@@ -123,36 +85,8 @@ function createWindow({automatic=false}={}){
  window.on('close',()=>{if(!quitting)mainDismissed=true;});
  window.on('closed',()=>{mainRequests.delete(windowId);if(win===window){mainPeek.destroy();win=null;rendererReady=false;}});
 }
-const guard=(name,handler,withContext=false)=>ipcMain.handle(name,async(event,...args)=>{
- const sender=appWindows().find(window=>event.sender===window.webContents&&event.senderFrame===window.webContents.mainFrame);
- if(!sender)throw new Error('不允许此操作');
- const context={surface:sender===win?'main':'companion',window:sender,sender:event.sender};
- const id=sender.webContents.id;if(context.surface==='main'){mainRequests.set(id,(mainRequests.get(id)||0)+1);mainRelease.activity(sender);}
- try{return await (withContext?handler(...args,context):handler(...args));}
- finally{
-  if(context.surface==='main'){
-   const remaining=(mainRequests.get(id)||1)-1;
-   if(remaining)mainRequests.set(id,remaining);else mainRequests.delete(id);
-   mainRelease.activity(sender);
-   // Electron serializes the reply after this handler settles.
-   const afterReply=()=>{if(!sender.isDestroyed()&&sender===win)mainRelease.activity(sender);};
-   globalThis.setImmediate?.(afterReply);
-   if(name==='bootstrap'||name==='data-snapshot')globalThis.setTimeout?.(afterReply,0)?.unref?.();
-  }
- }
-});
-const dialogParent=(senderWin=null)=>{
- if(senderWin&&!senderWin.isDestroyed()&&senderWin.isVisible())return senderWin;
- return win&&!win.isDestroyed()&&win.isVisible()?win:null;
-};
-const openDialog=(options,senderWin)=>{
- const parent=dialogParent(senderWin);
- return parent?dialog.showOpenDialog(parent,options):dialog.showOpenDialog(options);
-};
-const saveDialog=(options,senderWin)=>{
- const parent=dialogParent(senderWin);
- return parent?dialog.showSaveDialog(parent,options):dialog.showSaveDialog(options);
-};
+const guard=createIpcGuard({ipcMain,appWindows,getMainWindow:()=>win,mainRequests,mainRelease});
+const {dialogParent,openDialog,saveDialog}=createDialogHelpers({dialog,getMainWindow:()=>win});
 async function boot(){
  diagnostic('boot');
  [dataService,storage,lcu]=await Promise.all([import('../services/data.mjs'),import('../services/storage.mjs'),import('../services/lcu.mjs')]);
@@ -262,19 +196,7 @@ async function boot(){
  const opponentCache=createOpponentBuildCache({root:path.join(storeRoot,'data'),getData:()=>data});
  const refreshOpponentBuild=refreshReference(opponentCache,['opponentBuildSources']);
  const {selectBuildSource,buildSourcePendingKey,normalizeBuildSource,requireBuildSource}=await import('../src/core/build-source.mjs');
- const windowSources=new WeakMap();
- const noteWindowSource=(sender,source,epoch,{saveFallback=false}={})=>{
-  const selected=requireBuildSource(source);let entry=windowSources.get(sender);
-  if(epoch!==undefined&&(!Number.isSafeInteger(epoch)||epoch<0))throw Error('配置来源状态格式不正确');
-  if(entry?.helperLocked&&(epoch!==undefined&&epoch!==entry.epoch||!isDeepStrictEqual(entry.source,selected)))throw Error('连接助手正在应用该窗口的配置，请完成后再切换来源');
-  if(!entry){entry={source:selected,epoch:epoch??0,destroyed:false};windowSources.set(sender,entry);const invalidate=()=>{entry.destroyed=true;windowSources.delete(sender);};const onNavigation=(_event,_url,inPlace,mainFrame)=>{if(mainFrame&&!inPlace){invalidate();sender.removeListener('did-start-navigation',onNavigation);}};sender.on('did-start-navigation',onNavigation);sender.once('destroyed',invalidate);}
-  else if(epoch===undefined){if(!isDeepStrictEqual(entry.source,selected)){if(!saveFallback)throw Error('配置来源已变化，请重新选择');entry.source=selected;entry.epoch++;}}
-  else if(epoch<entry.epoch||epoch===entry.epoch&&!isDeepStrictEqual(entry.source,selected))throw Error('配置来源已变化，请重新选择');
-  else if(epoch>entry.epoch){entry.source=selected;entry.epoch=epoch;}
-  return {sender,entry,epoch:entry.epoch};
- };
- const sourceBindingCurrent=binding=>!!binding&&!binding.entry.destroyed&&binding.entry.epoch===binding.epoch;
- const setHelperSourceLock=(binding,locked,source)=>{if(!binding)return;if(locked)binding.entry.helperLocked=true;else delete binding.entry.helperLocked;if(!binding.entry.destroyed)try{binding.sender.send('build-source-lock',locked?{locked:true,source:requireBuildSource(source)}:{locked:false});}catch{}};
+ const {windowSources,noteWindowSource,sourceBindingCurrent,setHelperSourceLock}=createWindowSourceTracker({requireBuildSource});
  guard('note-build-source',(value,{sender})=>{noteWindowSource(sender,value?.source,value?.epoch);return true;},true);
  const guideFeatureSignature=()=>JSON.stringify(['guideEconomy','guideEquipment','guideSkills','guideJungle'].map(key=>state.preferences[key]!==false));let lastGuideFeatures=guideFeatureSignature();
  synchronizeSavedState=previous=>{if((previous?.ongoing?.streamer===true)!==(state.preferences?.ongoing?.streamer===true))postgame?.refreshPrivacy();if(JSON.stringify(data.buildSource)!==JSON.stringify(normalizeBuildSource(state.preferences.buildSource))){selectBuildSource(data,state.preferences.buildSource);refreshCatalogAvailability();publishData(['buildSource','builds','catalogInfo']);}if(state.preferences.autoLive===false)latestLive=null;roomUsagePublisher?.sync();postgameLifecycle?.observe();const signature=guideFeatureSignature();if(signature!==lastGuideFeatures){lastGuideFeatures=signature;guide?.publish();}};
@@ -321,24 +243,17 @@ async function boot(){
  publishCommunity(communityFeed.summary());
  const canActivateOptionalFeed=()=>feedIdle&&!updating&&!applyingRunes&&!importingItemSet&&!catalogStore.isMutating();
  const {createHexRankingsCache}=await import('../services/hex-rankings-feed.mjs');
- const hexRankingsCache=createHexRankingsCache({root:path.join(storeRoot,'data'),getData:()=>data,canActivate:canActivateOptionalFeed,onUpdate:()=>publishData(['hexRankings','hexRankingsSource'])});
  const {createHexItemsFeedSync}=await import('../services/hex-items-feed.mjs');
- const hexItemsFeedSync=createHexItemsFeedSync({root:path.join(storeRoot,'data'),getData:()=>data,canActivate:canActivateOptionalFeed,onUpdate:()=>publishData(['hexItemStats'])});
  const {createCommunityRadarFeedSync}=await import('../services/community-radar-feed.mjs');
- const communityRadarFeedSync=createCommunityRadarFeedSync({root:path.join(storeRoot,'data'),getData:()=>data,canActivate:canActivateOptionalFeed,onUpdate:()=>publishData(['communityRadar'])});
  const {createPairsFeedSync}=await import('../services/pairs-feed.mjs');
- const pairsFeedSync=createPairsFeedSync({root:path.join(storeRoot,'data'),getData:()=>data,canActivate:canActivateOptionalFeed,onUpdate:()=>publishData(['pairStatistics'])});
  const {createAbilitiesFeedSync}=await import('../services/abilities-feed.mjs');
- const abilitiesFeedSync=createAbilitiesFeedSync({root:path.join(storeRoot,'data'),getData:()=>data,canActivate:canActivateOptionalFeed,onUpdate:()=>publishData(['abilityReference'])});
  const {createExtraBuildsFeedSync}=await import('../services/extra-builds-feed.mjs');
- const extraBuildsFeedSync=createExtraBuildsFeedSync({root:path.join(storeRoot,'data'),getData:()=>data,canActivate:canActivateOptionalFeed,onUpdate:()=>publishData(['buildSources','builds'])});
- const checkStructuredStatistics=async options=>{const info=await generation.check(options);return !generation.hasAccepted()&&info.phase==='offline'&&legacyFeed?legacyFeed.check(options):info;};
- const dataFeed={summary:()=>!generation.hasAccepted()&&['idle','offline'].includes(generation.summary().phase)?legacyFeed?.summary()||generation.summary():generation.summary(),
-  check:async options=>{const [info]=await Promise.all([checkStructuredStatistics(options),communityFeed.check(options),hexRankingsCache.check(options).catch(()=>null),hexItemsFeedSync.check(options).catch(()=>null),communityRadarFeedSync.check(options).catch(()=>null),pairsFeedSync.check(options).catch(()=>null),extraBuildsFeedSync.check(options).catch(()=>null),abilitiesFeedSync.check(options).catch(()=>null)]);return info;},
-  activate:async()=>{
-   await generation.activate();if(!generation.hasAccepted()&&generation.summary().phase!=='pending')legacyFeed?.activate();communityFeed.activate();
-   await Promise.all([hexRankingsCache.flushPending?.(),hexItemsFeedSync.flushPending?.(),communityRadarFeedSync.flushPending?.(),pairsFeedSync.flushPending?.(),extraBuildsFeedSync.flushPending?.(),abilitiesFeedSync.flushPending?.()].map(task=>task?.catch(()=>null)));
-  }};
+ const optionalFeeds=createOptionalFeedCoordinator({
+  dataRoot:path.join(storeRoot,'data'),getData:()=>data,canActivate:canActivateOptionalFeed,publishData,
+  factories:{createHexRankingsCache,createHexItemsFeedSync,createCommunityRadarFeedSync,createPairsFeedSync,createAbilitiesFeedSync,createExtraBuildsFeedSync},
+  generation,legacyFeed,communityFeed,
+ });
+ const {dataFeed}=optionalFeeds;
  data.dataFeed=dataFeed.summary();
  for(const [key,value] of Object.entries(data))sharedDataFields.set(key,value);
  const buildCache=createBuildCache({root:path.join(storeRoot,'data'),getData:()=>data});
@@ -633,12 +548,7 @@ async function boot(){
  };
  afterBaseChange=()=>{
   refreshPreparedBuild();
-  hexRankingsCache.check({force:true}).catch(()=>null);
-  hexItemsFeedSync.check({force:true}).catch(()=>null);
-  communityRadarFeedSync.check({force:true}).catch(()=>null);
-  pairsFeedSync.check({force:true}).catch(()=>null);
-  extraBuildsFeedSync.check({force:true}).catch(()=>null);
-  abilitiesFeedSync.check({force:true}).catch(()=>null);
+  optionalFeeds.forceCheckOptional();
  };
  const resetHexGuideRound=(current,expected)=>{
   const record=hexGuideRecord(current?.selection);if(!record)return;

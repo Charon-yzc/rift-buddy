@@ -542,3 +542,9 @@ body.postgame-body {
 .postgame-player-kda {font-size:10px;}
 .postgame-score-detail {bottom:auto;top:calc(100% + 8px);}
 .postgame-player-row:nth-last-child(-n+2) .postgame-score-detail {top:auto;bottom:calc(100% + 8px);}
+@media (max-height: 520px) {
+  .postgame-content {overflow-y:auto;scrollbar-width:thin;}
+}
+@media (forced-colors: active) {
+  .postgame-shell,.postgame-team-card,.postgame-btn,.postgame-score-detail {border:1px solid CanvasText;}
+}

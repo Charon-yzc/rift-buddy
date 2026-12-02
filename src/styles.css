@@ -391,3 +391,19 @@ label.role-substitutes{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 }
 .bp-slot-alternative .bp-local-portrait>.portrait{display:block;width:100%;height:auto;aspect-ratio:1}
 .roster-display[data-id]~.bp-slot-alternative .bp-local-portrait{display:none}
+/* Strict CSP utility rules replacing legacy inline style attributes. */
+.app-update-actions{display:flex;gap:9px;flex-wrap:wrap}
+.app-update-location{min-width:0}
+.app-update-directory,.state-recovery-path{overflow-wrap:anywhere}
+.app-update-progress{width:100%}
+.history-streamer-filters{border:0;padding:0;min-width:0}
+.augment-rarity{font-size:10px}
+.champ-summary-badge{margin-top:7px}
+.skill-priority-row{margin-top:16px}
+.modal.augment-modal{width:530px}
+.modal.move-slot-modal{width:470px}
+.modal.assign-import-modal{width:430px}
+.pre-line{white-space:pre-line}
+[data-build-source-controls]{display:flex;flex-wrap:wrap;gap:8px;align-items:end}
+.favorite-card-head{display:flex;justify-content:space-between}
+.favorite-card-heroes{display:flex;gap:8px;margin-top:12px}

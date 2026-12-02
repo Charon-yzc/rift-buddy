@@ -14,9 +14,14 @@
 .theme-option:hover {border-color:var(--rb-accent);background:var(--rb-raised)}
 .theme-option.active {border-color:var(--rb-accent);box-shadow:inset 0 0 0 1px var(--rb-accent);background:var(--rb-tint)}
 .theme-swatches {display:flex;gap:4px;pointer-events:none}
-.theme-swatches i {display:block;width:16px;height:12px;border:1px solid #ffffff28;border-radius:3px}
+.theme-swatches i,.theme-swatches .theme-swatch {display:block;width:16px;height:12px;border:1px solid #ffffff28;border-radius:3px;overflow:hidden}
 .theme-other {margin-top:14px}
 .theme-other>summary {padding:8px 0;color:var(--rb-muted);font-size:var(--ui-small);cursor:pointer}
 @media(max-width:360px){.theme-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.theme-option{padding:10px 8px}}
 @media(prefers-reduced-motion:no-preference){.theme-option{transition:background-color .12s ease,border-color .12s ease}}
 :root[data-theme] .augment-card{background:var(--rb-panel);border-color:var(--rb-line);color:var(--rb-ink)}:root[data-theme] .augment-card:hover{background:var(--rb-raised);border-color:var(--rb-accent)}:root[data-theme] .augment-card.selected{border-color:var(--rb-accent)}:root[data-theme] .augment-card :is(p,.augment-footer){color:var(--rb-muted)}
+@media (forced-colors: active) {
+  :root[data-theme] :is(.panel,.modal,.drawer,.btn,.theme-option,.augment-card,.room-ballot-row,.companion-candidate) {border:1px solid CanvasText}
+  :root[data-theme] :is(.theme-option.active,.btn.primary,.sidebar-nav-item[aria-current=page],.item-reference-tile.active) {border:2px solid Highlight;forced-color-adjust:auto}
+  :root[data-theme] :is(button,input,select,summary,a):focus-visible {outline:2px solid Highlight;outline-offset:2px}
+}

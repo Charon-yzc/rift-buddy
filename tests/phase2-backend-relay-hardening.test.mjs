@@ -301,26 +301,27 @@ test('LCU outbound text and pong share a bounded queue and close has a deadline'
 });
 
 test('main IPC renews the release window after reply serialization only for the current main window', async () => {
-  const source = await fs.readFile(new URL('../electron/main.cjs', import.meta.url), 'utf8');
-  const start = source.indexOf('const guard='), end = source.indexOf('const dialogParent=', start);
-  assert.ok(start >= 0 && end > start);
+  const {createRequire} = await import('node:module');
+  const {createIpcGuard} = createRequire(import.meta.url)('../electron/kernel/ipc-guard.cjs');
   const window = id => ({webContents: {id, mainFrame: {}}, destroyed: false, isDestroyed() { return this.destroyed; }});
   const main = window(1), companion = window(2);
+  let currentMain = main;
   const handlers = new Map(), mainRequests = new Map(), activity = [], immediates = [], timers = [];
   let now = 0;
-  const context = vm.createContext({
-    win: main, appWindows: () => [main, companion], mainRequests,
+  const guard = createIpcGuard({
     ipcMain: {handle: (name, handler) => handlers.set(name, handler)},
+    appWindows: () => [main, companion],
+    getMainWindow: () => currentMain,
+    mainRequests,
     mainRelease: {activity: sender => activity.push({sender, now, busy: mainRequests.has(sender.webContents.id)})},
-    setImmediate: callback => immediates.push(callback),
-    setTimeout(callback, delay) {
+    scheduleImmediate: callback => immediates.push(callback),
+    scheduleTimeout(callback, delay) {
       assert.equal(delay, 0);
       const timer = {callback, detached: false, unref() { this.detached = true; }};
       timers.push(timer);
       return timer;
     },
   });
-  const guard = vm.runInContext(source.slice(start, end) + 'guard', context);
   const invoke = (name, sender) => handlers.get(name)({sender: sender.webContents, senderFrame: sender.webContents.mainFrame});
   for (const name of ['bootstrap', 'data-snapshot', 'window-info']) {
     guard(name, () => name);
@@ -345,10 +346,10 @@ test('main IPC renews the release window after reply serialization only for the 
   assert.equal(await invoke('bootstrap', companion), 'bootstrap');
   assert.deepEqual([activity.length, immediates.length, timers.length], [0, 0, 0]);
   for (const replaced of [true, false]) {
-    context.win = main;
+    currentMain = main;
     main.destroyed = false;
     await invoke('bootstrap', main);
-    if (replaced) context.win = window(3);
+    if (replaced) currentMain = window(3);
     else main.destroyed = true;
     const before = activity.length;
     immediates.shift()();
