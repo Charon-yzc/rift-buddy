@@ -15,7 +15,7 @@ import tls from 'node:tls';
 import {randomInt} from 'node:crypto';
 import {StringDecoder} from 'node:string_decoder';
 import {
- ROOM_PROTOCOL,PACKED_STATES_VERSION,MAX_FRAME,makeRoomCode,validRoomCode,validPin,
+ ROOM_PROTOCOL,PACKED_STATES_VERSION,MAX_FRAME,makeRoomCode,validRoomCode,validPin,makeMemberId,
  encodeDiscovery,decodeDiscovery,
  encodeFrame,splitFrames,decodeFrame,
  validateHello,validateWelcome,sanitizeShare,validateLeave,validateJoin,sanitizeNick,ballotVotes,
@@ -85,7 +85,7 @@ function publicRelayRecords(addresses){
 }
 
 // One member as the UI sees it: online status plus the latest sanitized share.
-const memberView=({nick,share,packedStates})=>({nick,online:true,share:share||null,packedStates:packedStates===true});
+const memberView=({nick,memberId=null,share,packedStates})=>({nick,...(memberId?{memberId}:{}),online:true,share:share||null,packedStates:packedStates===true});
 const needsPacked=frame=>Buffer.byteLength(JSON.stringify(frame))+1>MAX_FRAME;
 const shareBody=share=>({lineup:share.lineup,pick:share.pick,at:share.at,...(share.mode!==undefined?{mode:share.mode}:{}),...(share.configurations!==undefined?{configurations:share.configurations}:{}),...(share.strategy?{strategy:share.strategy}:{}),...(share.ballot?{ballot:share.ballot}:{}),...(share.intent?{intent:share.intent}:{}),...(share.championUsage!==undefined?{championUsage:share.championUsage}:{})});
 const send=(socket,frame)=>{const line=encodeFrame(frame);if(!line)return false;if(socket.destroyed)return false;if(socket.writableLength>MAX_FRAME*8){socket.destroy();return false;}try{socket.write(line);return true;}catch{socket.destroy();return false;}};
@@ -96,7 +96,7 @@ export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>
  const display=sanitizeNick(nick);
  if(!display)throw Error('昵称格式不正确');
  nick=display;
- let mode='idle',room=null,pin=null,port=null;
+ let mode='idle',room=null,pin=null,port=null,ownMemberId=null;
  let server=null,announceSocket=null,announceTimer=null;
  const guests=new Map(); // host: socket -> {nick,share}; client: 'nick:'+nick -> {nick,share}
  const waiting=new Set(); // host: accepted sockets that have not completed the handshake
@@ -122,7 +122,7 @@ export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>
 
  const emit=()=>{try{onUpdate(snapshot());}catch{}};
  function snapshot(){
-  const members=[{nick:transport==='relay'?relayActiveNick:nick,online:true,share:ownShare,self:true,packedStates:true}];
+  const members=[{nick:transport==='relay'?relayActiveNick:nick,...(ownMemberId?{memberId:ownMemberId}:{}),online:true,share:ownShare,self:true,packedStates:true}];
   for(const g of guests.values())members.push({...memberView(g),self:false});
   return {mode,transport,link:relayLink,ballots,multiVotes,adoptions,packedStates,championUsage,...(warning?{warning}:{}),room,pin:mode==='host'?pin:null,host:mode==='host'?null:upstream?.host||null,port,relayUrl,members};
  }
@@ -143,7 +143,7 @@ export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>
     const socket=relaySocket;relaySocket=null;
     stopSocketTimers(socket);
     if(graceful&&socket.readyState===1){
-     try{socket.send(encodeFrame({kind:'leave',v:ROOM_PROTOCOL,from:relayActiveNick}).slice(0,-1));socket.close(1000,'主动离开');}catch{}
+     try{socket.send(encodeFrame({kind:'leave',v:ROOM_PROTOCOL,from:relayActiveNick,...(ownMemberId?{memberId:ownMemberId}:{})}).slice(0,-1));socket.close(1000,'主动离开');}catch{}
     }else try{socket.close();}catch{}
    }
   if(upstream){
@@ -156,7 +156,7 @@ export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>
    }else try{socket.destroy();}catch{}
    upstream=null;
   }
-  guests.clear();ownShare=null;ballots=false;multiVotes=false;adoptions=false;packedStates=false;championUsage=false;warning='';room=null;pin=null;port=null;mode='idle';transport=null;relayUrl=null;relayLink='idle';relayPinHash=null;relayActiveNick=nick;relayRenamed=false;relayFailures=0;relayStopped=false;
+  guests.clear();ownShare=null;ownMemberId=null;ballots=false;multiVotes=false;adoptions=false;packedStates=false;championUsage=false;warning='';room=null;pin=null;port=null;mode='idle';transport=null;relayUrl=null;relayLink='idle';relayPinHash=null;relayActiveNick=nick;relayRenamed=false;relayFailures=0;relayStopped=false;
  }
 
  function broadcast(frame,except){
@@ -174,7 +174,7 @@ export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>
   socket.setKeepAlive(true,15000);
   socket.on('error',()=>{});
   const remote=socket.remoteAddress||'';
-  const nickTaken=value=>value===nick||[...guests.values()].some(g=>g.nick===value);
+  const nickTaken=(value,memberId)=>value===nick||(memberId&&memberId===ownMemberId)||[...guests.values()].some(g=>g.nick===value||(memberId&&g.memberId===memberId));
   socket.on('close',()=>{
    clearTimeout(handshakeTimer);
    decoder.end();
@@ -182,7 +182,7 @@ export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>
    const guest=guests.get(socket);
    if(!guest)return;
    guests.delete(socket);
-   broadcast({kind:'leave',v:ROOM_PROTOCOL,from:guest.nick});
+   broadcast({kind:'leave',v:ROOM_PROTOCOL,from:guest.nick,...(guest.memberId?{memberId:guest.memberId}:{})});
    emit();
   });
   socket.on('data',chunk=>{
@@ -196,32 +196,39 @@ export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>
     if(!frame)continue;
     if(!hello){
      const handshake=validateHello(frame);
-     if(!handshake||handshake.room!==room||handshake.pin!==pin||nickTaken(handshake.nick)){dead=true;noteFailure(remote);socket.destroy();return;}
+     if(!handshake||handshake.room!==room||handshake.pin!==pin||nickTaken(handshake.nick,handshake.memberId)){dead=true;noteFailure(remote);socket.destroy();return;}
      if(guests.size>=MAX_MEMBERS-1){dead=true;socket.destroy();return;}
      clearTimeout(handshakeTimer);failures.delete(remote);
      waiting.delete(socket);
-     const large=(share,from=nick)=>share&&needsPacked({kind:'state',v:ROOM_PROTOCOL,from,...shareBody(share)});
-     if(handshake.packedStates!==PACKED_STATES_VERSION&&(large(ownShare)||[...guests.values()].some(g=>large(g.share,g.nick)))){dead=true;socket.end();return;}
+     const large=(share,from=nick,memberId=ownMemberId)=>share&&needsPacked({kind:'state',v:ROOM_PROTOCOL,from,...(memberId?{memberId}:{}),...shareBody(share)});
+     if(handshake.packedStates!==PACKED_STATES_VERSION&&(large(ownShare,nick,ownMemberId)||[...guests.values()].some(g=>large(g.share,g.nick,g.memberId)))){dead=true;socket.end();return;}
      hello=handshake;
-     guests.set(socket,{nick:handshake.nick,share:null,packedStates:handshake.packedStates===PACKED_STATES_VERSION});
-     const memberList=[{nick,packedStates:PACKED_STATES_VERSION},...[...guests.values()].map(g=>({nick:g.nick,...(g.packedStates?{packedStates:PACKED_STATES_VERSION}:{})}))];
+     guests.set(socket,{nick:handshake.nick,memberId:handshake.memberId||null,share:null,packedStates:handshake.packedStates===PACKED_STATES_VERSION});
+     const memberList=[{nick,...(ownMemberId?{memberId:ownMemberId}:{}),packedStates:PACKED_STATES_VERSION},...[...guests.values()].map(g=>({nick:g.nick,...(g.memberId?{memberId:g.memberId}:{}),...(g.packedStates?{packedStates:PACKED_STATES_VERSION}:{})}))];
      send(socket,{kind:'welcome',v:ROOM_PROTOCOL,room,members:memberList,ballots:1,multiVotes:1,adoptions:1,packedStates:PACKED_STATES_VERSION,championUsage:CHAMPION_USAGE_VERSION});
      // Catch the newcomer up with the current table, then send the host's own
      // share. Writers only ever receive frames from other members.
-     for(const g of guests.values())if(g.share)send(socket,{kind:'state',v:ROOM_PROTOCOL,from:g.nick,...shareBody(g.share)});
-     send(socket,{kind:'state',v:ROOM_PROTOCOL,from:nick,...(ownShare?shareBody(ownShare):{lineup:[],pick:null,at:now()})});
-     broadcast({kind:'join',v:ROOM_PROTOCOL,from:hello.nick,...(hello.packedStates===PACKED_STATES_VERSION?{packedStates:PACKED_STATES_VERSION}:{})},socket);
+     for(const g of guests.values())if(g.share)send(socket,{kind:'state',v:ROOM_PROTOCOL,from:g.nick,...(g.memberId?{memberId:g.memberId}:{}),...shareBody(g.share)});
+     send(socket,{kind:'state',v:ROOM_PROTOCOL,from:nick,...(ownMemberId?{memberId:ownMemberId}:{}),...(ownShare?shareBody(ownShare):{lineup:[],pick:null,at:now()})});
+     broadcast({kind:'join',v:ROOM_PROTOCOL,from:hello.nick,...(hello.memberId?{memberId:hello.memberId}:{}),...(hello.packedStates===PACKED_STATES_VERSION?{packedStates:PACKED_STATES_VERSION}:{})},socket);
      emit();
      continue;
     }
     const share=sanitizeShare(frame);
     if(share){
      const guest=guests.get(socket);
-     if(guest&&share.from===guest.nick){if(needsPacked(share)&&[...guests.values()].some(g=>!g.packedStates)){dead=true;socket.end();return;}guest.share=shareBody(share);broadcast(share,socket);emit();}
+     const memberIdOk=!guest?.memberId?(share.memberId===undefined):(!share.memberId||share.memberId===guest.memberId);
+     if(guest&&share.from===guest.nick&&memberIdOk){
+      const outbound=guest.memberId&&!share.memberId?{...share,memberId:guest.memberId}:share;
+      if(needsPacked(outbound)&&[...guests.values()].some(g=>!g.packedStates)){dead=true;socket.end();return;}
+      guest.share=shareBody(outbound);broadcast(outbound,socket);emit();
+     }
      continue;
     }
     const leave=validateLeave(frame);
-    if(leave&&guests.get(socket)?.nick===leave.from){dead=true;socket.end();return;}
+    const leaveGuest=guests.get(socket);
+    const leaveMemberOk=!leaveGuest?.memberId?(leave?.memberId===undefined):(!leave?.memberId||leave.memberId===leaveGuest.memberId);
+    if(leave&&leaveGuest?.nick===leave.from&&leaveMemberOk){dead=true;socket.end();return;}
    }
   });
  }
@@ -230,7 +237,7 @@ export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>
  async function host({code}={}){
   if(mode!=='idle')throw Error('请先离开当前房间');
   if(code!==undefined&&!validRoomCode(code))throw Error('房间码格式不正确');
-  room=code===undefined?secureCode():String(code);pin=secureCode();mode='host';ballots=true;multiVotes=true;adoptions=true;packedStates=true;championUsage=true;transport='lan';
+  room=code===undefined?secureCode():String(code);pin=secureCode();ownMemberId=makeMemberId();mode='host';ballots=true;multiVotes=true;adoptions=true;packedStates=true;championUsage=true;transport='lan';
   server=net.createServer(socket=>{
    // Every accepted socket needs an error listener from the first tick: a
    // reset during the throttle window must never surface as an unhandled
@@ -280,7 +287,7 @@ export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>
   const targetCode=String(targetRoom??''),targetSecret=String(targetPin??'');
   if(typeof target!=='string'||!HOST_NAME.test(target)||!Number.isInteger(targetPort)||targetPort<1||targetPort>65535||!validRoomCode(targetCode)||!validPin(targetSecret))throw Error('房间地址格式不正确');
   const session=++joinSession;
-  mode='client';transport='lan';
+  mode='client';transport='lan';ownMemberId=makeMemberId();
   try{
    const socket=net.connect(targetPort,target);
    upstream={host:target,socket};
@@ -305,7 +312,7 @@ export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>
    });
    socket.on('connect',()=>{
     if(session!==joinSession){socket.destroy();return;}
-    const hello=encodeFrame({kind:'hello',v:ROOM_PROTOCOL,room:targetCode,pin:targetSecret,nick,packedStates:PACKED_STATES_VERSION});
+    const hello=encodeFrame({kind:'hello',v:ROOM_PROTOCOL,room:targetCode,pin:targetSecret,nick,memberId:ownMemberId,packedStates:PACKED_STATES_VERSION});
     if(hello)socket.write(hello);else socket.destroy();
     // A wall-clock deadline: a chatty peer that never welcomes must not reset
     // it (socket.setTimeout is an inactivity timer and would).
@@ -328,7 +335,10 @@ export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>
        welcomed=true;ballots=welcome.ballots===1;multiVotes=welcome.multiVotes===1;adoptions=welcome.adoptions===1;packedStates=welcome.packedStates===PACKED_STATES_VERSION;championUsage=welcome.championUsage===CHAMPION_USAGE_VERSION;clearTimeout(deadline);
        // Seed the member list from the welcome so presence shows before any
        // share arrives (welcome.members are sanitized display names).
-       for(const name of [...new Set(welcome.members)].filter(name=>name!==nick).slice(0,MAX_MEMBERS-1))guests.set('nick:'+name,{nick:name,share:null,packedStates:welcome.packedMembers?.includes(name)===true});
+       for(const name of [...new Set(welcome.members)].filter(name=>name!==nick).slice(0,MAX_MEMBERS-1)){
+        const mId=welcome.memberIds&&Object.hasOwn(welcome.memberIds,name)?welcome.memberIds[name]:null;
+        guests.set('nick:'+name,{nick:name,memberId:mId||null,share:null,packedStates:welcome.packedMembers?.includes(name)===true});
+       }
        settleOk();
        emit();
       }
@@ -336,16 +346,19 @@ export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>
      }
      const share=sanitizeShare(frame);
      if(share){
-      if(share.from===nick)ownShare=shareBody(share);
-      else if(guests.has('nick:'+share.from))guests.set('nick:'+share.from,{...guests.get('nick:'+share.from),nick:share.from,share:shareBody(share)});
+      if(share.from===nick){if(!ownMemberId||!share.memberId||share.memberId===ownMemberId)ownShare=shareBody(share);}
+      else if(guests.has('nick:'+share.from)){
+       const g=guests.get('nick:'+share.from);
+       if(!g.memberId||!share.memberId||share.memberId===g.memberId)guests.set('nick:'+share.from,{...g,nick:share.from,share:shareBody(share)});
+      }
       emit();continue;
      }
      const join=validateJoin(frame);
-     if(join&&join.from!==nick){if(!guests.has('nick:'+join.from)&&guests.size<MAX_MEMBERS-1)guests.set('nick:'+join.from,{nick:join.from,share:null,packedStates:join.packedStates===PACKED_STATES_VERSION});emit();continue;}
+     if(join&&join.from!==nick){if(!guests.has('nick:'+join.from)&&guests.size<MAX_MEMBERS-1)guests.set('nick:'+join.from,{nick:join.from,memberId:join.memberId||null,share:null,packedStates:join.packedStates===PACKED_STATES_VERSION});emit();continue;}
      const leave=validateLeave(frame);
      if(leave){
-      guests.delete('nick:'+leave.from);
-      emit();
+      const g=guests.get('nick:'+leave.from);
+      if(g&&(!g.memberId||!leave.memberId||leave.memberId===g.memberId)){guests.delete('nick:'+leave.from);emit();}
      }
     }
    });
@@ -386,7 +399,7 @@ export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>
  // here would make the relay silently drop our own share.
  function relayAnnounce(){
   if(!ownShare||!relayActiveNick)return;
-  relaySend({kind:'state',v:ROOM_PROTOCOL,from:relayActiveNick,...shareBody(ownShare)});
+  relaySend({kind:'state',v:ROOM_PROTOCOL,from:relayActiveNick,...(ownMemberId?{memberId:ownMemberId}:{}),...shareBody(ownShare)});
  }
 
  // Liveness is evidence of *inbound* traffic only. Arming this from a sent ping
@@ -572,7 +585,7 @@ export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>
   socket.onopen=()=>{
    if(!activeSocket())return;
    armWelcome();
-   const hello=relayHello(room,relayPinHash,relayNickFor(renamed));
+   const hello=relayHello(room,relayPinHash,relayNickFor(renamed),{memberId:ownMemberId});
    if(!hello||!relaySend(hello)){settleFail(relayRefusal('中继握手格式不正确'));disposeSocket(socket);return;}
    // The ping is byte-matched and auto-answered by the relay, so liveness costs
    // nothing even while the room sleeps. One goes out right away so a link that
@@ -606,7 +619,7 @@ export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>
     if(!welcome||welcome.room!==room)return;
     if(welcome.members.filter(name=>name!==relayNickFor(renamed)).length>=MAX_RELAY_MEMBERS){settleFail(relayRefusal('中继成员数量超限'));disposeSocket(socket);return;}
     if(welcome.championUsage!==CHAMPION_USAGE_VERSION&&ownShare?.championUsage!==undefined){const {championUsage:old,...share}=ownShare;ownShare=share;}
-    if(ownShare&&(welcome.packedStates!==PACKED_STATES_VERSION||welcome.members.some(name=>name!==relayNickFor(renamed)&&!welcome.packedMembers?.includes(name)))&&needsPacked({kind:'state',v:ROOM_PROTOCOL,from:relayNickFor(renamed),...shareBody(ownShare)})){packedStates=false;settleFail(relayRefusal('中继或队友版本不支持已保存的完整方案，请更新助手与中继后重新连接'));disposeSocket(socket);return;}
+    if(ownShare&&(welcome.packedStates!==PACKED_STATES_VERSION||welcome.members.some(name=>name!==relayNickFor(renamed)&&!welcome.packedMembers?.includes(name)))&&needsPacked({kind:'state',v:ROOM_PROTOCOL,from:relayNickFor(renamed),...(ownMemberId?{memberId:ownMemberId}:{}),...shareBody(ownShare)})){packedStates=false;settleFail(relayRefusal('中继或队友版本不支持已保存的完整方案，请更新助手与中继后重新连接'));disposeSocket(socket);return;}
     if(ownShare&&ballotVotes(ownShare.ballot).length>1&&welcome.multiVotes!==1){multiVotes=false;settleFail(relayRefusal('中继版本不支持已保存的多选投票，请更新中继后重新连接'));disposeSocket(socket);return;}
     welcomed=true;ballots=welcome.ballots===1;multiVotes=welcome.multiVotes===1;adoptions=welcome.adoptions===1;packedStates=welcome.packedStates===PACKED_STATES_VERSION;championUsage=welcome.championUsage===CHAMPION_USAGE_VERSION;
     settleOk();
@@ -616,14 +629,20 @@ export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>
     if(timers.stable.unref)timers.stable.unref();
     relayLink='connected';relayActiveNick=relayNickFor(renamed);
     // welcome.members is a list of sanitized display names, not objects.
-    for(const name of welcome.members)if(name!==relayActiveNick&&guests.size<MAX_RELAY_MEMBERS-1&&!guests.has('nick:'+name))guests.set('nick:'+name,{nick:name,share:null,packedStates:welcome.packedMembers?.includes(name)===true});
+    for(const name of welcome.members)if(name!==relayActiveNick&&guests.size<MAX_RELAY_MEMBERS-1&&!guests.has('nick:'+name)){
+     const mId=welcome.memberIds&&Object.hasOwn(welcome.memberIds,name)?welcome.memberIds[name]:null;
+     guests.set('nick:'+name,{nick:name,memberId:mId||null,share:null,packedStates:welcome.packedMembers?.includes(name)===true});
+    }
     relayAnnounce();
     emit();
     return;
    }
    const share=sanitizeShare(frame);
    if(share){
-    if(share.from!==relayActiveNick&&guests.has('nick:'+share.from))guests.set('nick:'+share.from,{...guests.get('nick:'+share.from),nick:share.from,share:shareBody(share)});
+    if(share.from!==relayActiveNick&&guests.has('nick:'+share.from)){
+     const g=guests.get('nick:'+share.from);
+     if(!g.memberId||!share.memberId||share.memberId===g.memberId)guests.set('nick:'+share.from,{...g,nick:share.from,share:shareBody(share)});
+    }
     emit();
     return;
    }
@@ -632,13 +651,16 @@ export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>
    const join=validateJoin(frame);
    if(join&&join.from!==relayActiveNick){
     if(!guests.has('nick:'+join.from)&&guests.size>=MAX_RELAY_MEMBERS-1){retireSocket(socket,4004,'房间已满');return;}
-    if(!guests.has('nick:'+join.from))guests.set('nick:'+join.from,{nick:join.from,share:null,packedStates:join.packedStates===PACKED_STATES_VERSION});
+    if(!guests.has('nick:'+join.from))guests.set('nick:'+join.from,{nick:join.from,memberId:join.memberId||null,share:null,packedStates:join.packedStates===PACKED_STATES_VERSION});
     relayAnnounce();
     emit();
     return;
    }
    const bye=validateLeave(frame);
-   if(bye){guests.delete('nick:'+bye.from);emit();}
+   if(bye){
+    const g=guests.get('nick:'+bye.from);
+    if(g&&(!g.memberId||!bye.memberId||bye.memberId===g.memberId)){guests.delete('nick:'+bye.from);emit();}
+   }
   };
   socket.onerror=()=>{};
   socket.onclose=socket.relayOnClose=event=>{
@@ -663,7 +685,7 @@ export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>
      // Nobody awaits this promise any more, so it cannot carry the news: the
      // nick still being held is a fact the player has to be told about.
      charge();
-     if(!renamed){renamed=true;relayRenamed=true;relayRetry(relayBackoffMs,session);return;}
+     if(!renamed){renamed=true;relayRenamed=true;ownMemberId=makeMemberId();relayRetry(relayBackoffMs,session);return;}
      relayStopped=true;relayLink='failed';emit();
      diagnostic('relay stopped: nickname still in use');
      return;
@@ -701,7 +723,7 @@ export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>
   if(!base)throw Error('中继需为公网 wss:// 地址；局域网开黑请用「局域网」通道或虚拟局域网（本地调试可用 ws://127.0.0.1）');
   if(!validRoomCode(code))throw Error('房间码是 6 位数字');
   if(!validPin(secret))throw Error('口令是 6 位数字');
-  mode='client';transport='relay';room=code;pin=secret;port=null;upstream=null;
+  mode='client';transport='relay';room=code;pin=secret;ownMemberId=makeMemberId();port=null;upstream=null;
   relayUrl=base;relayLink='connecting';relayFailures=0;relayRenamed=false;relayStopped=false;relayActiveNick=nick;
   const session=++relaySession;
   const pinHash=await hashPin(secret);
@@ -735,7 +757,7 @@ export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>
  // --- shared ---------------------------------------------------------------
  function publish(share,{restoring=false}={}){
   if(mode==='idle')throw Error('尚未创建或加入房间');
-  const clean=sanitizeShare({kind:'state',v:ROOM_PROTOCOL,from:nick,lineup:share?.lineup||[],pick:share?.pick??null,at:share?.at||now(),...(share?.mode!==undefined?{mode:share.mode}:{}),...(share?.configurations!==undefined?{configurations:share.configurations}:{}),...(share?.strategy?{strategy:share.strategy}:{}),...(share?.ballot?{ballot:share.ballot}:{}),...(share?.intent?{intent:share.intent}:{}),...(championUsage&&share?.championUsage!==undefined?{championUsage:share.championUsage}:{})});
+  const clean=sanitizeShare({kind:'state',v:ROOM_PROTOCOL,from:nick,...(ownMemberId?{memberId:ownMemberId}:{}),lineup:share?.lineup||[],pick:share?.pick??null,at:share?.at||now(),...(share?.mode!==undefined?{mode:share.mode}:{}),...(share?.configurations!==undefined?{configurations:share.configurations}:{}),...(share?.strategy?{strategy:share.strategy}:{}),...(share?.ballot?{ballot:share.ballot}:{}),...(share?.intent?{intent:share.intent}:{}),...(championUsage&&share?.championUsage!==undefined?{championUsage:share.championUsage}:{})});
   if(!clean||!encodeFrame(clean))throw Error('分享内容格式不正确或过大');
   if(ballotVotes(clean.ballot).length>1&&!multiVotes){
    // A nickname upgrade creates a fresh service. If its relay has regressed,
@@ -780,9 +802,9 @@ export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>
  function leave(){
   // teardown sends the leave frame and closes for a relay socket.
   if(mode==='client'&&transport!=='relay'&&upstream&&!upstream.socket.destroyed){
-   try{upstream.socket.write(encodeFrame({kind:'leave',v:ROOM_PROTOCOL,from:nick}));}catch{}
+   try{upstream.socket.write(encodeFrame({kind:'leave',v:ROOM_PROTOCOL,from:nick,...(ownMemberId?{memberId:ownMemberId}:{})}));}catch{}
   }
-  if(mode==='host')broadcast({kind:'leave',v:ROOM_PROTOCOL,from:nick});
+  if(mode==='host')broadcast({kind:'leave',v:ROOM_PROTOCOL,from:nick,...(ownMemberId?{memberId:ownMemberId}:{})});
   teardown({graceful:mode==='client'});emit();
  }
 

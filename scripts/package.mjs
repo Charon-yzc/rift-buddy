@@ -7,6 +7,7 @@ import crypto from 'node:crypto';
 import {buildConnectionLauncher} from './build-connection-launcher.mjs';
 import {excludedServicePattern,isExcludedServiceFile} from './inspect-package.mjs';
 import {buildWindowObserver} from '../services/window-observer.mjs';
+import {buildHexOcrWorker} from '../services/hex-card-ocr.mjs';
 const root=path.resolve('.'),stamp=new Date().toISOString().replace(/[:.]/g,'-');
 const manifest=JSON.parse(await fs.readFile(path.join(root,'package.json'),'utf8'));
 if(process.platform!=='win32'||process.arch!=='x64'||!process.version.startsWith('v24.'))throw Error('请在 Windows x64 上使用 Node.js 24 打包，以提供兼容的连接进程');
@@ -15,6 +16,7 @@ const out=path.join(root,'release',`build-${stamp}`);
 const nativeBuild=path.resolve('.local',`connection-launcher-${stamp}`);
 const builtLauncher=await buildConnectionLauncher(nativeBuild);
 const builtObserver=await buildWindowObserver(nativeBuild);
+const builtOcrWorker=await buildHexOcrWorker(nativeBuild);
 process.env.ELECTRON_MIRROR||='https://npmmirror.com/mirrors/electron/';
 const paths=await packager({
  dir:root,out,platform:'win32',arch:'x64',name:'开黑搭子',executableName:'开黑搭子',
@@ -34,6 +36,7 @@ for(const entry of await fs.readdir(localeRoot,{withFileTypes:true})){
  }
 }
 const observer=path.join(directory,'resources/window-observer.exe');await fs.copyFile(builtObserver,observer);
+const ocrWorker=path.join(directory,'resources/hex-ocr-worker.exe');await fs.copyFile(builtOcrWorker,ocrWorker);
 // Keep the signed, unmodified Node runtime separate from Electron's UI. The
 // connection process still uses normal Windows consent and the same scoped IPC.
 const helperRoot=path.join(directory,'resources/connection');
@@ -54,5 +57,7 @@ const digest=crypto.createHash('sha256').update(await fs.readFile(exe)).digest('
 const record={version:manifest.version,createdAt:new Date().toISOString(),directory,executable:exe,sha256:digest,archiveSha256:crypto.createHash('sha256').update(await fs.readFile(path.join(directory,'resources/app.asar'))).digest('hex'),helperRuntime:process.version,helperSha256:crypto.createHash('sha256').update(await fs.readFile(path.join(helperRoot,'node.exe'))).digest('hex'),launcherSha256:crypto.createHash('sha256').update(await fs.readFile(launcher)).digest('hex'),localesKept,localesRemoved,localeBytesRemoved};
 record.observerSha256=crypto.createHash('sha256').update(await fs.readFile(observer)).digest('hex');
 record.observerSourceSha256=crypto.createHash('sha256').update(await fs.readFile('electron/window-observer.cs')).digest('hex');
+record.ocrWorkerSha256=crypto.createHash('sha256').update(await fs.readFile(ocrWorker)).digest('hex');
+record.ocrWorkerSourceSha256=crypto.createHash('sha256').update(await fs.readFile('electron/hex-ocr-worker.cs')).digest('hex');
 await fs.writeFile(path.join(root,'release/latest.json'),JSON.stringify(record,null,2));
 console.log(JSON.stringify(record,null,2));

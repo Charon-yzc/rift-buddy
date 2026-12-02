@@ -101,10 +101,10 @@ export class RoomHub{
    }
    else if(claimed!==hello.pinHash){ws.close(4002,'口令不正确');return;}
    const sockets=this.peers(),peers=this.members(ws,sockets),active=peers.map(peer=>this.memberOf(peer));
-   if(active.some(member=>member.nick===hello.nick)){ws.close(4003,'昵称重复');return;}
+   if(active.some(member=>member.nick===hello.nick||(hello.memberId&&member.memberId===hello.memberId))){ws.close(4003,'昵称重复');return;}
    if(active.length>=MAX_RELAY_MEMBERS){ws.close(4004,'房间已满');return;}
    if(hello.packedStates!==PACKED_STATES_VERSION&&active.some(member=>member.large)){ws.close(4010,'请更新助手以读取完整方案');return;}
-   ws.serializeAttachment({room:self.room,nick:hello.nick,budget,packedStates:hello.packedStates===PACKED_STATES_VERSION?PACKED_STATES_VERSION:0,large:false});
+   ws.serializeAttachment({room:self.room,nick:hello.nick,memberId:hello.memberId||null,budget,packedStates:hello.packedStates===PACKED_STATES_VERSION?PACKED_STATES_VERSION:0,large:false});
    const welcome=relayWelcome(self.room,active);
    if(welcome)ws.send(JSON.stringify(welcome));
    // Existing clients still count closing members until their leave frames
@@ -117,15 +117,15 @@ export class RoomHub{
     peer.serializeAttachment({...member,left:true});
     if(handledNicks.has(member.nick))continue;
     handledNicks.add(member.nick);
-    const leave=relayLeave(member.nick);
+    const leave=relayLeave(member.nick,member.memberId);
     if(leave)this.send(peers,JSON.stringify(leave));
    }
-   const join=relayJoin(hello.nick,hello.packedStates);
+   const join=relayJoin(hello.nick,hello.packedStates,hello.memberId);
    if(join)this.send(peers,JSON.stringify(join));
    return;
   }
   if(frame?.kind==='state'){
-   const clean=sanitizeRelayStateFrame(frame,self.nick);
+   const clean=sanitizeRelayStateFrame(frame,self.nick,self.memberId);
    if(!clean)return;
    const {line,large}=clean;
    if(large&&(self.packedStates!==PACKED_STATES_VERSION||this.members(ws).some(peer=>this.memberOf(peer).packedStates!==PACKED_STATES_VERSION))){ws.close(4010,'队友需要更新助手以读取完整方案');return;}
@@ -134,7 +134,8 @@ export class RoomHub{
    return;
   }
   const leave=validateLeave(frame);
-  if(leave&&leave.from===self.nick)ws.close(1000,'主动离开');
+  const leaveMemberOk=!self.memberId?(leave?.memberId===undefined):(!leave?.memberId||leave.memberId===self.memberId);
+  if(leave&&leave.from===self.nick&&leaveMemberOk)ws.close(1000,'主动离开');
   // Anything else from a joined member is ignored: the relay only carries
   // hello/state/leave; no ad-hoc frames are fanned out.
  }
@@ -147,7 +148,7 @@ export class RoomHub{
   // A closing socket no longer reserves its nick. Its late close must not
   // remove a replacement that has already joined under the same nick.
   if(peers.some(peer=>this.memberOf(peer).nick===self.nick))return;
-  const leave=relayLeave(self.nick);
+  const leave=relayLeave(self.nick,self.memberId);
   // A peer that goes away between the snapshot and this send would throw
   // "send() after close" and take the whole room down; a failed fan-out
   // should only cost that peer its leave notice.

@@ -69,7 +69,7 @@ function RestoreBlocks([string]$Descriptor,$Base,$Next,[string]$OriginalRoot,[st
  }
 }
 function StopInstalled([string]$Root){
- $Allowed=@('开黑搭子.exe','resources/window-observer.exe','resources/connection/node.exe','resources/connection/connection-launcher.exe')|ForEach-Object {ChildPath $Root $_}
+ $Allowed=@('开黑搭子.exe','resources/window-observer.exe','resources/hex-ocr-worker.exe','resources/connection/node.exe','resources/connection/connection-launcher.exe')|ForEach-Object {ChildPath $Root $_}
  $Processes=@(Get-CimInstance Win32_Process|Where-Object {$_.ExecutablePath -and $Allowed -contains $_.ExecutablePath})
  foreach($Entry in $Processes){$Proc=Get-Process -Id $Entry.ProcessId -ErrorAction SilentlyContinue;if($Proc -and $Proc.MainWindowHandle -ne 0){$null=$Proc.CloseMainWindow();$null=$Proc.WaitForExit(2000)}}
  foreach($Entry in $Processes){$Current=Get-CimInstance Win32_Process -Filter ('ProcessId='+$Entry.ProcessId);if($Current -and $Current.ExecutablePath -eq $Entry.ExecutablePath){Stop-Process -Id $Entry.ProcessId -Force}}

@@ -58,6 +58,8 @@ const helperUnexpected=helperEntries.filter(n=>!helperAllowlist.has(n));
 for(const name of helperEntries)if(/\.[mc]js$/.test(name))assertBundledScript(name,await fs.readFile(path.join(connectionRoot,name),'utf8'));
 const observer=await fs.readFile(path.join(release.directory,'resources/window-observer.exe')).catch(()=>null);
 if(!observer||crypto.createHash('sha256').update(observer).digest('hex')!==release.observerSha256||crypto.createHash('sha256').update(await fs.readFile('electron/window-observer.cs')).digest('hex')!==release.observerSourceSha256)helperMismatch.push('window-observer.exe');
+const ocrWorker=await fs.readFile(path.join(release.directory,'resources/hex-ocr-worker.exe')).catch(()=>null);
+if(!ocrWorker||crypto.createHash('sha256').update(ocrWorker).digest('hex')!==release.ocrWorkerSha256||crypto.createHash('sha256').update(await fs.readFile('electron/hex-ocr-worker.cs')).digest('hex')!==release.ocrWorkerSourceSha256)helperMismatch.push('hex-ocr-worker.exe');
 console.log(JSON.stringify({executable:release.executable,archiveBytes:(await fs.stat(file)).size,archiveSha256:crypto.createHash('sha256').update(await fs.readFile(file)).digest('hex'),entryCount:entries.length,champions:game.champions.length,riftBuilds:Object.keys(builds.entries).length,hexBuilds:Object.keys(hex.entries).length,sourceChangesSinceBuild:mismatch,helperChangesSinceBuild:helperMismatch,helperSha256,privateOrDevelopmentFiles:[...unexpected,...helperUnexpected]},null,2));
 if(helperUnexpected.length||process.argv.includes('--verify-current')&&(mismatch.length||helperMismatch.length))process.exitCode=1;
 }

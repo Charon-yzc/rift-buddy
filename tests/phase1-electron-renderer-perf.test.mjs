@@ -395,7 +395,7 @@ async function microPerfFixture(source){
   setAlwaysOnTop(value){this.onTop=value;}
   isAlwaysOnTop(){return this.onTop;}
   setIgnoreMouseEvents(value){this.ignore.push(value);}
-  loadFile(){}
+  loadFile(filePath){if(String(filePath).endsWith('hex-tooltip.html')){this.loads.push(filePath);return load();}}
   loadURL(url){this.loads.push(url);return load();}
  }
  const electron={BrowserWindow:Window,ipcMain:{handle:(name,fn)=>handlers.set(name,fn)},screen:{getCursorScreenPoint:()=>cursor}};
@@ -523,9 +523,11 @@ test('Hex tooltip loads one strict shell and treats successive hover strings as 
   const shell=Promise.withResolvers();f.setLoad(()=>shell.promise);
   const older=hover(6),latest=hover(28),tip=f.windows[1];
   assert.equal(tip.loads.length,1);assert.equal(tip.scripts.length,0);
-  const html=decodeURIComponent(tip.loads[0].split(',')[1]);
-  assert.match(html,/default-src 'none'; style-src 'unsafe-inline'/);
-  assert.match(html,/<b><\/b><p><\/p>$/);assert.doesNotMatch(html,/<img/);
+  assert.match(tip.loads[0].replace(/\\/g,'/'),/src\/hex-tooltip\.html$/);
+  const html=await fs.readFile(tip.loads[0],'utf8');
+  assert.match(html,/default-src 'none'; style-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'/);
+  assert.doesNotMatch(html,/unsafe-inline/);
+  assert.match(html,/<b><\/b><p><\/p>/);assert.doesNotMatch(html,/<img/);
   shell.resolve();assert.equal(await older,false);assert.equal(await latest,true);
   assert.deepEqual(tip.tooltipContent,[f.player.name,'公开装备标价 300 金；不含未花金币。']);
   assert.equal(tip.scripts.length,1);assert.doesNotMatch(tip.scripts[0],/innerHTML/);

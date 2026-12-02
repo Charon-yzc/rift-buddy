@@ -20,7 +20,7 @@ export function createRelayServer(){
  const remove=peer=>{
   if(peer.removed)return;peer.removed=true;peer.closed=true;clearTimeout(peer.timer);
   peer.state.peers.delete(peer);
-  if(peer.nick){const leave=relayLeave(peer.nick);if(leave)fanout(peer.state,peer,JSON.stringify(leave));}
+  if(peer.nick){const leave=relayLeave(peer.nick,peer.memberId);if(leave)fanout(peer.state,peer,JSON.stringify(leave));}
   if(!joined(peer.state).length)peer.state.pinHash=undefined;
   if(!peer.state.peers.size)rooms.delete(peer.room);
  };
@@ -48,21 +48,23 @@ export function createRelayServer(){
    if(!hello){close(peer,4001,'Invalid hello');return;}
    const active=joined(peer.state,peer);
    if(peer.state.pinHash!==undefined&&peer.state.pinHash!==hello.pinHash){close(peer,4002,'Wrong PIN');return;}
-   if(active.some(other=>other.nick===hello.nick)){close(peer,4003,'Duplicate nickname');return;}
+   if(active.some(other=>other.nick===hello.nick||(hello.memberId&&other.memberId===hello.memberId))){close(peer,4003,'Duplicate nickname');return;}
    if(active.length>=MAX_RELAY_MEMBERS){close(peer,4004,'Room full');return;}
    if(hello.packedStates!==PACKED_STATES_VERSION&&active.some(other=>other.large)){close(peer,4010,'Update required for complete plans');return;}
-   peer.state.pinHash=hello.pinHash;peer.nick=hello.nick;clearTimeout(peer.timer);peer.packedStates=hello.packedStates===PACKED_STATES_VERSION?PACKED_STATES_VERSION:0;peer.large=false;
-   send(peer,JSON.stringify(relayWelcome(peer.room,active.map(other=>({nick:other.nick,packedStates:other.packedStates})))));
-   fanout(peer.state,peer,JSON.stringify(relayJoin(peer.nick,peer.packedStates)));return;
+   peer.state.pinHash=hello.pinHash;peer.nick=hello.nick;peer.memberId=hello.memberId||null;clearTimeout(peer.timer);peer.packedStates=hello.packedStates===PACKED_STATES_VERSION?PACKED_STATES_VERSION:0;peer.large=false;
+   send(peer,JSON.stringify(relayWelcome(peer.room,active.map(other=>({nick:other.nick,memberId:other.memberId,packedStates:other.packedStates})))));
+   fanout(peer.state,peer,JSON.stringify(relayJoin(peer.nick,peer.packedStates,peer.memberId)));return;
   }
   if(frame?.kind==='state'){
-   const clean=sanitizeRelayStateFrame(frame,peer.nick);
+   const clean=sanitizeRelayStateFrame(frame,peer.nick,peer.memberId);
    if(!clean)return;
    const {line,large}=clean;
    if(large&&(peer.packedStates!==PACKED_STATES_VERSION||joined(peer.state,peer).some(other=>other.packedStates!==PACKED_STATES_VERSION))){close(peer,4010,'Update required for complete plans');return;}
    peer.large=large;fanout(peer.state,peer,line);return;
   }
-  const leave=validateLeave(frame);if(leave&&leave.from===peer.nick)close(peer,1000,'Leaving');
+  const leave=validateLeave(frame);
+  const leaveMemberOk=!peer.memberId?(leave?.memberId===undefined):(!leave?.memberId||leave.memberId===peer.memberId);
+  if(leave&&leave.from===peer.nick&&leaveMemberOk)close(peer,1000,'Leaving');
  };
  server.on('upgrade',(req,socket,head)=>{
   const reject=status=>{socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);};
@@ -72,7 +74,7 @@ export function createRelayServer(){
   if(wss.clients.size>=256||(!existing&&rooms.size>=128)||(existing?.peers.size||0)>=MAX_SOCKETS){reject('503 Service Unavailable');return;}
   wss.handleUpgrade(req,socket,head,ws=>{
    const state=rooms.get(room)||{peers:new Set(),pinHash:undefined};rooms.set(room,state);
-   const peer={ws,state,room,nick:null,budget:undefined,closed:false,removed:false,alive:true,timer:null,packedStates:false,large:false};state.peers.add(peer);
+   const peer={ws,state,room,nick:null,memberId:null,budget:undefined,closed:false,removed:false,alive:true,timer:null,packedStates:false,large:false};state.peers.add(peer);
    ws.on('error',()=>remove(peer));ws.on('close',()=>remove(peer));ws.on('pong',()=>{peer.alive=true;});
    ws.on('message',(bytes,isBinary)=>message(peer,bytes,isBinary));
    peer.timer=setTimeout(()=>close(peer,4006,'Handshake timeout'),HANDSHAKE_TIMEOUT_MS);peer.timer.unref();

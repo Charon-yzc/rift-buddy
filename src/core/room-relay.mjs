@@ -5,7 +5,7 @@
 // the relay, so the server cannot read it, and a 6-digit space is enumerable
 // anyway — the hash keeps out casual joiners, it is not a strong secret.
 
-import {ROOM_PROTOCOL,PACKED_STATES_VERSION,MAX_FRAME,validRoomCode,sanitizeNick,sanitizeShare} from './room.mjs';
+import {ROOM_PROTOCOL,PACKED_STATES_VERSION,MAX_FRAME,validRoomCode,sanitizeNick,sanitizeMemberId,sanitizeShare} from './room.mjs';
 import {CHAMPION_USAGE_VERSION} from './room-champion-usage.mjs';
 import {packRoomState,unpackRoomState,roomStateWithinBudget} from './room-frame.mjs';
 
@@ -96,11 +96,13 @@ export function relayEndpoint(base,room){
 // pin hash (never the pin) and is the only thing standing between a stranger
 // and the room. Strict like the server-side validator — a numeric room code
 // must not be coerced into something the relay would then refuse.
-export function relayHello(room,pinHash,nick){
+export function relayHello(room,pinHash,nick,{memberId}={}){
  const code=room,who=sanitizeNick(nick);
  if(typeof room!=='string'||typeof pinHash!=='string'||!PIN_HASH.test(pinHash))return null;
  if(!validRoomCode(code)||!who)return null;
- return {kind:'hello',v:ROOM_PROTOCOL,room:code,pinHash,nick:who,packedStates:PACKED_STATES_VERSION};
+ const cleanMemberId=memberId===undefined?undefined:sanitizeMemberId(memberId);
+ if(memberId!==undefined&&!cleanMemberId)return null;
+ return {kind:'hello',v:ROOM_PROTOCOL,room:code,pinHash,nick:who,...(cleanMemberId?{memberId:cleanMemberId}:{}),packedStates:PACKED_STATES_VERSION};
 }
 
 // The relay closes with a specific code for every refusal; the client turns
@@ -116,7 +118,9 @@ export function validateRelayHello(value,{room}={}){
  // Strict strings only: a number or single-element array must not coerce.
  if(typeof code!=='string'||typeof pinHash!=='string')return null;
  if(!validRoomCode(code)||(room!==undefined&&code!==room)||!PIN_HASH.test(pinHash)||!nick)return null;
- return {kind:'hello',v:ROOM_PROTOCOL,room:code,pinHash,nick,...(value.packedStates===PACKED_STATES_VERSION?{packedStates:PACKED_STATES_VERSION}:{})};
+ const memberId=value.memberId===undefined?undefined:sanitizeMemberId(value.memberId);
+ if(value.memberId!==undefined&&!memberId)return null;
+ return {kind:'hello',v:ROOM_PROTOCOL,room:code,pinHash,nick,...(memberId?{memberId}:{}),...(value.packedStates===PACKED_STATES_VERSION?{packedStates:PACKED_STATES_VERSION}:{})};
 }
 
 // Client contract: the relay keeps no share state, so when a member receives
@@ -125,24 +129,31 @@ export function validateRelayHello(value,{room}={}){
 export function relayWelcome(room,nicks){
  const code=typeof room==='string'&&validRoomCode(room)?room:null;
  if(!code)return null;
- const members=(Array.isArray(nicks)?nicks:[]).map(m=>{const name=sanitizeNick(typeof m==='string'?m:m?.nick);return name?{nick:name,...(m?.packedStates===PACKED_STATES_VERSION?{packedStates:PACKED_STATES_VERSION}:{})}:null;}).filter(Boolean).slice(0,MAX_RELAY_MEMBERS);
+ const members=(Array.isArray(nicks)?nicks:[]).map(m=>{const name=sanitizeNick(typeof m==='string'?m:m?.nick),memberId=sanitizeMemberId(m?.memberId);return name?{nick:name,...(memberId?{memberId}:{}),...(m?.packedStates===PACKED_STATES_VERSION?{packedStates:PACKED_STATES_VERSION}:{})}:null;}).filter(Boolean).slice(0,MAX_RELAY_MEMBERS);
  return {kind:'welcome',v:ROOM_PROTOCOL,room:code,members,ballots:1,multiVotes:1,adoptions:1,packedStates:PACKED_STATES_VERSION,championUsage:CHAMPION_USAGE_VERSION};
 }
-export function relayJoin(nick,packedStates=0){
- const from=sanitizeNick(nick);
- return from?{kind:'join',v:ROOM_PROTOCOL,from,...(packedStates===PACKED_STATES_VERSION?{packedStates:PACKED_STATES_VERSION}:{})}:null;
+export function relayJoin(nick,packedStates=0,memberId=null){
+ const from=sanitizeNick(nick),cleanId=sanitizeMemberId(memberId);
+ return from?{kind:'join',v:ROOM_PROTOCOL,from,...(cleanId?{memberId:cleanId}:{}),...(packedStates===PACKED_STATES_VERSION?{packedStates:PACKED_STATES_VERSION}:{})}:null;
 }
-export function relayLeave(nick){
- const from=sanitizeNick(nick);
- return from?{kind:'leave',v:ROOM_PROTOCOL,from}:null;
+export function relayLeave(nick,memberId=null){
+ const from=sanitizeNick(nick),cleanId=sanitizeMemberId(memberId);
+ return from?{kind:'leave',v:ROOM_PROTOCOL,from,...(cleanId?{memberId:cleanId}:{})}:null;
 }
 
 // Only a well-formed state frame can be relayed, and only under the nick the
 // sender registered with. Output is the rebuilt whitelist version, so private
 // fields can never transit even if a client sends them.
-export function sanitizeRelayStateFrame(frame,nick){
+export function sanitizeRelayStateFrame(frame,nick,memberId=null){
  let share=sanitizeShare(frame?.encoding===undefined?frame:unpackRoomState(frame));
  if(!share||share.from!==nick)return null;
+ const boundId=sanitizeMemberId(memberId);
+ if(boundId){
+  if(share.memberId&&share.memberId!==boundId)return null;
+  if(!share.memberId)share={...share,memberId:boundId};
+ }else if(share.memberId){
+  return null;
+ }
  try{
   let line=JSON.stringify(share),size=new TextEncoder().encode(line).length+1;
   // Preserve the NDJSON byte budget, including its newline, when relaying
@@ -157,12 +168,12 @@ export function sanitizeRelayStateFrame(frame,nick){
  }catch{return null;}
 }
 
-export function sanitizeRelayState(message,nick){
+export function sanitizeRelayState(message,nick,memberId=null){
  const text=String(message);
  if(frameTooLarge(text))return null;
  let frame;
  try{frame=JSON.parse(text);}catch{return null;}
- return sanitizeRelayStateFrame(frame,nick)?.line??null;
+ return sanitizeRelayStateFrame(frame,nick,memberId)?.line??null;
 }
 
 // Text-only, bounded frames: anything else is a protocol violation.

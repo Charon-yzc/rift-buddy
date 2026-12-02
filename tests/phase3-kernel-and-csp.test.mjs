@@ -196,7 +196,7 @@ test('kernel optional-feeds wires all six optional feeds, contains check errors 
 test('strict CSP (style-src self, zero unsafe-inline) and zero inline HTML/Vue styles hold across every renderer surface', async () => {
   const srcDir = path.join(root, 'src');
   const htmlFiles = (await fs.readdir(srcDir)).filter(name => name.endsWith('.html')).sort();
-  assert.equal(htmlFiles.length, 9);
+  assert.equal(htmlFiles.length, 10);
 
   for (const file of htmlFiles) {
     const html = await fs.readFile(path.join(srcDir, file), 'utf8');
@@ -208,6 +208,22 @@ test('strict CSP (style-src self, zero unsafe-inline) and zero inline HTML/Vue s
     assert.match(csp, /\bobject-src\s+'none'/, `${file} must block plugins`);
     assert.match(csp, /\bbase-uri\s+'none'/, `${file} must lock base-uri`);
     assert.match(csp, /\bform-action\s+'none'/, `${file} must lock form-action`);
+  }
+
+  // Zero data:text/html or unsafe-inline CSP anywhere in electron/ (recursively) too!
+  async function walkElectron(dir, out = []) {
+    for (const entry of await fs.readdir(dir, {withFileTypes: true})) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) await walkElectron(full, out);
+      else if (/\.[cm]?js$/.test(entry.name)) out.push(full);
+    }
+    return out;
+  }
+  for (const file of await walkElectron(path.join(root, 'electron'))) {
+    const rel = path.relative(root, file).replace(/\\/g, '/');
+    const text = await fs.readFile(file, 'utf8');
+    assert.doesNotMatch(text, /unsafe-inline/i, `${rel} must not inject unsafe-inline CSP`);
+    assert.doesNotMatch(text, /data:text\/html/i, `${rel} must not load data:text/html windows`);
   }
 
   async function walk(dir, out = []) {

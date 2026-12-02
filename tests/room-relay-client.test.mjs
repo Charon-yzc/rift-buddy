@@ -184,7 +184,9 @@ test('joining a relay sends the hashed handshake and only resolves on welcome',a
  await tick();
  assert.equal(settled,false,'must not resolve before the relay welcomes');
  socket.open();
- assert.deepEqual(JSON.parse(socket.sent[0]),{kind:'hello',v:ROOM_PROTOCOL,room:'482913',pinHash:pinHash('482913'),nick:'我',packedStates:2});
+ const sentHello=JSON.parse(socket.sent[0]);
+ assert.match(sentHello.memberId,/^[A-Za-z0-9_-]{8,32}$/);
+ assert.deepEqual(sentHello,{kind:'hello',v:ROOM_PROTOCOL,room:'482913',pinHash:pinHash('482913'),nick:'我',memberId:sentHello.memberId,packedStates:2});
  assert.equal(socket.sent[1],RELAY_PING,'the ping must match the relay byte for byte');
  socket.deliver({kind:'welcome',v:ROOM_PROTOCOL,room:'482913',members:[{nick:'我'},{nick:'乙'}]});
  const state=await joining;
@@ -433,7 +435,8 @@ test('a share published over the relay is sanitized exactly like the LAN path',a
  const socket=await joined(service,fake);
  service.publish({lineup:[{role:'bottom',champion:'Ashe'},{role:'support',champion:'Lulu'}],pick:{champion:'Ashe',role:'bottom',mode:'rift'}});
  const sent=JSON.parse(socket.sent.at(-1));
- assert.deepEqual(Object.keys(sent).sort(),['at','from','kind','lineup','pick','v']);
+ assert.deepEqual(Object.keys(sent).sort(),['at','from','kind','lineup','memberId','pick','v']);
+ assert.match(sent.memberId,/^[A-Za-z0-9_-]{8,32}$/);
  assert.equal(sent.from,'我');
  assert.equal(sent.lineup.length,2);
  // Junk that would never survive the LAN whitelist must not survive here.
@@ -746,7 +749,7 @@ test('the default relay sends full mode, configuration and duties after publish,
  const socket=await joined(service,fake,{url:DEFAULT_RELAY_URL+'/',members:[{nick:'乙'}]});
  service.publish(full);
  const wire=JSON.parse(socket.sent.at(-1));
- assert.deepEqual(Object.keys(wire).sort(),['kind','v','from','lineup','pick','at','mode','configurations','strategy'].sort());
+ assert.deepEqual(Object.keys(wire).sort(),['kind','v','from','memberId','lineup','pick','at','mode','configurations','strategy'].sort());
  assert.deepEqual(wire.lineup,lineup.map(({champion,role})=>({role,champion})));assert.deepEqual(wire.pick,full.pick);
  assert.deepEqual(wire.configurations,configurations);assert.deepEqual(wire.strategy,strategy);assert.equal(wire.mode,'rift');
  const local=service.snapshot().members.find(member=>member.self).share;

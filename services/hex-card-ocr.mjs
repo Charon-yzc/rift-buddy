@@ -1,7 +1,61 @@
 import fs from 'node:fs/promises';
+import crypto from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import {execFile,spawn} from 'node:child_process';
+import {promisify} from 'node:util';
+
+const execFileAsync=promisify(execFile);
+const MAX_OCR_PNG_BYTES=16*1024*1024;
+const MAX_OCR_STDOUT_BUFFER=256*1024;
+const inFlightBuilds=new Map();
+
+export async function buildHexOcrWorker(directory,source=path.resolve('electron/hex-ocr-worker.cs')){
+ const key=`${path.resolve(directory)}::${path.resolve(source)}`;
+ if(inFlightBuilds.has(key))return inFlightBuilds.get(key);
+ const task=(async()=>{
+  const executable=path.join(directory,'hex-ocr-worker.exe');
+  const stampFile=path.join(directory,'hex-ocr-worker.sha256');
+  await fs.mkdir(directory,{recursive:true});
+  const sourceHash=crypto.createHash('sha256').update(await fs.readFile(source)).digest('hex');
+  try{
+   const [savedStamp,binBytes]=await Promise.all([fs.readFile(stampFile,'utf8'),fs.readFile(executable)]);
+   const parsed=JSON.parse(savedStamp);
+   if(parsed?.sourceSha256===sourceHash&&binBytes.length>0&&crypto.createHash('sha256').update(binBytes).digest('hex')===parsed.binarySha256){
+    return executable;
+   }
+  }catch{}
+  const systemRoot=process.env.SystemRoot||'C:/Windows';
+  const refDir=path.join(systemRoot,'Microsoft.NET/Framework64/v4.0.30319');
+  const winmdDir=path.join(systemRoot,'System32/WinMetadata');
+  const compiler=path.join(refDir,'csc.exe');
+  const tmpExecutable=path.join(directory,`hex-ocr-worker.${process.pid}.${Date.now()}.tmp.exe`);
+  try{
+   await execFileAsync(compiler,[
+    '/nologo','/target:exe','/platform:x64','/optimize+',
+    `/r:${path.join(refDir,'System.Runtime.dll')}`,
+    `/r:${path.join(refDir,'System.Runtime.WindowsRuntime.dll')}`,
+    `/r:${path.join(refDir,'System.Web.Extensions.dll')}`,
+    `/r:${path.join(winmdDir,'Windows.Foundation.winmd')}`,
+    `/r:${path.join(winmdDir,'Windows.Globalization.winmd')}`,
+    `/r:${path.join(winmdDir,'Windows.Graphics.winmd')}`,
+    `/r:${path.join(winmdDir,'Windows.Media.winmd')}`,
+    `/r:${path.join(winmdDir,'Windows.Storage.winmd')}`,
+    `/out:${tmpExecutable}`,
+    source,
+   ],{windowsHide:true,timeout:30000});
+   const binBytes=await fs.readFile(tmpExecutable);
+   const binarySha256=crypto.createHash('sha256').update(binBytes).digest('hex');
+   await fs.rename(tmpExecutable,executable);
+   await fs.writeFile(stampFile,JSON.stringify({sourceSha256:sourceHash,binarySha256}),'utf8').catch(()=>{});
+   return executable;
+  }finally{
+   await fs.rm(tmpExecutable,{force:true}).catch(()=>{});
+  }
+ })();
+ inFlightBuilds.set(key,task);
+ try{return await task;}finally{if(inFlightBuilds.get(key)===task)inFlightBuilds.delete(key);}
+}
 
 const OCR_PS_SCRIPT=`
 param([Parameter(ValueFromRemainingArguments=$true)][string[]]$Files)
@@ -133,39 +187,90 @@ while ($true) {
 }
 `;
 
-export function createPersistentOcrWorker(){
+export function createPersistentOcrWorker({root=null,executable=null,preferNative=Boolean(root||executable)}={}){
  let proc=null,dir=null,frameSeq=0,readyPromise=null,pending=null,disposed=false;
  let generation=0,requestQueue=Promise.resolve(),finishStartup=null;
+ let nativeMode=false,nativeExecutable=null,nativeDisabled=false,lastOcrStatus='idle',engineMeta={engine:null,language:''};
 
  function failPending(err){
   if(!pending)return;
   const {reject,timer}=pending;pending=null;clearTimeout(timer);reject(err);
  }
 
+ async function resolveNativeExecutable(){
+  if(!preferNative||nativeDisabled||process.platform!=='win32')return null;
+  if(nativeExecutable)return nativeExecutable;
+  if(executable){
+   try{const st=await fs.stat(executable);if(st.isFile()&&st.size>0){nativeExecutable=executable;return executable;}}catch{}
+   return null;
+  }
+  if(!root)return null;
+  const packaged=root.endsWith('app.asar');
+  if(packaged){
+   const candidate=path.join(path.dirname(root),'hex-ocr-worker.exe');
+   try{const st=await fs.stat(candidate);if(st.isFile()&&st.size>0){nativeExecutable=candidate;return candidate;}}catch{}
+   return null;
+  }
+  try{
+   const built=await buildHexOcrWorker(path.join(root,'.local/hex-ocr-worker'),path.join(root,'electron/hex-ocr-worker.cs'));
+   nativeExecutable=built;
+   return built;
+  }catch{
+   return null;
+  }
+ }
+
  async function ensureStarted(){
   const gen=generation;
   if(disposed||process.platform!=='win32')return false;
   if(proc&&!proc.killed&&readyPromise)return readyPromise;
-  if(!dir){
-   const newDir=await fs.mkdtemp(path.join(os.tmpdir(),'rift-hex-ocr-worker-'));
-   try{
-    if(disposed||gen!==generation)return false;
-    await fs.writeFile(path.join(newDir,'worker.ps1'),OCR_WORKER_PS,'utf8');
-    if(disposed||gen!==generation)return false;
-    dir=newDir;
-   }finally{
-    if(dir!==newDir)await fs.rm(newDir,{recursive:true,force:true}).catch(()=>{});
+
+  const bin=await resolveNativeExecutable();
+  if(disposed||gen!==generation)return false;
+
+  engineMeta={engine:null,language:''};
+  let command,args;
+  if(bin){
+   nativeMode=true;
+   command=bin;
+   args=[];
+  }else{
+   nativeMode=false;
+   if(!dir){
+    const newDir=await fs.mkdtemp(path.join(os.tmpdir(),'rift-hex-ocr-worker-'));
+    try{
+     if(disposed||gen!==generation)return false;
+     await fs.writeFile(path.join(newDir,'worker.ps1'),OCR_WORKER_PS,'utf8');
+     if(disposed||gen!==generation)return false;
+     dir=newDir;
+    }finally{
+     if(dir!==newDir)await fs.rm(newDir,{recursive:true,force:true}).catch(()=>{});
+    }
    }
+   command='powershell.exe';
+   args=['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',path.join(dir,'worker.ps1')];
   }
-  const scriptPath=path.join(dir,'worker.ps1');
+
+  let startupSettled=false;
+  const startedInNative=nativeMode;
+  const disableNativeOnStartupFailure=()=>{
+   if(startedInNative&&!startupSettled&&!disposed){
+    nativeDisabled=true;
+    nativeExecutable=null;
+    nativeMode=false;
+   }
+  };
+
   readyPromise=new Promise((resolve)=>{
    const done=ok=>{
     if(finishStartup!==done)return;
     finishStartup=null;
+    startupSettled=true;
     clearTimeout(startTimer);
+    if(ok)lastOcrStatus=engineMeta.engine===false?'no_language_pack':'ready';
     resolve(ok);
    };
-   const child=spawn('powershell.exe',['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',scriptPath],{windowsHide:true,stdio:['pipe','pipe','ignore']});
+   const child=spawn(command,args,{windowsHide:true,stdio:['pipe','pipe','ignore']});
    proc=child;
    let buffer='';
    const startTimer=setTimeout(()=>{
@@ -173,6 +278,8 @@ export function createPersistentOcrWorker(){
      try{child.kill();}catch{}
      proc=null;readyPromise=null;
     }
+    disableNativeOnStartupFailure();
+    lastOcrStatus='timeout';
     done(false);
    },5000);
    finishStartup=done;
@@ -183,22 +290,51 @@ export function createPersistentOcrWorker(){
    child.stdout.on('data',chunk=>{
     if(proc!==child)return;
     buffer+=chunk;
+    if(buffer.length>MAX_OCR_STDOUT_BUFFER){
+     buffer='';
+     lastOcrStatus='decode_error';
+     try{child.kill();}catch{}
+     if(proc===child){proc=null;readyPromise=null;}
+     failPending(Error('OCR worker stdout overflow'));
+     done(false);
+     return;
+    }
     let idx;
     while((idx=buffer.indexOf('\n'))>=0){
      const line=buffer.slice(0,idx).trim();
      buffer=buffer.slice(idx+1);
      if(!line)continue;
-     if(line==='READY'){done(true);continue;}
+     if(line==='READY'||line.startsWith('READY ')){
+      if(line.startsWith('READY ')){
+       try{
+        const meta=JSON.parse(line.slice(6));
+        engineMeta={engine:meta.engine===true,language:String(meta.language||'')};
+       }catch{}
+      }
+      done(true);
+      continue;
+     }
      if(pending){
       const {resolve:res,timer}=pending;pending=null;clearTimeout(timer);
       try{
        const parsed=JSON.parse(line);
-       res(Array.isArray(parsed)?parsed:parsed?[parsed]:[]);
-      }catch{res([]);}
+       if(parsed&&!Array.isArray(parsed)&&Array.isArray(parsed.rows)){
+        lastOcrStatus=String(parsed.status||(parsed.rows.length?'ok':'empty'));
+        res(parsed.rows);
+       }else{
+        const rows=Array.isArray(parsed)?parsed:parsed?[parsed]:[];
+        lastOcrStatus=rows.length?'ok':'empty';
+        res(rows);
+       }
+      }catch{
+       lastOcrStatus='decode_error';
+       res([]);
+      }
      }
     }
    });
    child.once('exit',()=>{
+    disableNativeOnStartupFailure();
     done(false);
     if(proc===child){
      proc=null;readyPromise=null;
@@ -206,14 +342,20 @@ export function createPersistentOcrWorker(){
     }
    });
    child.once('error',()=>{
+    disableNativeOnStartupFailure();
     done(false);
     if(proc===child){
      proc=null;readyPromise=null;
+     lastOcrStatus='unavailable';
      failPending(Error('OCR worker spawn error'));
     }
    });
   });
-  return readyPromise;
+  const ok=await readyPromise;
+  if(!ok&&startedInNative&&nativeDisabled&&!disposed&&gen===generation){
+   return ensureStarted();
+  }
+  return ok;
  }
 
  function warmup(){
@@ -227,25 +369,35 @@ export function createPersistentOcrWorker(){
   const gen=generation;
   const exec=async()=>{
    if(disposed||gen!==generation||process.platform!=='win32'||!Buffer.isBuffer(pngBuffer)||!pngBuffer.length)return [];
+   if(pngBuffer.length>MAX_OCR_PNG_BYTES){lastOcrStatus='decode_error';return [];}
    const ok=await ensureStarted();
-   if(!ok||gen!==generation||!proc||proc.killed||!dir)return [];
+   if(!ok||gen!==generation||!proc||proc.killed)return [];
    const child=proc;
-   const imgFile=path.join(dir,`frame-${(frameSeq++)&1}.png`);
-   await fs.writeFile(imgFile,pngBuffer);
-   if(proc!==child||gen!==generation)return [];
+   let payloadLine;
+   if(nativeMode){
+    payloadLine='B64:'+pngBuffer.toString('base64')+'\n';
+   }else{
+    if(!dir)return [];
+    const imgFile=path.join(dir,`frame-${(frameSeq++)&1}.png`);
+    await fs.writeFile(imgFile,pngBuffer);
+    if(proc!==child||gen!==generation)return [];
+    payloadLine=imgFile+'\n';
+   }
    return new Promise(resolve=>{
     const req={resolve,reject:()=>resolve([]),timer:null};
     req.timer=setTimeout(()=>{
      if(pending!==req)return;
      pending=null;
+     lastOcrStatus='timeout';
      if(proc===child){
       try{child.kill();}catch{}
       proc=null;readyPromise=null;
      }
      resolve([]);
     },timeoutMs);
+    req.timer.unref?.();
     pending=req;
-    try{child.stdin.write(imgFile+'\n');}catch{clearTimeout(req.timer);pending=null;resolve([]);}
+    try{child.stdin.write(payloadLine);}catch{clearTimeout(req.timer);pending=null;resolve([]);}
    });
   };
   const run=requestQueue.then(exec,exec);
@@ -282,7 +434,16 @@ export function createPersistentOcrWorker(){
   if(dir){const d=dir;dir=null;await fs.rm(d,{recursive:true,force:true}).catch(()=>{});}
  }
 
- return {recognizeLines,warmup,isReady:()=>!!(proc&&!proc.killed),stop,destroy};
+ return {
+  recognizeLines,
+  warmup,
+  isReady:()=>!!(proc&&!proc.killed),
+  isNative:()=>nativeMode,
+  lastStatus:()=>lastOcrStatus,
+  engineInfo:()=>({...engineMeta}),
+  stop,
+  destroy,
+ };
 }
 
 // Run Windows 10/11 built-in WinRT OCR on a batch of PNG buffers (zero extra models).

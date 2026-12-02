@@ -4,8 +4,6 @@ const {tooltipPlacement}=require('../src/core/window-placement.mjs');
 const {hexMicroHint}=require('../src/core/hex-micro-hint.mjs');
 const {orderHexCards}=require('../src/core/hex-route-card.mjs');
 const {guideRenderContext}=require('../src/guide-render-context.mjs');
-const tooltipHtml='<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'"><style>*{box-sizing:border-box}html,body{margin:0;background:transparent}body{font:11px/16px "Microsoft YaHei UI",sans-serif;color:#ced9df;padding:6px 8px;background:#0b1626f5;border:1px solid #52606c;border-radius:4px}b{display:block;color:#e8dfc9;margin-bottom:3px;font-weight:600}p{margin:0;overflow-wrap:anywhere}</style><b></b><p></p>';
-const tooltipUrl='data:text/html;charset=utf-8,'+encodeURIComponent(tooltipHtml);
 
 module.exports=function createHexMicroWindows({root,getState,setState,getPayload,getArea,getGameBounds,getScale,isActive,isQuitting,onHide,onChange,diagnostic,getPreferences=()=>({})}){
  const {BrowserWindow,ipcMain,screen}=require('electron'),entries=Object.fromEntries(HEX_WINDOWS.map(kind=>[kind,{win:null,requested:false,ready:false,adjusting:false,expectedBounds:null,last:'',timer:null,payload:null,layout:'full',view:0,regions:[],lastIgnore:true,lastPointer:null}]));
@@ -21,8 +19,11 @@ module.exports=function createHexMicroWindows({root,getState,setState,getPayload
  function createTooltip(){
   const win=new BrowserWindow({width:190,height:96,frame:false,show:false,alwaysOnTop:true,skipTaskbar:true,focusable:false,resizable:false,transparent:true,backgroundColor:'#00000000',webPreferences:{contextIsolation:true,nodeIntegration:false,sandbox:true}});tooltip=win;
   win.setAlwaysOnTop(true,'screen-saver');win.setIgnoreMouseEvents(true);win.webContents.setWindowOpenHandler(()=>({action:'deny'}));
+  const tooltipFile=path.join(root,'src/hex-tooltip.html');
+  const allowedUrl=pathToFileURL(tooltipFile).href;
+  win.webContents.on('will-navigate',(event,next)=>{if(next!==allowedUrl)event.preventDefault();});
   win.once('closed',()=>{if(tooltip===win){tooltip=null;tooltipLoaded=null;hideTooltip();}});
-  tooltipLoaded=win.loadURL(tooltipUrl);
+  tooltipLoaded=Promise.resolve(win.loadFile(tooltipFile));
   tooltipLoaded.catch(()=>{if(tooltip===win&&!win.isDestroyed())win.destroy();});
   return win;
  }

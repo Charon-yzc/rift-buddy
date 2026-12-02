@@ -86,7 +86,7 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getL
   ]);
   if(destroyed)throw Error('Hex scanner destroyed');
   depsCache={matcher,ocr,tiers,autoMod,...hudLayout,hexOverlayState:overlay.hexOverlayState};
-  if(!ocrWorker)ocrWorker=ocr.createPersistentOcrWorker();
+  if(!ocrWorker)ocrWorker=ocr.createPersistentOcrWorker({root});
   if(!autoSession)autoSession=autoMod.createHexAutoSession({closeConfirmFrames:3,autoCommitPick:false});
   return depsCache;
  }
@@ -369,7 +369,8 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getL
   }
 
   // 3. Fallback icon template detection only on explicit manual scan or when WinRT OCR is unavailable.
-  if(forceFallback||(!visible&&!ocrWorker?.isReady?.())){
+  const ocrEngineUnavailable=!ocrWorker?.isReady?.()||ocrWorker?.engineInfo?.()?.engine===false;
+  if(forceFallback||(!visible&&ocrEngineUnavailable)){
    const tmpl=await ensureTemplates(matcher,data);
    const rawImage={width:W,height:H,data:img.toBitmap(),format:'bgra'};
    const probe=matcher.quickDetectHexCards(rawImage,tmpl);
