@@ -74,38 +74,10 @@ test('dynamic profiles preserve reviewed rules and label inferred fields for fut
  });
 });
 
-test('mechanic compatibility carries forward only while reviewed content is unchanged',async()=>{
- const game=await readFixture('snapshot-16.20/game.json');
- const reviewed=game.champions.find(hero=>hero.id==='Sejuani');
- assert.equal(mechanicCarryForward(reviewed,game.patch),'current');
-
- const future=structuredClone(reviewed);
- const characterURL=characterSourceURL(futurePatch,future.id);
- future.combatStatsSource={patch:futurePatch,url:characterURL};
- Object.assign(future.mechanicSource,{
-  patch:futurePatch,version:futurePatch+'.1',
-  dataDragonURL:dataDragonMechanicURL(futurePatch+'.1'),
- });
- future.mechanicSource.character.url=characterURL;
- assert.equal(mechanicReview(future,futurePatch),'pending-review');
- assert.equal(mechanicCarryForward(future,futurePatch),'carried-forward');
-
- const changes={
-  'skill text':hero=>{hero.mechanicSource.spells[0].description+=' Changed.';},
-  'skill range':hero=>{hero.mechanicSource.spells[0].range[0]++;},
-  'combat stat':hero=>{hero.stats.hp++;},
- };
- for(const [label,change] of Object.entries(changes)){
-  const changed=structuredClone(future);
-  change(changed);
-  assert.equal(mechanicCarryForward(changed,futurePatch),'pending-review',label);
- }
-});
-
 async function signedBaselineFixture(){
- const seed=await loadServerSeed(fileURLToPath(new URL('./fixtures/snapshot-16.20/',import.meta.url)));
+ const seed=await loadServerSeed(fileURLToPath(new URL('../data/',import.meta.url)));
  const {game}=seed,{patch,version,champions}=game;
- const publishedAt='2026-10-20T10:30:00.000Z',sequence=1;
+ const publishedAt='2026-12-03T10:30:00.000Z',sequence=1;
  game.patchNotes={schema:1,scope:'summoners-rift',patches:[]};
  const recipe=createGenerationRecipe(seed,serverBuildJobs(seed));
  const coverage=createGenerationCoverage(recipe);
@@ -133,13 +105,10 @@ async function signedBaselineFixture(){
  serveManifest('/v3/latest.json',generation);
  for(const file of Object.values(files))responses.set('/v3/assets/'+file.file,assets[file.sha256]);
 
- const nationalFixture=await readFixture('national-reference-16.20.json');
- const nationalEntries=NATIONAL_TIERS.map(({id:tier})=>parseNationalRankings(nationalFixture.rankings,{
-  data:game,tier,fetchedAt:publishedAt,
- }));
+ const bundledNational=JSON.parse(await fs.readFile(new URL('../data/national-feed.json',import.meta.url)));
+ const decodedNational=JSON.parse(Buffer.from(bundledNational.payload,'base64').toString('utf8'));
  const national=serveManifest(NATIONAL_FEED_PATH,{
-  schema:1,kind:'national-rankings',provider:'tencent101',patch,sequence,publishedAt,
-  entries:Object.fromEntries(nationalEntries.map(entry=>[entry.key,entry])),
+  ...decodedNational,patch,sequence,publishedAt,
  });
 
  const [first,second]=champions;

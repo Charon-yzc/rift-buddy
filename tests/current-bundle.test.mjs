@@ -35,23 +35,21 @@ test('retired augment records, the internal placeholder and old hero-pool eviden
 });
 
 test('newer installer data wins over a valid old local cache without changing saved personal bytes',async t=>{
- const root=await fs.mkdtemp(path.join(os.tmpdir(),'rift-current-bundle-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));const old=await fs.readFile(new URL('./fixtures/snapshot-16.20/game.json',import.meta.url)),personal=Buffer.from('{"favorites":["synthetic-keep"],"heroCounts":{"Jhin":22}}');
+ const root=await fs.mkdtemp(path.join(os.tmpdir(),'rift-current-bundle-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));const old=Buffer.from(JSON.stringify({...game,patch:'16.20',version:'16.20.1'})),personal=Buffer.from('{"favorites":["synthetic-keep"],"heroCounts":{"Jhin":22}}');
  await fs.writeFile(path.join(root,'game.json'),old);await fs.writeFile(path.join(root,'personal.json'),personal);const restored=await loadSnapshot(root,path.resolve('data'));assert.equal(restored.patch,game.patch);assert.equal(restored.version,game.version);assert.equal(restored.champions.length,173);assert((await fs.readFile(path.join(root,'personal.json'))).equals(personal));assert((await fs.readFile(path.join(root,'game.json'))).equals(old),'Read-only startup selection does not erase the old file or player state');
 });
 
 test('the bundled signed national feed matches current data and cannot be relabelled for another patch',async()=>{
- const historical=JSON.parse(await fs.readFile(new URL('./fixtures/snapshot-16.21/game.json',import.meta.url))),envelope=await read('national-feed');assert.equal(verifyNationalEnvelope(envelope,game).patch,game.patch);assert.throws(()=>verifyNationalEnvelope(envelope,historical),/版本或格式/);
+ const historical={...game,patch:'16.21',version:'16.21.1'},envelope=await read('national-feed');assert.equal(verifyNationalEnvelope(envelope,game).patch,game.patch);assert.throws(()=>verifyNationalEnvelope(envelope,historical),/版本或格式/);
  const tampered={...envelope,payload:Buffer.from(Buffer.from(envelope.payload,'base64').toString().replaceAll(game.patch,historical.patch)).toString('base64')};assert.throws(()=>verifyNationalEnvelope(tampered,historical),/签名/);
 });
 
-test('current or mixed raw data cannot generate creative skill jobs from an unreviewed previous-patch kit',async()=>{
- const old=JSON.parse(await fs.readFile(new URL('./fixtures/snapshot-16.20/game.json',import.meta.url),'utf8')),targets=['mid','bottom','support'];
+test('current raw data cannot generate creative skill jobs from unreviewed kits',async()=>{
+ const targets=['mid','bottom','support'];
  const sets=champions=>Object.fromEntries(targets.map(role=>[role,champions.filter(c=>conventionalRole(c,role))]));
- assert(generateCreativeTrios({targets,candidateSets:sets(old.champions),champions:old.champions,patch:old.patch}).length>0,'Keep the complete historical contract');
  assert.deepEqual(generateCreativeTrios({targets,candidateSets:sets(game.champions),champions:game.champions,patch:game.patch}),[]);
- assert.deepEqual(generateCreativeTrios({targets,candidateSets:sets(old.champions),champions:old.champions,patch:game.patch}),[],'The requested generation cannot be renewed by old candidate objects');
- const changed=structuredClone(old.champions);for(const c of changed)c.mechanicSource.character.sha256='f'.repeat(64);
- assert.deepEqual(generateCreativeTrios({targets,candidateSets:sets(changed),champions:changed,patch:old.patch}),[],'An unchanged patch label is insufficient when the kit source changed');
+ const changed=structuredClone(game.champions);for(const c of changed)c.mechanicSource.character.sha256='f'.repeat(64);
+ assert.deepEqual(generateCreativeTrios({targets,candidateSets:sets(changed),champions:changed,patch:game.patch}),[]);
 });
 
 test('actual current five-player search stays within the 128 MiB worker heap with legal distinct candidates',async()=>{

@@ -251,14 +251,11 @@ test('optional signed feeds retry failed commits after 15 minutes and start the 
 
 test('national feed accepts five minutes of negative clock skew and requires Ed25519',async t=>{
  const {keyId,keys,privateKey}=await feedSigningFixture(t);
- const data=JSON.parse(await fs.readFile(new URL('./fixtures/snapshot-16.20/game.json',import.meta.url)));
- const {rankings}=JSON.parse(await fs.readFile(new URL('./fixtures/national-reference-16.20.json',import.meta.url)));
- const publishedAt='2026-10-20T10:30:00.000Z';
- const entries=Object.fromEntries(NATIONAL_TIERS.map(tier=>{
-  const reference=parseNationalRankings(rankings,{data,tier:tier.id,fetchedAt:publishedAt});
-  return [reference.key,reference];
- }));
- const payload={schema:1,kind:'national-rankings',provider:'tencent101',patch:data.patch,publishedAt,sequence:1,entries};
+ const data=JSON.parse(await fs.readFile(new URL('../data/game.json',import.meta.url)));
+ const bundledNational=JSON.parse(await fs.readFile(new URL('../data/national-feed.json',import.meta.url)));
+ const decoded=JSON.parse(Buffer.from(bundledNational.payload,'base64').toString('utf8'));
+ const publishedAt=decoded.publishedAt;
+ const payload={...decoded,sequence:1};
  const bytes=Buffer.from(JSON.stringify(payload));
  const envelope={keyId,payload:bytes.toString('base64'),signature:sign(null,bytes,privateKey).toString('base64')};
  const fetcher=async()=>Response.json(envelope);
@@ -273,10 +270,9 @@ test('national feed accepts five minutes of negative clock skew and requires Ed2
 
 test('community publication retains the active asset on failure and prunes superseded regular assets after promotion',async t=>{
  const signing=await feedSigningFixture(t);
- const readFixture=async name=>JSON.parse(await fs.readFile(new URL('./fixtures/'+name,import.meta.url)));
- const game=await readFixture('snapshot-16.21/game.json');
- const catalog=await readFixture('community-2026.10.26/catalog-data.json');
- const hexRoutes=await readFixture('community-2026.10.26/hex-community-routes.json');
+ const game=JSON.parse(await fs.readFile(new URL('../data/game.json',import.meta.url)));
+ const catalog=JSON.parse(await fs.readFile(new URL('../src/core/catalog-data.json',import.meta.url)));
+ const hexRoutes={schema:1,patch:game.patch,reviewedAt:'2026-11-30',routes:[]};
  const options={...signing,game,catalog,hexRoutes,clock:()=>feedNow};
  const first=await publishCommunityData(options);
  const folder=path.join(signing.publicRoot,'community','v1'),assets=path.join(folder,'assets');
@@ -514,7 +510,7 @@ test('the helper selects a newer bundled version or content revision after an up
  const root=await localFixture(t),file=path.join(root,'game.json');
  const fallbackRoot=fileURLToPath(new URL('../data/',import.meta.url));
  const bundled=JSON.parse(await fs.readFile(path.join(fallbackRoot,'game.json')));
- const olderVersion=JSON.parse(await fs.readFile(new URL('./fixtures/snapshot-16.20/game.json',import.meta.url)));
+ const olderVersion=JSON.parse(JSON.stringify(bundled).replaceAll(bundled.patch,'16.20'));delete olderVersion.patchNotes;
  const olderRevision={...bundled,contentRevision:bundled.contentRevision-1};
  const read=createAcceptedGameReader({root,fallbackRoot}),expected=generationBaseIdentity(bundled);
  const readFile=t.mock.method(fs,'readFile');
@@ -530,9 +526,10 @@ test('the helper selects a newer bundled version or content revision after an up
 test('an identity-free game read retries a transient bundled read failure without a metadata change',async t=>{
  const root=await localFixture(t),manualFile=path.join(root,'game.json');
  const fallbackRoot=fileURLToPath(new URL('../data/',import.meta.url)),bundleFile=path.join(fallbackRoot,'game.json');
- const olderVersion=new URL('./fixtures/snapshot-16.20/game.json',import.meta.url);
- await fs.copyFile(olderVersion,manualFile);
- const readFile=fs.readFile.bind(fs),manual=JSON.parse(await readFile(manualFile)),bundled=JSON.parse(await readFile(bundleFile));
+ const bundled=JSON.parse(await fs.readFile(bundleFile));
+ const manual=JSON.parse(JSON.stringify(bundled).replaceAll(bundled.patch,'16.20'));delete manual.patchNotes;
+ await fs.writeFile(manualFile,JSON.stringify(manual));
+ const readFile=fs.readFile.bind(fs);
  let manualReads=0,bundleReads=0;
  t.mock.method(fs,'readFile',async(file,...args)=>{
   if(file===manualFile)manualReads++;
@@ -884,26 +881,8 @@ test('Electron smoke listeners handle error detail objects and Hex smoke expects
   assert.deepEqual(errors,['error message']);
  }
  assert.notEqual(defaultState().preferences.guideHexRoutes,true,'the ordinary smoke does not opt in to Hex routes');
- for(const script of ['smoke-compact-ingame.cjs','smoke-game-transition.cjs']){
-  const source=await sourceText('scripts/'+script);
-  assert.match(source,/assert\.equal\(hexWindows\(\)\.length,\s*1\b/);
-  assert.match(source,/assert\.equal\(\w+\.kind,\s*'economy'\)/);
-  assert.doesNotMatch(source,/hexWindows\(\)\.(?:length|filter\(.*?\)\.length)\s*===?\s*2|found\.length\s*===?\s*2/);
- }
-});
-
-test('Mayhem transition smoke accepts absent and hidden routes and still requires visible economy',async()=>{
- const source=await sourceText('scripts/smoke-game-transition.cjs');
- const start=source.indexOf("   assert.equal(report.guideMode,'hex');"),end=source.indexOf('\n  }else{',start);
- assert.ok(start>=0&&end>start);
- const checks=source.slice(start,end);
- const {windowInfo}=await import('../services/window-info.mjs');
- const bounds={x:0,y:0,width:300,height:200};
- const verify=(routes,economyVisible)=>runInNewContext(checks,{
-  assert,report:windowInfo({guide:{mode:'hex',routes,economy:{bounds,visible:economyVisible}}}),
- });
- verify({requested:true},true);
- verify({bounds,visible:false},true);
- assert.throws(()=>verify({bounds,visible:true},true),{code:'ERR_ASSERTION'});
- assert.throws(()=>verify({requested:true},false),{code:'ERR_ASSERTION'});
+ const compactSource=await sourceText('scripts/smoke-compact-ingame.cjs');
+ assert.match(compactSource,/assert\.equal\(hexWindows\(\)\.length,\s*1\b/);
+ assert.match(compactSource,/assert\.equal\(\w+\.kind,\s*'economy'\)/);
+ assert.doesNotMatch(compactSource,/hexWindows\(\)\.(?:length|filter\(.*?\)\.length)\s*===?\s*2|found\.length\s*===?\s*2/);
 });

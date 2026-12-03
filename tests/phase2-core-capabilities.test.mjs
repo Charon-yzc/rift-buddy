@@ -70,7 +70,7 @@ test('patch notes accept both exact Riot article paths for the matching official
 });
 
 test('16.1 introduces the season crit base with separate Ashe and Infinity Edge modifiers', async () => {
-  const fixture = JSON.parse(await fs.readFile(new URL('./fixtures/crit-base-16.21.json', import.meta.url)));
+  const fixture = JSON.parse(await fs.readFile(new URL('../data/game.json', import.meta.url)));
   const crit = (id, version, items = []) => aggregateCombatStats(
     fixture.champions.find(champion => champion.id === id), 11, items, {...fixture, version},
   ).critDamage;

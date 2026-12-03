@@ -12,15 +12,22 @@ import {atomicJSON} from '../services/data.mjs';
 import {createBuildCache} from '../services/build-cache.mjs';
 import {BUILD_REGIONS,selectBuildSource} from '../src/core/build-source.mjs';
 
-const seed=await loadServerSeed('tests/fixtures/snapshot-16.20'),pair=generateKeyPairSync('ed25519'),keys={test:pair.publicKey.export({type:'spki',format:'pem'})},now=Date.parse('2026-10-19T00:00:00Z');
-function fixture(value=seed,{sequence=100,checkedAt='2026-10-18T23:00:00Z',publishedAt='2026-10-18T23:00:00Z',missingKeys}={}){
+const shiftPatch=(value,from,to)=>{
+ const out=structuredClone(value);
+ delete out.game.patchNotes;
+ for(const name of ['game','rankings','builds','hex-builds'])out[name]=JSON.parse(JSON.stringify(out[name]).replaceAll(from,to));
+ return out;
+};
+const rawSeed=await loadServerSeed('data');
+const seed=shiftPatch(rawSeed,rawSeed.game.patch,'16.20'),pair=generateKeyPairSync('ed25519'),keys={test:pair.publicKey.export({type:'spki',format:'pem'})},now=Date.parse('2026-12-03T08:00:00Z');
+function fixture(value=seed,{sequence=100,checkedAt='2026-12-03T07:00:00Z',publishedAt='2026-12-03T07:00:00Z',missingKeys}={}){
  const recipe=createGenerationRecipe(value,serverBuildJobs(value)),coverage=missingKeys&&createGenerationCoverage(recipe,missingKeys);
  const bundle=projectGenerationBundle(value,recipe,{coverage}),packed=packGenerationBundle(bundle,recipe,{coverage});
  const manifest={schema:coverage?3:2,version:value.game.version,patch:value.game.patch,sequence,publishedAt,checkedAt,files:packed.files,recipe,...(coverage?{coverage}:{})};manifest.release=generationRelease(manifest);
  const payload=Buffer.from(JSON.stringify(manifest)),envelope={keyId:'test',payload:payload.toString('base64'),signature:sign(null,payload,pair.privateKey).toString('base64')};
  return {manifest,envelope,assets:packed.assets,bundle};
 }
-const original=fixture(),newPatch=fixture(await loadServerSeed('tests/fixtures/snapshot-16.21'),{sequence:102,checkedAt:'2026-10-18T23:30:00Z'}),newerCheck=fixture(seed,{sequence:101,checkedAt:'2026-10-18T23:30:00Z'});
+const original=fixture(),newPatch=fixture(shiftPatch(rawSeed,rawSeed.game.patch,'16.21'),{sequence:102,checkedAt:'2026-12-03T07:30:00Z'}),newerCheck=fixture(seed,{sequence:101,checkedAt:'2026-12-03T07:30:00Z'});
 const oldFormulaSeed=structuredClone(seed);oldFormulaSeed.game.contentRevision=8;oldFormulaSeed.game.items[3115].tooltip.description='old unresolved formula';const oldFormulas=fixture(oldFormulaSeed,{sequence:105});
 const deferred=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve};};
 async function setup(t,{initial=seed.game,manualBase=null,prepareHook=async()=>{},write=atomicJSON,promote,initialIdle=true}={}){
@@ -121,7 +128,7 @@ test('transport observations do not create a manual-content conflict; actual ski
 });
 test('downgrades, a changed release at the same sequence and future signatures retain the accepted generation',async t=>{
  const f=await setup(t);await f.cache().check();const prior=f.get(),before=await fs.readFile(path.join(f.root,'data-generation.json'));
- for(const value of [fixture(seed,{sequence:99}),fixture(JSON.parse(JSON.stringify(seed).replaceAll('16.20','16.21')),{sequence:100}),fixture(seed,{sequence:102,publishedAt:'2026-10-20T00:00:00Z'})]){f.serve(value);await f.cache().check({force:true});assert.equal(f.get(),prior);assert.equal((await fs.readFile(path.join(f.root,'data-generation.json'))).equals(before),true);}
+ for(const value of [fixture(seed,{sequence:99}),fixture(JSON.parse(JSON.stringify(seed).replaceAll('16.20','16.21')),{sequence:100}),fixture(seed,{sequence:102,publishedAt:'2026-12-04T00:00:00Z'})]){f.serve(value);await f.cache().check({force:true});assert.equal(f.get(),prior);assert.equal((await fs.readFile(path.join(f.root,'data-generation.json'))).equals(before),true);}
  f.serve(newPatch);await f.cache().check({force:true});f.serve(newerCheck);const current=f.get();await f.cache().check({force:true});assert.equal(f.get(),current,'Older base applied under a larger statistical sequence');
 });
 test('unchanged assets reuse verified cache bytes and a disappearing asset retries discovery once',async t=>{

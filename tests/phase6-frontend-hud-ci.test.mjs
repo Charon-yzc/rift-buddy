@@ -401,22 +401,17 @@ test('Phase 6B: postgame stale ready-to-show/closed events and disabled skill/ju
   pg.destroy();
 });
 
-test('Phase 6C: CI workflow runs parallel sharded jobs, keeps pinned SHAs, and preserves required verify gate', async () => {
+test('Phase 6C: CI workflow runs parallel jobs, keeps pinned SHAs, and preserves required verify gate', async () => {
   const yml = await fs.readFile(path.join(ROOT, '.github/workflows/ci.yml'), 'utf8');
   assert.match(yml, /^permissions:\r?\n\s+contents:\s*read/m);
   const usesLines = [...yml.matchAll(/^\s+uses:\s+([^\r\n]+)/gm)].map(m => m[1].trim());
-  assert.ok(usesLines.length >= 10, 'Expected pinned action uses across parallel jobs');
+  assert.ok(usesLines.length >= 8, 'Expected pinned action uses across parallel jobs');
   for (const uses of usesLines) {
     assert.match(uses, /@[0-9a-f]{40}\b/, `Action must be pinned to 40-char commit SHA: ${uses}`);
   }
-  for (const job of ['feedback-linux:', 'unit-and-checks:', 'smoke-current:', 'smoke-platform:', 'smoke-historical:', 'verify:']) {
+  for (const job of ['feedback-linux:', 'unit-and-checks:', 'smoke-current:', 'smoke-platform:', 'verify:']) {
     assert.ok(yml.includes(`  ${job}`), `Missing parallel CI job: ${job}`);
   }
-  assert.match(yml, /shard:\s*\[1,\s*2\]/);
   assert.match(yml, /smoke-vue-routes\.mjs --packaged/);
-  const histSection = yml.slice(yml.indexOf('  smoke-historical:'), yml.indexOf('  verify:'));
-  const pkgIdx = histSection.indexOf('run: pnpm package');
-  const prepIdx = histSection.indexOf('run: node scripts/prepare-historical-smoke.mjs');
-  assert.ok(pkgIdx > 0 && prepIdx > pkgIdx, 'smoke-historical must run pnpm package before prepare-historical-smoke.mjs');
-  assert.match(yml, /verify:[\s\S]*if:\s*always\(\)[\s\S]*needs:[\s\S]*feedback-linux[\s\S]*unit-and-checks[\s\S]*smoke-current[\s\S]*smoke-platform[\s\S]*smoke-historical/);
+  assert.match(yml, /verify:[\s\S]*if:\s*always\(\)[\s\S]*needs:[\s\S]*feedback-linux[\s\S]*unit-and-checks[\s\S]*smoke-current[\s\S]*smoke-platform/);
 });

@@ -413,7 +413,7 @@ test('Hex OCR warmup waits 250 ms and retires pending work on context changes an
   assert.equal(warmups, 1);
 });
 
-const seedPath = fileURLToPath(new URL('./fixtures/snapshot-16.21/', import.meta.url));
+const seedPath = fileURLToPath(new URL('../data/', import.meta.url));
 let seedPromise;
 
 async function stagedDataFixture(t) {
