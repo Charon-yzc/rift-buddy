@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import game from '../data/game.json' with {type:'json'};
+import game from './fixtures/snapshot-16.22/game.json' with {type:'json'};
 import {BUNDLED_CATALOG,catalogIssues} from '../src/core/catalog.mjs';
 import {publicLinkOrigins,linkReviewStatuses,reviewedCatalogLinks} from '../src/core/catalog-link-review.mjs';
 import {createSlots,recommend,replaceMember,createRecommendationSearch} from '../src/core/recommend.mjs';

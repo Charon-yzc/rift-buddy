@@ -7,6 +7,7 @@ import {isDeepStrictEqual} from 'node:util';
 import vm from 'node:vm';
 import {gzipSync} from 'node:zlib';
 import game from '../data/game.json' with {type: 'json'};
+import game1622 from './fixtures/snapshot-16.22/game.json' with {type: 'json'};
 import {communityRadarFeedRelease, decodeCommunityRadarAsset} from '../services/community-radar-feed.mjs';
 import {createLcuEventSubscriber} from '../services/lcu-events.mjs';
 import {publishCommunityRadarFeed} from '../services/community-radar-publish.mjs';
@@ -684,7 +685,7 @@ test('Hex radar keeps the strict v1 stats shape and verifies optional v2 pairs a
 });
 
 test('Hex augment shares expose the bundled holdings and live pick denominators', () => {
-  const bundled = currentHexAugmentStatistics(game);
+  const bundled = currentHexAugmentStatistics(game1622);
   assert.equal(bundled.shareBasis, 'player-appearance');
   assert.equal(bundled.shareLabel, '对局结算持有占比');
   assert.equal(bundled.rows[0].holdingShare, bundled.rows[0].games / (bundled.validMatches * 10));
@@ -696,7 +697,7 @@ test('Hex augment shares expose the bundled holdings and live pick denominators'
   assert.equal(live.validMatches, null);
   assert.deepEqual(live.rows.map(({id, holdingShare}) => [id, holdingShare]), [[20001, 0.25], [20002, 0.75]]);
   assert.match(hexAugmentRankingView(liveData), /全英雄选取份额 25\.00%/);
-  assert.match(hexAugmentRankingView(game), /对局结算持有占比/);
+  assert.match(hexAugmentRankingView(game1622), /对局结算持有占比/);
 });
 
 test('Turret and Atakhan kills reach Rift recent events with only sanitized team attribution', () => {

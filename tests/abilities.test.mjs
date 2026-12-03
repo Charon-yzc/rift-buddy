@@ -10,7 +10,11 @@ import {imageEntries} from '../services/image-cache.mjs';
 const data=JSON.parse(await fs.readFile('data/game.json','utf8'));
 data.abilityReference=JSON.parse(await fs.readFile('data/abilities.json','utf8'));
 data.patchNotes=JSON.parse(await fs.readFile('data/patch-notes.json','utf8'));
-const ability=(id,key)=>championAbilities(data,id).abilities.find(a=>a.key===key);
+// Curated 16.22 semantic normalization contracts (automated server feeds on newer patches skip strict curated rewrites).
+const curatedData=JSON.parse(await fs.readFile('tests/fixtures/snapshot-16.22/game.json','utf8'));
+curatedData.abilityReference=JSON.parse(await fs.readFile('tests/fixtures/snapshot-16.22/abilities.json','utf8'));
+curatedData.patchNotes=JSON.parse(await fs.readFile('tests/fixtures/snapshot-16.22/patch-notes.json','utf8'));
+const ability=(id,key)=>championAbilities(curatedData,id).abilities.find(a=>a.key===key);
 test('all bundled champions have resolved five-slot descriptions, explicit provenance and offline icons',async()=>{
  assert.equal(validAbilityReference(data.abilityReference,data),true);
  assert.equal(data.abilityReference.champions.length,173);
@@ -20,7 +24,7 @@ test('all bundled champions have resolved five-slot descriptions, explicit prove
 });
 test('decreasing resource costs keep rank order instead of the Tencent sorted order',()=>{
  for(const [id,key,expected] of [['Akali','Q',[110,100,90,80,70]],['Darius','R',[100,100,0]],['Mel','W',[100,80,60,40,0]],['Shen','Q',[140,130,120,110,100]],['Teemo','R',[75,55,35]]])assert.deepEqual(ability(id,key).metrics.find(m=>m.label.endsWith('消耗')).values,expected);
- assert.equal(data.abilityReference.corrections.filter(c=>c.field==='cost'&&!c.evidence?.includes('patch-26-22-notes')).length,27);
+ assert.equal(curatedData.abilityReference.corrections.filter(c=>c.field==='cost'&&!c.evidence?.includes('patch-26-22-notes')).length,27);
  assert.match(ability('Mel','W').metrics.find(m=>m.label==='法力消耗').basis,/26.22正式公告/);
 });
 test('two forms have independent rank-aware cooldowns, costs and growth',()=>{
@@ -59,7 +63,7 @@ test('nine Hwei subskills and five Aphelios weapons do not inherit meaningless t
  assert.match(ability('Aphelios','Q').variants[1].description,/客户端说明的总物理伤害/);
  assert.match(ability('Aphelios','Q').variants[1].notes.join(''),/实际结算关系尚未取得真实游戏证据/);
  assert.match(ability('Aphelios','E').metrics[0].text,/没有可施放/);
- for(const c of data.abilityReference.champions)for(const a of c.abilities)for(const p of [a,...a.variants])for(const m of p.metrics.filter(m=>/范围|距离/.test(m.label)&&m.values))assert(m.values.every(v=>v>0&&v<10000),c.id+a.key);
+ for(const c of curatedData.abilityReference.champions)for(const a of c.abilities)for(const p of [a,...a.variants])for(const m of p.metrics.filter(m=>/范围|距离/.test(m.label)&&m.values))assert(m.values.every(v=>v>0&&v<10000),c.id+a.key);
 });
 test('invalid, stale or incomplete reference cannot silently masquerade as current data',async()=>{
  const clone=()=>structuredClone(data.abilityReference);

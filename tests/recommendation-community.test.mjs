@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import game from '../data/game.json' with {type:'json'};
+import game from './fixtures/snapshot-16.22/game.json' with {type:'json'};
 import {BUNDLED_CATALOG,catalogIssues,configureCatalog} from '../src/core/catalog.mjs';
 import {createSlots,recommend,createRecommendationSearch} from '../src/core/recommend.mjs';
 import {communityFitException,communityLineups} from '../src/core/recommendation-community.mjs';

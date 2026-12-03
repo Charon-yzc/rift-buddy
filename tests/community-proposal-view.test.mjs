@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
-import game from '../data/game.json' with {type:'json'};
+import game from './fixtures/snapshot-16.22/game.json' with {type:'json'};
 import {BUNDLED_CATALOG,catalogIssues} from '../src/core/catalog.mjs';
 import {createSlots,createRecommendationSearch} from '../src/core/recommend.mjs';
 import {recommendationMembers} from '../src/core/recommendation-diversity.mjs';

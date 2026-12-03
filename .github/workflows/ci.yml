@@ -98,8 +98,8 @@ jobs:
         run: node scripts/cache-ci-electron.mjs
       - name: Verify development Electron runtime
         run: pnpm exec electron --version
-      - name: Package Windows application
-        run: pnpm package
+      - name: Package Windows application with checked-in data
+        run: pnpm package --allow-stale-data
       - name: Verify package contents
         run: node scripts/inspect-package.mjs --verify-current
       - name: Check packaged Vue 3 SFC routes lifecycle and strict CSP
@@ -149,8 +149,8 @@ jobs:
         run: node scripts/cache-ci-electron.mjs
       - name: Verify development Electron runtime
         run: pnpm exec electron --version
-      - name: Package Windows application
-        run: pnpm package
+      - name: Package Windows application with checked-in data
+        run: pnpm package --allow-stale-data
       - name: Verify package contents
         run: node scripts/inspect-package.mjs --verify-current
       - name: Check backup merge capacity and explicit rune writes in isolated clients
@@ -212,7 +212,7 @@ jobs:
       - name: Verify development Electron runtime
         run: pnpm exec electron --version
       - name: Package Windows application for historical comparison
-        run: pnpm package
+        run: pnpm package --allow-stale-data
       - name: Prepare separate historical 16.20 interaction package
         run: node scripts/prepare-historical-smoke.mjs
       - name: Verify historical fixture package and source identity

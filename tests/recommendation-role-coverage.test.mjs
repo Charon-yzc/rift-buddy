@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import game from '../data/game.json' with {type:'json'};
+import game from './fixtures/snapshot-16.22/game.json' with {type:'json'};
 import {createCompositionMechanics} from '../src/core/composition-mechanics.mjs';
 import {compositionFit} from '../src/core/composition-fit.mjs';
 import {createRecommendationSearch,createSlots,recommend,replaceMember} from '../src/core/recommend.mjs';

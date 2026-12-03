@@ -25,18 +25,21 @@ test('current directory, hero source observations and complete acquisition eligi
  const unknown=hero.rows.find(r=>r.status==='unknown');assert(unknown);assert.match(unknown.reason,/未上榜.*不代表拿不到/);
  assert.equal(JSON.stringify(data),before);
 });
-test('current total is a compact directory while all four stage panels stay empty and explicitly unverified',()=>{
- const hero=data.champions.find(c=>c.id==='Yasuo'),round={hero:hero.id,context:'pool-contract',revision:0,owned:[],options:[]};
- const html=hexConfigurationView({data,hero,round}),count=hexManualAugments(data).length;
+test('current total is a compact directory while all four stage panels stay empty and explicitly unverified',async()=>{
+ const game1622=JSON.parse(await fs.readFile(new URL('./fixtures/snapshot-16.22/game.json',import.meta.url),'utf8'));
+ const builds1622=JSON.parse(await fs.readFile(new URL('./fixtures/snapshot-16.22/hex-builds.json',import.meta.url),'utf8'));
+ const data1622={...game1622,hexBuilds:builds1622.entries};
+ const hero=data1622.champions.find(c=>c.id==='Yasuo'),round={hero:hero.id,context:'pool-contract',revision:0,owned:[],options:[]};
+ const html=hexConfigurationView({data:data1622,hero,round}),count=hexManualAugments(data1622).length;
  assert.match(html,/有选取记录 · Mayhem:Meta/);assert.match(html,/data-hex-brief="[^\"]*样本中有 \d+ 局选取记录/);assert(count>28);assert.equal((html.match(/data-hex-pool-status=/g)||[]).length,count);
  assert.match(html,/data-game-tooltip-compact/);assert.match(html,/全部 /);assert.equal((html.match(/data-stage=/g)||[]).length,4);
  for(let n=1;n<=4;n++){
   const panel=html.split('data-stage="'+n+'">')[1].split('</div>')[0];
   assert.match(panel,/候选池待核实/);assert.doesNotMatch(panel,/<img|data-game-tooltip-id/);
-  const model=hexHeroPool({data,hero:hero.id,round:n});assert.equal(model.roundsComplete,false);assert.equal(model.round,n);
+  const model=hexHeroPool({data:data1622,hero:hero.id,round:n});assert.equal(model.roundsComplete,false);assert.equal(model.round,n);
   const handbook=hexPoolView(model);assert.match(handbook,new RegExp('data-round="'+n+'" aria-pressed="true"'));assert.match(handbook,new RegExp('第'+n+'次候选池待核实'));assert.doesNotMatch(handbook,/id="hex-pool-filter"/);
  }
- const pool=hexHeroPool({data,hero:hero.id});assert.deepEqual(pool.rules.stages.map(stage=>stage.id),[1,2,3,4]);assert.deepEqual(pool.rules.paths,[]);assert.match(hexPoolView(pool),/尚无完整的英雄／分轮资格表/);
+ const pool=hexHeroPool({data:data1622,hero:hero.id});assert.deepEqual(pool.rules.stages.map(stage=>stage.id),[1,2,3,4]);assert.deepEqual(pool.rules.paths,[]);assert.match(hexPoolView(pool),/尚无完整的英雄／分轮资格表/);
 });
 test('disabled catalogue rows stay out of browse without making ranking absence a ban',()=>{
  const disabled=data.augments.filter(a=>a.catalogEnabled===false);assert(disabled.length>0);

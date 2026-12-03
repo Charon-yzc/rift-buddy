@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import {parseOfficialPatchNotes,fetchPatchNotes,patchNotesURL} from '../services/patch-notes.mjs';
 import {validPatchNotes,preferredPatchNotes} from '../src/core/patch-notes.mjs';
-const game=JSON.parse(await fs.readFile('data/game.json'));
+const game=JSON.parse(await fs.readFile('tests/fixtures/snapshot-16.22/game.json'));
 const pages=Object.fromEntries(await Promise.all(['16.21','16.22'].map(async patch=>[patch,await fs.readFile(`tests/fixtures/official-patch-notes/riot-26.${patch.split('.')[1]}.html`,'utf8')])));
 const parse=patch=>parseOfficialPatchNotes(pages[patch],patch,game);
 

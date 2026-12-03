@@ -10,7 +10,7 @@ import {pairStatisticsText,pairStatisticsView} from '../src/pair-statistics-view
 import {renderResultCard} from '../src/draft-result-view.mjs';
 import {resultPlayCard} from '../src/play-card-view.mjs';
 import {companionView} from '../src/companion-view.mjs';
-const data=JSON.parse(await fs.readFile('tests/fixtures/snapshot-16.20/game.json','utf8')),source={region:'global',tier:'emerald_plus'},own=data.champions.find(c=>c.id==='Graves');
+const data=JSON.parse(await fs.readFile('tests/fixtures/snapshot-16.20/game.json','utf8')),currentGame=JSON.parse(await fs.readFile('data/game.json','utf8')),source={region:'global',tier:'emerald_plus'},own=data.champions.find(c=>c.id==='Graves');
 const member=(champion,role)=>({champion,role}),a=member('Graves','jungle'),b=member('Vex','mid');
 const entry=(m,p,games=1000,wins=550)=>({...m,url:pairApiUrl(data.champions.find(c=>c.id===m.champion).key,m.role,source,data.patch),sourceUrl:pairSourceUrl(m.champion,m.role,source,data.patch),fetchedAt:'2026-10-09T17:00:00Z',rawSha256:'a'.repeat(64),pairs:[{...p,games,wins}]});
 const snapshot=()=>({schema:1,source:'OP.GG',...source,patch:data.patch,entries:[entry(a,b),entry(b,a)]});
@@ -26,10 +26,10 @@ test('search-only pair bonus matches the complete evidence for current, old, mis
 });
 
 test('bundled same-team observations validate, load offline and retain role-specific provenance',async()=>{
- const s=await loadPairStatistics('data/pair-statistics.json',data);assert.ok(s);assert.match(s.revision,/^[a-f0-9]{64}$/);assert.equal(validatePairStatistics(s,data.champions),s);
- assert.equal(s.entries.length,309);assert.equal(s.entries.reduce((n,e)=>n+e.pairs.length,0),12360);
+ const s=await loadPairStatistics('data/pair-statistics.json',currentGame);assert.ok(s);assert.match(s.revision,/^[a-f0-9]{64}$/);assert.equal(validatePairStatistics(s,currentGame.champions),s);
+ assert.equal(s.patch,currentGame.patch);assert.equal(s.entries.length,273);assert.equal(s.entries.reduce((n,e)=>n+e.pairs.length,0),10920);
  assert.ok(s.entries.every(e=>e.pairs.every(p=>p.role!==e.role&&p.champion!==e.champion)));
- assert.equal(await loadPairStatistics('data/nonexistent-pairs.json',data),null);
+ assert.equal(await loadPairStatistics('data/nonexistent-pairs.json',currentGame),null);
 });
 
 test('vendor parser rejects identity, filter, sample and duplicate changes and excludes aggregate or unknown heroes',()=>{
@@ -51,7 +51,7 @@ test('opposite-direction samples never add and three players never get a synthet
 });
 
 test('four and five friends keep separate cached pair observations and named missing pairs without affecting ranking',async()=>{
- const snapshot=await loadPairStatistics('data/pair-statistics.json',data),members=[member('Malphite','top'),member('Diana','jungle'),member('Yasuo','mid'),member('KogMaw','bottom'),member('Lulu','support')],index=createPairStatisticsIndex(snapshot,data.champions,{source,patch:data.patch});
+ const snapshot=await loadPairStatistics('data/pair-statistics.json',currentGame),members=[member('Malphite','top'),member('Diana','jungle'),member('Yasuo','mid'),member('KogMaw','bottom'),member('Lulu','support')],index=createPairStatisticsIndex(snapshot,currentGame.champions,{source,patch:currentGame.patch});
  for(const count of [4,5]){
   const group=members.slice(0,count),evidence=index.forMembers(group),expected=count*(count-1)/2;
   assert.equal(evidence.expectedPairs,expected);assert.equal(evidence.bonus,0);assert.equal(evidence.winRate,undefined);assert.ok(evidence.pairs.length>0);
@@ -59,9 +59,9 @@ test('four and five friends keep separate cached pair observations and named mis
   for(let i=0;i<count;i++)for(let j=i+1;j<count;j++){
    const pair=index.forMembers([group[i],group[j]]);if(pair.pairs.length)assert.deepEqual(evidence.pairs.find(p=>p.members.every(m=>[group[i],group[j]].some(a=>a.role===m.role&&a.champion===m.champion))),pair.pairs[0]);
   }
-  const input={slots:slots(group),champions:data.champions,scope:'party',patch:data.patch,buildSource:source},[base]=recommend(input),[r]=recommend({...input,pairStatistics:snapshot});assert.equal(r.score,base.score);assert.deepEqual(r.pairEvidence,evidence);
-  for(const text of [pairStatisticsText(evidence,data),pairStatisticsView(evidence,data)]){assert.match(text,/每一对分别统计.*未提供四人、五人或全队胜率/);for(const pair of evidence.pairs)assert.ok(text.includes(pair.winRate.toFixed(1)+'%'));if(evidence.missingPairs.length)assert.match(text,/来源表未收录/);}
-  for(const html of [renderResultCard(r,0,data,{favorites:[]}),resultPlayCard(r,0,data),companionView({data,client:{connected:false},slots:input.slots,unassigned:[],scope:'party',style:'fun',tab:'recommend',results:[r]})]){assert.match(html,/OP.GG 同队参考/);assert.ok(html.includes(`${evidence.pairs.length}/${expected} 对有样本`)||html.includes('同队统计参考'));}
+  const input={slots:slots(group),champions:currentGame.champions,scope:'party',patch:currentGame.patch,buildSource:source},[base]=recommend(input),[r]=recommend({...input,pairStatistics:snapshot});assert.equal(r.score,base.score);assert.deepEqual(r.pairEvidence,evidence);
+  for(const text of [pairStatisticsText(evidence,currentGame),pairStatisticsView(evidence,currentGame)]){assert.match(text,/每一对分别统计.*未提供四人、五人或全队胜率/);for(const pair of evidence.pairs)assert.ok(text.includes(pair.winRate.toFixed(1)+'%'));if(evidence.missingPairs.length)assert.match(text,/来源表未收录/);}
+  for(const html of [renderResultCard(r,0,currentGame,{favorites:[]}),resultPlayCard(r,0,currentGame),companionView({data:currentGame,client:{connected:false},slots:input.slots,unassigned:[],scope:'party',style:'fun',tab:'recommend',results:[r]})]){assert.match(html,/OP.GG 同队参考/);assert.ok(html.includes(`${evidence.pairs.length}/${expected} 对有样本`)||html.includes('同队统计参考'));}
  }
 });
 

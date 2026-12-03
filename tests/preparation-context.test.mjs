@@ -10,8 +10,8 @@ import {DEFAULT_BUILD_SOURCE,projectBuildSources} from '../src/core/build-source
 import {createPreparationStore,recallPreparation} from '../src/core/preparation.mjs';
 import {captureCreativePlan} from '../src/core/creative-plan.mjs';
 import {companionPickIntent} from '../src/core/companion-plan.mjs';
-const data=JSON.parse(readFileSync(new URL('../data/game.json',import.meta.url),'utf8'));
-const currentData={...data,catalog:BUNDLED_CATALOG,builds:projectBuildSources(JSON.parse(readFileSync(new URL('../data/builds.json',import.meta.url),'utf8')).entries,DEFAULT_BUILD_SOURCE,data.patch)};
+const data=JSON.parse(readFileSync(new URL('./fixtures/snapshot-16.22/game.json',import.meta.url),'utf8'));
+const currentData={...data,catalog:BUNDLED_CATALOG,builds:projectBuildSources(JSON.parse(readFileSync(new URL('./fixtures/snapshot-16.22/builds.json',import.meta.url),'utf8')).entries,DEFAULT_BUILD_SOURCE,data.patch)};
 currentData.catalogInfo=catalogIssues(BUNDLED_CATALOG,currentData);
 const hero=id=>data.champions.find(c=>c.id===id);
 function fixture({picked='Ashe',hover='',role='bottom',...extra}={}){

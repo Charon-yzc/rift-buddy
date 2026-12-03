@@ -15,7 +15,7 @@ import {BUNDLED_CATALOG,catalogIssues} from '../src/core/catalog.mjs';
 import {catalogChoiceFor} from '../src/core/catalog-choice.mjs';
 
 const main=await fs.readFile(new URL('../electron/main.cjs',import.meta.url),'utf8');
-const data=JSON.parse(await fs.readFile(new URL('../data/game.json',import.meta.url),'utf8'));
+const data=JSON.parse(await fs.readFile(new URL('./fixtures/snapshot-16.22/game.json',import.meta.url),'utf8'));
 const code=main.slice(main.indexOf(' const guideConfirmedSlots='),main.indexOf(' const setGuideState=async'));
 const readSelection=new Function('environment','const {currentGame,latestClient,latestLive,data,state,publicClientGameId,recommendationCore,creativeComboContext,storedPreparation,rankedClientRoles,guideCore,confirmedClientDraft,comboMembers,catalogChoiceCompatible,partyRangeCount,partyRangeMode}=environment;let {appliedGuideSelection}=environment;let manualGuideReference=null,detachedGuideSelection=false;'+code+'return currentGuideSelection();');
 const choose=(currentGame,latestClient,latestLive,data,state,publicClientGameId,recommendationCore,creativeComboContext,storedPreparation,rankedClientRoles,guideCore,appliedGuideSelection)=>readSelection({currentGame,latestClient,latestLive,data,state,publicClientGameId,recommendationCore,creativeComboContext,storedPreparation,rankedClientRoles,guideCore,appliedGuideSelection,confirmedClientDraft,comboMembers,catalogChoiceCompatible,partyRangeCount,partyRangeMode});

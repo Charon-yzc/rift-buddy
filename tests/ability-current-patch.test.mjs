@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import game from '../data/game.json' with {type:'json'};
-import reference from '../data/abilities.json' with {type:'json'};
+import game from './fixtures/snapshot-16.22/game.json' with {type:'json'};
+import reference from './fixtures/snapshot-16.22/abilities.json' with {type:'json'};
 import retired from './fixtures/mel-q-retired-16.22.json' with {type:'json'};
 import {validAbilityReference} from '../src/core/abilities.mjs';
 import {retiredAbilityAlternate} from '../scripts/ability-reference-current.mjs';

@@ -11,7 +11,9 @@
 // Runtime never fetches these. Generated entries are experimental and do not
 // replace the heuristic until a supported champion cast model is reviewed.
 import fs from 'node:fs/promises';
+import path from 'node:path';
 import {pathToFileURL} from 'node:url';
+import {parseArgs} from 'node:util';
 import {landedTicks} from './spell-ticks.mjs';
 
 // bin paths use the lowercase alias; a few champions differ.
@@ -338,7 +340,9 @@ async function collectFromQueue(queue,{game,CD,champions,unresolved,failures,get
 
 if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
  const {getJSON,atomicJSON}=await import('../services/data.mjs');
- const game=JSON.parse(await fs.readFile('data/game.json','utf8'));
+ const {values}=parseArgs({options:{'data-dir':{type:'string',default:'data'}}});
+ const dataDir=values['data-dir'],spellsFile=path.join(dataDir,'spells.json');
+ const game=JSON.parse(await fs.readFile(path.join(dataDir,'game.json'),'utf8'));
  const patch=game.version.split('.').slice(0,2).join('.');
  const CD=`https://raw.communitydragon.org/${patch}`;
  const champions={},unresolved=[],failures=[];
@@ -359,10 +363,10 @@ if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
  }
  const maxFailures=Math.max(5,Math.ceil(Object.keys(champions).length*0.1));
  if(failures.length>maxFailures||Object.keys(champions).length<170||withDamage<150||pinFailures.length){
-  console.error(`Spell enrichment below bar (failures ${failures.length}, coverage ${withDamage}/${Object.keys(champions).length}, pins ${pinFailures.join(',')||'ok'}); keeping the previous data/spells.json.`);
+  console.error(`Spell enrichment below bar (failures ${failures.length}, coverage ${withDamage}/${Object.keys(champions).length}, pins ${pinFailures.join(',')||'ok'}); keeping the previous ${spellsFile}.`);
   process.exitCode=1;
  }else{
-  await atomicJSON('data/spells.json',{version:game.version,patch,fetchedAt:new Date().toISOString(),champions,coverage:{champions:Object.keys(champions).length,withDamage},unresolved:[...new Set(unresolved)],failures});
+  await atomicJSON(spellsFile,{version:game.version,patch,fetchedAt:new Date().toISOString(),champions,coverage:{champions:Object.keys(champions).length,withDamage},unresolved:[...new Set(unresolved)],failures});
  }
  console.log(JSON.stringify({champions:Object.keys(champions).length,withDamage,failures:failures.length,unresolved:[...new Set(unresolved)]},null,1));
  if(failures.length)console.log('failures:\n'+failures.join('\n'));

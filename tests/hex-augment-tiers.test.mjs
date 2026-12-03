@@ -59,8 +59,9 @@ test('hexHeroAugmentTiers works across future patches (16.22, 16.23+) with Bayes
  // Tiny 5-game 100% WR sample must stay low-sample ('—'), never S-tier!
  assert.equal(model.byId.get(1048).tier,'—');
  assert.equal(model.byId.get(1004).tier,'C');
- // Offline popularity fallback on 16.22 without augmentStats never fabricates winRate
- const offline=hexHeroAugmentTiers({data,hero:'Ahri'});
+ // Offline popularity fallback without augmentStats never fabricates winRate
+ const withoutStats={...data,hexBuilds:{...data.hexBuilds,Ahri:{...data.hexBuilds.Ahri,augmentStats:undefined}}};
+ const offline=hexHeroAugmentTiers({data:withoutStats,hero:'Ahri'});
  assert.equal(offline.mode,'popularity');
  assert.ok(offline.all.length>50);
  assert.equal(offline.all.every(r=>r.winRate===null&&r.delta===null),true);
@@ -214,7 +215,7 @@ test('parseHexAugmentStats extracts real combos, evaluateHexOffers computes hero
  const ahriRef={...structuredClone(next.hexBuilds.Ahri),patch:'16.23',poolEvidence:undefined,augmentStats:parsed};
  const luxCombo={schema:1,champion:'Lux',patch:'16.23',source:'Mayhem:Meta',sourceUrl:'https://mayhemmeta.com/champions/lux?patch=16.23',fetchedAt:'2026-11-29T04:00:00.000Z',rows:parsed.rows,combos:[{a:1030,b:1068,winRate:61.2,delta:8.1,pickRate:1.2}]};
  const luxRef={...structuredClone(next.hexBuilds.Lux),patch:'16.23',poolEvidence:undefined,augmentStats:luxCombo};
- next.hexBuilds={...next.hexBuilds,Ahri:ahriRef,Lux:luxRef};
+ next.hexBuilds={Ahri:ahriRef,Lux:luxRef};
 
  // Round 1 (no owned): comboStat must be null
  const round1=evaluateHexOffers({data:next,hero:'Ahri',offers:[1156,1030,1004],owned:[]});

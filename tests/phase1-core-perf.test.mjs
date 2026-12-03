@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import game from '../data/game.json' with {type:'json'};
+import game from './fixtures/snapshot-16.22/game.json' with {type:'json'};
 import {canonicalJSON,fingerprint} from '../src/core/content-fingerprint.mjs';
 import {BUNDLED_CATALOG as catalog,catalogIssues,configureCatalog} from '../src/core/catalog.mjs';
 import {createCatalogReviewIndex,dependencyRecords,reviewBaseline,dependencyChanges} from '../src/core/catalog-review.mjs';
@@ -237,7 +237,7 @@ test('retained pages preserve champion presentation and catalog eligibility acro
 });
 
 test('source rune lookup sees in-place changes between builds',async()=>{
- const {default:bundled}=await import('../data/builds.json',{with:{type:'json'}});
+ const {default:bundled}=await import('./fixtures/snapshot-16.22/builds.json',{with:{type:'json'}});
  const data={...game,runes:structuredClone(game.runes),builds:projectBuildSources(bundled.entries,DEFAULT_BUILD_SOURCE,game.patch)};
  const hero=data.champions.find(c=>c.id==='Ashe');
  const sourceOptions=()=>getBuild(hero,'bottom',data).runeOptions.filter(row=>row.source==='OP.GG');

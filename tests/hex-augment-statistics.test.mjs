@@ -1,5 +1,6 @@
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import vm from 'node:vm';
 import game from '../data/game.json' with {type:'json'};
+import game1622 from './fixtures/snapshot-16.22/game.json' with {type:'json'};
 import archived from '../src/core/hex-augment-statistics.json' with {type:'json'};
 import {hexAugmentStatistics,HEX_AUGMENT_STATISTICS_SOURCE,HEX_AUGMENT_STATISTICS_LICENSE} from '../src/core/hex-augment-statistics.mjs';
 import {hexAugmentRankingView} from '../src/hex-draft-view.mjs';
@@ -42,21 +43,21 @@ test('old holdings statistics stay absent from current ranking rather than becom
  const before=JSON.stringify(archived),stale={...game,hexAugmentStats:archived};assert.notEqual(archived.patch,game.patch);assert.equal(hexAugmentStatistics(stale),null);
  const html=hexAugmentRankingView(stale);assert.match(html,/暂无当版统计/);assert.doesNotMatch(html,/hex-augment-ranking-entry|[0-9]+[.][0-9]+%/);assert.equal(JSON.stringify(archived),before);
 });
-test('current 16.22 ladder uses verified totals and excludes system skill markers',()=>{
- const stats=hexAugmentStatistics(game),html=hexAugmentRankingView(game);
- assert.equal(stats.patch,game.patch);assert.equal(stats.validMatches,19790148);assert.equal(stats.rows.length,221);
+test('archived 16.22 ladder uses verified totals and excludes system skill markers',()=>{
+ const stats=hexAugmentStatistics(game1622),html=hexAugmentRankingView(game1622);
+ assert.equal(stats.patch,game1622.patch);assert.equal(stats.validMatches,19790148);assert.equal(stats.rows.length,221);
  assert(!stats.rows.some(r=>r.id>=3170&&r.id<=3176));
  assert.equal(stats.rows.find(r=>r.id===1134).winRate,1627700/2816807);
  const ids=[...html.matchAll(/class="hex-augment-ranking-entry"[^>]*data-id="(\d+)"/g)].map(m=>Number(m[1]));
  assert.deepEqual(ids,stats.rows.map(row=>row.id));assert.match(html,/16\.22.*19,790,148.*CC BY-NC 4\.0/);
- assert.equal(hexAugmentStatistics({...game,augmentError:'offline'}),null);
- assert(!hexAugmentStatistics({...game,augments:game.augments.map(a=>a.id===1134?{...a,catalogEnabled:false}:a)}).rows.some(row=>row.id===1134));
+ assert.equal(hexAugmentStatistics({...game1622,augmentError:'offline'}),null);
+ assert(!hexAugmentStatistics({...game1622,augments:game1622.augments.map(a=>a.id===1134?{...a,catalogEnabled:false}:a)}).rows.some(row=>row.id===1134));
 });
 test('external link handler permits the exact statistics source and license without broadening GitHub access',async()=>{
  const {createOpenLinkHandler}=await import('../electron/kernel/open-link-policy.cjs');
  const opened=[];
  const open=createOpenLinkHandler({getData:()=>({catalog:{duos:[],trios:[]}}),shell:{openExternal:async value=>opened.push(value)},safeSourceURL,hexCommunitySourceURLs:()=>[],hexChampionSource:'https://aramgg.com/data/champions-stats.json',isReleaseNotesUrl:()=>false});
- const currentLicense=hexAugmentStatistics(game).licenseUrl;
+ const currentLicense=hexAugmentStatistics(game1622).licenseUrl;
  for(const url of [HEX_AUGMENT_STATISTICS_SOURCE,HEX_AUGMENT_STATISTICS_LICENSE,currentLicense])await open(url);
  assert.deepEqual(opened,[HEX_AUGMENT_STATISTICS_SOURCE,HEX_AUGMENT_STATISTICS_LICENSE,currentLicense]);
  for(const url of [HEX_AUGMENT_STATISTICS_SOURCE+'?redirect=elsewhere',HEX_AUGMENT_STATISTICS_SOURCE+'/other',HEX_AUGMENT_STATISTICS_LICENSE+'?x=1','https://github.com.evil.invalid/czgreat/aramhex-data'])await assert.rejects(open(url),/不支持的链接/);

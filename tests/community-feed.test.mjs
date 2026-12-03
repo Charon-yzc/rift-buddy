@@ -20,7 +20,7 @@ const bundledParts=BUNDLED_CATALOG.version.split('.'),acceptedVersion=[...bundle
 // Historical 16.21 Hex contracts use the frozen snapshot; current-patch acceptance is separate.
 const original=JSON.parse(readFileSync(new URL('./fixtures/snapshot-16.21/game.json',import.meta.url))),routes=JSON.parse(readFileSync(new URL('../src/core/hex-community-routes.json',import.meta.url)));
 // Current Rift snapshot tests use the real current base with an empty Hex payload, never re-signed historical routes.
-const currentGame=JSON.parse(readFileSync(new URL('../data/game.json',import.meta.url))),currentRiftHex={schema:1,patch:currentGame.patch,reviewedAt:BUNDLED_CATALOG.duos.find(d=>d.id==='xayah-kayle-guard').reviewedAt,routes:[]},currentRift={game:currentGame,hexSource:currentRiftHex};
+const currentGame=JSON.parse(readFileSync(new URL('./fixtures/snapshot-16.22/game.json',import.meta.url))),currentRiftHex={schema:1,patch:currentGame.patch,reviewedAt:BUNDLED_CATALOG.duos.find(d=>d.id==='xayah-kayle-guard').reviewedAt,routes:[]},currentRift={game:currentGame,hexSource:currentRiftHex};
 const xayahMember=c=>c.duos.find(d=>d.id==='xayah-kayle-guard').members.find(m=>m.champion==='Xayah'),xayahLoadout=c=>c.loadouts.find(l=>l.id===xayahMember(c).loadoutId);
 const pair=generateKeyPairSync('ed25519'),keys={isolated:pair.publicKey.export({type:'spki',format:'pem'})},now=Date.parse(routes.reviewedAt+'T00:00:00Z');
 function signed({hexSource=routes,at=Date.parse(hexSource.reviewedAt+'T00:00:00Z'),version=acceptedVersion,sequence=at-1000,minimumApp='0.59.28',patch=hexSource.patch,publishedAt=new Date(at-1000).toISOString(),title='在线导管路线',editCatalog=()=>{}}={}){

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
-const reference=JSON.parse(await fs.readFile('data/abilities.json','utf8'));
+const reference=JSON.parse(await fs.readFile('tests/fixtures/snapshot-16.22/abilities.json','utf8'));
 const ability=(id,key)=>reference.champions.find(c=>c.id===id).abilities.find(a=>a.key===key);
 const metric=(id,key,label)=>ability(id,key).metrics.find(m=>m.label===label);
 

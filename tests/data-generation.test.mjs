@@ -36,7 +36,8 @@ test('signed global generation round-trips all four assets independently of the 
 });
 test('official notes travel inside the signed game asset without changing the mechanism identity',async()=>{
  const candidate=structuredClone(bundle),notes=JSON.parse(await fs.readFile('data/patch-notes.json'));
- notes.patches=notes.patches.filter(patch=>patch.patch!=='16.22');candidate.game.patchNotes=notes;
+ const patchNum=p=>{const [a,b]=p.split('.').map(Number);return a*100+b;};
+ notes.patches=notes.patches.filter(patch=>patchNum(patch.patch)<=patchNum(seed.game.patch));candidate.game.patchNotes=notes;
  assert.equal(generationBaseIdentity(candidate.game),generationBaseIdentity(bundle.game));
  const expected=createGenerationRecipe(candidate,serverBuildJobs(seed)),assets=packGenerationBundle(candidate,expected),value=manifest({...base,files:assets.files,recipe:expected});
  const verified=verifyGenerationEnvelope(envelope(value),{keys}),decoded=await decodeGenerationAssets(verified,assets.assets);assert.deepEqual(decoded.game.patchNotes,notes);assert.notEqual(expected.baseSha256,recipe.baseSha256);

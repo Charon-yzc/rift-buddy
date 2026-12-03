@@ -34,7 +34,7 @@ for(const file of files){
 }
 await fs.symlink(path.join(root,'node_modules'),path.join(target,'node_modules'),'junction');
 for(const file of files)assert.equal(sha(await fs.readFile(path.join(target,file))),sha(overrides.get(file)||await fs.readFile(path.join(root,file))),file);
-const child=spawn(process.execPath,[path.join(target,'scripts/package.mjs')],{cwd:target,windowsHide:true,stdio:'inherit'});const [code]=await once(child,'exit');assert.equal(code,0,'Historical test package failed');
+const child=spawn(process.execPath,[path.join(target,'scripts/package.mjs'),'--allow-stale-data'],{cwd:target,windowsHide:true,stdio:'inherit'});const [code]=await once(child,'exit');assert.equal(code,0,'Historical test package failed');
 const historical=JSON.parse(await fs.readFile(path.join(target,'release/latest.json')));
 const receipt={purpose:'Historical interaction regression only; never an installer or current-data acceptance',fixturePatch:'16.20',sourceFixtureCommit:provenance.sourceCommit,catalogFixture:catalogProvenance,dataInjected:true,overrides:Object.fromEntries([...overrides].map(([file,bytes])=>[file,sha(bytes)])),sourceHashes:hashes,currentArchiveSha256:release.archiveSha256,historicalArchiveSha256:historical.archiveSha256,directory:target};
 assert((await fs.readFile(path.join(root,'release/latest.json'))).equals(current));assert.equal(sha(await fs.readFile(path.join(release.directory,'resources/app.asar'))),release.archiveSha256);

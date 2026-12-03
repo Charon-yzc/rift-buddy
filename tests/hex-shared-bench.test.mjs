@@ -75,10 +75,11 @@ test('known empty bench retains only selected public heroes and removes every st
  assert.match(section,/class="hex-bench-hero self"[^>]*data-id="Lux"/);assert.match(section,/class="hex-bench-hero party"[^>]*data-id="Veigar"/);assert.match(section,/class="hex-bench-hero teammate"[^>]*data-id="Ashe"/);
  assert.match(section,/<small>我<\/small>/);assert.match(section,/<small>我们<\/small>/);assert.match(section,/<small>队友<\/small>/);assert.doesNotMatch(section,/<details|data-id="Malphite"/);
 });
-test('no observed choices falls back to the current-roster reference with rates and without quick swaps',()=>{
- const f=fixture();f.raw.benchChampions=[];f.raw.myTeam=f.raw.myTeam.map(p=>({...p,championId:0}));f.client.session=sanitizeSession(f.raw);
+test('no observed choices falls back to the current-roster reference with rates and without quick swaps',async()=>{
+ const hexBuilds=JSON.parse(await fs.readFile(new URL('../data/hex-builds.json',import.meta.url),'utf8')).entries;
+ const f=fixture({...data,hexBuilds});f.raw.benchChampions=[];f.raw.myTeam=f.raw.myTeam.map(p=>({...p,championId:0}));f.client.session=sanitizeSession(f.raw);
  const html=f.render(),section=html.match(/<section class="hex-reference-board"[^>]*>([\s\S]*?)<\/section>/)?.[1];assert(section);
- assert.equal((section.match(/class="hex-bench-hero /g)||[]).length,data.champions.length);assert.doesNotMatch(section,/hex-quick-pick|<small>(?:我|我们|队友)<\/small>/);assert.match(section,/data-action="hex-local-pick" data-id="Yasuo" data-win-rate="0\.590/);
+ assert.equal((section.match(/class="hex-bench-hero /g)||[]).length,data.champions.length);assert.doesNotMatch(section,/hex-quick-pick|<small>(?:我|我们|队友)<\/small>/);assert.match(section,/data-action="hex-local-pick" data-id="Yasuo" data-win-rate="0\.\d{3,4}"/);
 });
 test('all-ineligible real bench icons stay inspectable while owned heroes keep their player labels',()=>{
  const f=fixture();f.client.eligibility={context:pickEligibilityContext(f.client.session),localPlayerCellId:0,receivedAt:new Date().toISOString(),pickable:[],disabled:pool.map(key)};

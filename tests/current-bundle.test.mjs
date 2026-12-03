@@ -6,21 +6,21 @@ import {generateCreativeTrios} from '../src/core/creative-trios.mjs';import {con
 const read=name=>fs.readFile(new URL('../data/'+name+'.json',import.meta.url),'utf8').then(JSON.parse),game=await read('game'),builds=await read('builds'),hex=await read('hex-builds'),spells=await read('spells'),abilities=await read('abilities'),observations=await read('hex-hero-observations');
 const data={...game,builds:projectBuildSources(builds.entries,DEFAULT_BUILD_SOURCE,game.patch),hexBuilds:hex.entries};
 
-test('current offline game, spell and ability data share the complete 16.22 roster and exact source identity',()=>{
- assert.equal(game.version,'16.22.1');assert.equal(game.patch,'16.22');assert.equal(isCurrentHexData(game),false,'Raw 16.22 data does not renew the archived 16.21 mechanism review');assert.equal(game.champions.length,173);assert.equal(spells.version,game.version);assert.equal(abilities.version,game.version);assert(validAbilityReference(abilities,game));
+test('current offline game, spell and ability data share the complete 16.23 roster and exact source identity',()=>{
+ assert.equal(game.version,'16.23.1');assert.equal(game.patch,'16.23');assert.equal(isCurrentHexData(game),false,'Raw 16.23 data does not renew the archived 16.21 mechanism review');assert.equal(game.champions.length,173);assert.equal(spells.version,game.version);assert.equal(abilities.version,game.version);assert(validAbilityReference(abilities,game));
  assert.deepEqual(Object.keys(spells.champions).sort(),game.champions.map(c=>c.id).sort());assert.equal(abilities.champions.length,173);
- for(const c of game.champions){assert.equal(c.mechanicSource.version,game.version);assert(c.mechanicSource.character.url.startsWith('https://raw.communitydragon.org/16.22/'));assert.notEqual(mechanicReview(c,game.patch),'current','Updating raw data cannot renew Rift mechanism reviews');}
+ for(const c of game.champions){assert.equal(c.mechanicSource.version,game.version);assert(c.mechanicSource.character.url.startsWith('https://raw.communitydragon.org/16.23/'));assert.notEqual(mechanicReview(c,game.patch),'current','Updating raw data cannot renew Rift mechanism reviews');}
 });
 
-test('every current Hex hero and all 271 role references resolve usable same-patch builds without an old default',()=>{
- assert.equal(Object.keys(hex.entries).length,173);assert.equal(Object.keys(data.builds).length,271);
+test('every current Hex hero and all 273 role references resolve usable same-patch builds without an old default',()=>{
+ assert.equal(Object.keys(hex.entries).length,173);assert.equal(Object.keys(data.builds).length,273);
  for(const hero of game.champions){const ref=hex.entries[hero.id];assert(validHexReference(ref,hero,game),hero.id);assert.equal(ref.patch,game.patch);const b=getBuild(hero,'mid',data,{mode:'hex'});assert.equal(b.unavailable,undefined,hero.id);assert.equal(b.reference,ref);assert(b.items.length>=2);assert(b.items.every(i=>i.maps['12']));assert.equal(b.runePage,null);}
  for(const [key,ref]of Object.entries(data.builds)){const hero=game.champions.find(c=>c.id===ref.champion);assert.equal(key,ref.champion+':'+ref.role);assert.equal(ref.patch,game.patch);assert(validReference(ref,hero,ref.role,game));const b=getBuild(hero,ref.role,data,{mode:'rift'});assert.equal(b.reference,ref);assert(b.items.length>=2);assert.equal(b.runePage.selectedPerkIds.length,9);}
 });
 
 test('retired augment records, the internal placeholder and old hero-pool evidence never enter current player lists',()=>{
  const retired=[2031,2006,1220,2095,1345,2128,2042,2024,1356,2063,2082,2046,2118,2089],handbook=hexHandbookAugments(data),ordinary=hexOrdinaryAugments(data);
- assert.equal(data.augments.length,242);assert.equal(handbook.length,235);assert.equal(ordinary.length,0);
+ assert.equal(data.augments.length,243);assert.equal(handbook.length,236);assert.equal(ordinary.length,0);
  for(const a of data.augments.filter(a=>a.catalogEnabled===false)){assert(!handbook.some(row=>row.id===a.id));assert(!ordinary.some(row=>row.id===a.id));}
  for(const id of retired){assert(!game.augments.some(a=>a.id===id));assert(!handbook.some(a=>a.id===id));}
  assert(!handbook.some(a=>a.id===3176));for(const id of [3170,3171,3172,3173])assert(!ordinary.some(a=>a.id===id));

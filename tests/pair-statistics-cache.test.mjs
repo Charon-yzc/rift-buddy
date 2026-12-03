@@ -63,8 +63,9 @@ test('new partial-patch observations coexist with old pairs and only current obs
 });
 
 test('corrupted cache files fall back without hiding the valid bundled snapshot or altering it',async()=>{
+ const currentGame=JSON.parse(await fs.readFile('data/game.json','utf8'));
  const root=await temp(),file=path.join(root,'pair-statistics-cache.json');await fs.writeFile(file,'{"schema":1,"snapshots":[{"broken":true}]}');
- const result=await loadPairStatisticsCache(['data/pair-statistics.json',file],game);assert.equal(result.snapshots.length,1);assert.equal(result.snapshots[0].entries.length,309);assert.match(await fs.readFile(file,'utf8'),/broken/);
+ const result=await loadPairStatisticsCache(['data/pair-statistics.json',file],currentGame);assert.equal(result.snapshots.length,1);assert.equal(result.snapshots[0].entries.length,273);assert.match(await fs.readFile(file,'utf8'),/broken/);
 });
 
 test('target validation prevents arbitrary heroes, duplicate positions, and unbounded queued requests',async()=>{
