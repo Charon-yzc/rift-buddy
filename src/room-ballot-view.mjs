@@ -31,8 +31,10 @@ export function roomBallotView(room,slots,champions,options={}){
   if(!row.adopters.length)return '';
   const labels={pending:'已采用，待预选',matched:'方案一致','changed-pick':'已改选','changed-configuration':'配置已调整','pending-configuration':'配置待确认'};
   const changed=row.adopters.filter(m=>m.state.startsWith('changed')).length;
-  const title=row.adopters.map(m=>visibleNick(m.nick)+'：'+labels[m.state]).join('；')||'投票表示意向，采用由各位成员分别确认';
-  return `<p class="ballot-adoption${changed?' has-change':''}" role="status" title="${e(title)}">已采用 ${row.adopters.length}${changed?' · '+changed+' 人已改选或调整配置':''}${row.adopters.some(m=>m.state==='pending')?' · 有人待预选':''}</p>`;
+  const title=row.adopters.map(m=>visibleNick(m.nick)+'：'+(m.configurationSummary||labels[m.state])).join('；');
+  const differences=row.adopters.filter(m=>m.configurationSummary).map(m=>visibleNick(m.nick)+'：'+m.configurationSummary);
+  const changedPicks=row.adopters.filter(m=>m.state==='changed-pick').length;
+  return `<p class="ballot-adoption${changed?' has-change':''}" role="status" title="${e(title)}">已采用 ${row.adopters.length}${changedPicks?' · '+changedPicks+' 人已改选':''}${row.adopters.some(m=>m.state==='pending')?' · 有人待预选':''}${differences.length?` · ${e(differences.join('；'))}`:''}</p>`;
  };
  const names={top:'上路',jungle:'打野',mid:'中路',bottom:'下路',support:'辅助'};
  if(!board.length)return warning+compatibility;

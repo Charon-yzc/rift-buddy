@@ -1,6 +1,7 @@
 import {escape as e} from './ui.mjs';
 import {applyPresentation} from './presentation-view.mjs';
 import {normalizePresentation} from './core/presentation.mjs';
+import {formatHexPoints} from './core/hex-augment-tiers.mjs';
 
 const api=window.hexScan,root=document.getElementById('hex-scan-root');
 const sampleNumber=new Intl.NumberFormat('zh-CN');
@@ -20,9 +21,9 @@ function reportRegions(){
  api.regions(rows,{width,height,scale,offerRevision:state.offerRevision,layoutVersion:state.layoutVersion}).catch(()=>{});
 }
 
-function statRow(label,rate,delta,missing='—'){
+function statRow(label,rate,delta,missing='—',baseline=''){
  const value=Number.isFinite(rate)?`<b class="scan-wr">${rate.toFixed(1)}%</b>`:`<span class="scan-muted">${e(missing)}</span>`;
- const change=Number.isFinite(delta)?`<b class="scan-delta ${delta>=0?'pos':'neg'}">(${delta>=0?'+':''}${delta.toFixed(1)}%)</b>`:'';
+ const change=Number.isFinite(delta)?`<b class="scan-delta ${delta>=0?'pos':'neg'}" title="${e(baseline+formatHexPoints(delta))}">(${formatHexPoints(delta,'点')})</b>`:'';
  return `<div class="scan-stat-line">
   <span>${label}</span><span class="scan-stat-value">${value}${change}</span>
  </div>`;
@@ -33,7 +34,7 @@ function stats(card,ownedCount){
  const context=combo?.partnerName?
   (combo.scope==='global'?`${combo.heroCount} 英雄估算 · 配 ${combo.partnerName}`:`配 ${combo.partnerName}`):'';
  return `<div class="scan-stats">
-  ${statRow('单选胜率',card.winRate,card.delta)}
+  ${statRow('单选胜率',card.winRate,card.delta,'—','较英雄基准 ')}
   ${statRow('组合协同',combo?.winRate,combo?.delta,ownedCount?'样本不足':'首轮选卡')}
   ${context?`<p class="scan-partner">${e(context)}</p>`:''}
  </div>`;
@@ -65,6 +66,17 @@ function cardFooter(card,verdict,{picked,diagnostic,conflict,layoutVersion}){
  </footer>`;
 }
 
+function rerollView(verdict,complete){
+ const advice=complete?verdict?.rerollAdvice:null;
+ if(!advice)return verdict?.rerollSuggested?'<div class="scan-alert hud-surface">三张均偏弱或冲突，建议刷新</div>':'';
+ const action=verdict.rerollSuggested?'三张均偏弱或冲突，建议刷新':advice.shouldReroll?'建议刷新':'可保留当前候选';
+ const comparison=advice.allConflict?'以避开冲突计':'较当前推荐候选';
+ return `<div class="scan-alert scan-reroll hud-surface${advice.shouldReroll?' recommend':''}">
+  <b>${action}</b><span title="${e(advice.label)}">同池刷新期望 ${formatHexPoints(advice.evDelta,'点')} · 改善概率 ${Math.round(advice.upgradeChance*100)}%</span>
+  <small>${comparison} · 同池 ${advice.poolSize} 项等权估算</small>
+ </div>`;
+}
+
 function render(value){
  state=value;
  if(value?.presentation)applyPresentation(value.presentation);
@@ -76,9 +88,11 @@ function render(value){
  }
 
  const verdict=value.verdict,owned=new Set(value.owned||[]),refreshed=new Set(value.changedSlots||[]);
- const cardsHtml=Array.from({length:3},(_,index)=>{
-  const slot=value.slots?.[index];
-  const card=slot?.id?verdict?.cards?.find(candidate=>candidate.id===slot.id):null;
+ const cards=Array.from({length:3},(_,index)=>{
+  const id=value.slots?.[index]?.id;
+  return id?verdict?.cards?.find(candidate=>candidate.id===id):null;
+ });
+ const cardsHtml=cards.map((card,index)=>{
   const refreshedClass=refreshed.has(index)?' is-refreshed':'';
   if(!card)return `<article class="scan-card hud-surface${refreshedClass}"><p class="scan-note">识别中…</p></article>`;
 
@@ -88,7 +102,7 @@ function render(value){
   return `<article class="scan-card hud-surface${cardClass}${refreshedClass}">
    <header class="scan-head">
     <img src="${e(imgSrc('augment',card.id))}" alt="">
-    <b class="scan-name">${e(card.name||slot.name||'强化 #'+card.id)}</b>
+    <b class="scan-name">${e(card.name||value.slots[index].name||'强化 #'+card.id)}</b>
     <span class="scan-tier" data-tier="${e(tier)}">${e(tier)} ${e(tierLabel)}${card.recommended&&tier!=='S'?'<small>首选</small>':''}</span>
    </header>
    ${stats(card,owned.size)}
@@ -96,7 +110,8 @@ function render(value){
    ${cardFooter(card,verdict,{picked:owned.has(card.id),diagnostic:value.diagnosticOnly,conflict,layoutVersion:value.layoutVersion})}
   </article>`;
  }).join('');
- const alert=verdict?.rerollSuggested?'<div class="scan-alert hud-surface">三张均偏弱或冲突，建议刷新</div>':'';
+ const complete=value.slots?.length===3&&cards.every(Boolean);
+ const alert=value.error?'':rerollView(verdict,complete);
  const body=value.error?`<div class="scan-empty hud-surface">${e(value.error)}</div>`:`<div class="scan-grid">${cardsHtml}</div>`;
  root.innerHTML=`<div class="scan-wrap">${alert}${body}</div>`;
  reportRegions();

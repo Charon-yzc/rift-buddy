@@ -271,20 +271,6 @@ function createRoomCoordinator({
     room: derived.code,
     pin: derived.pin,
    });
-   if (roomAutoKey !== key) return;
-   if (renamedShare && renamedShare.round === roomBallotRound && getLatestClient()?.party?.key === key) {
-    roomBallot = roomBallot || renamedShare.ballot;
-    roomPublicShare = roomPublicShare || renamedShare.share;
-    if (roomPublicShare) {
-     getRoomUsagePublisher().publish(
-      {...roomPublicShare, ...(roomBallot ? {ballot: roomBallot} : {})},
-      {restoring: true}
-     );
-    }
-   }
-   roomAutoFailedKey = null;
-   roomAutoFailedUntil = 0;
-   diagnostic(`auto room joined ${derived.code} (${decision.reason})`);
   } catch (error) {
    if (roomAutoKey !== key) return;
    roomAutoKey = null;
@@ -297,6 +283,22 @@ function createRoomCoordinator({
     publishRoomUpdate(decorateRoom(roomService ? roomService.snapshot() : {mode: 'idle', members: [], transport: 'relay'}));
    }
    diagnostic(`auto room join failed: ${error?.message || 'unknown'}`);
+   return;
+  }
+  if (roomAutoKey !== key) return;
+  roomAutoFailedKey = null;
+  roomAutoFailedUntil = 0;
+  diagnostic(`auto room joined ${derived.code} (${decision.reason})`);
+  if (renamedShare && renamedShare.round === roomBallotRound && getLatestClient()?.party?.key === key) {
+   roomBallot = roomBallot || renamedShare.ballot;
+   roomPublicShare = roomPublicShare || renamedShare.share;
+   if (!roomPublicShare) return;
+   try {
+    getRoomUsagePublisher().publish({...roomPublicShare, ...(roomBallot ? {ballot: roomBallot} : {})}, {restoring: true});
+   } catch (error) {
+    roomAutoError = error?.message || '已连接房间，恢复分享失败';
+    publishRoomUpdate(decorateRoom(roomService.snapshot()));
+   }
   }
  };
 

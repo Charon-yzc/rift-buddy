@@ -39,6 +39,6 @@ export function analyzeTimeline(game,timeline){
   const first=positions.find(p=>Math.abs(p.minute-1)<0.2),nearest=first?[...CAMPS].sort((a,b)=>(first.x-a[2])**2+(first.y-a[3])**2-((first.x-b[2])**2+(first.y-b[3])**2))[0]:null;
   jungle={estimated:true,start:nearest?{camp:nearest[0],side:nearest[1]}:null,positions,ganks,weights:Object.fromEntries(['top','mid','bot'].map(k=>[k,positions.filter(p=>p.zone===k).length+5*ganks.filter(p=>zone(p)===k).length]))};
  }
-  if(!eventsKnown){for(const value of Object.values(objectives))value.count=null;firstDragon=null;soloDragons=null;unresolved++;}
+  if(!eventsKnown){for(const value of Object.values(objectives)){value.count=null;value.first=null;}firstDragon=null;soloDragons=null;unresolved++;}
   return {objectives,firstDragon,soloDragons,unresolved,earlyJungleDeaths,jungle};
 }

@@ -19,7 +19,7 @@ use serde_json::{json, Value};
 use tokio::sync::Semaphore;
 
 use crate::limits::{now_ms, random_salt, Limiter};
-use crate::store::Store;
+use crate::store::{is_uuid_v4, Store, StoreError};
 use crate::validate::BODY_BYTES;
 use crate::wire;
 
@@ -68,7 +68,13 @@ async fn handle(State(state): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
     let header_bytes: usize = request.headers().iter().map(|(name,value)| name.as_str().len()+value.as_bytes().len()).sum();
     if header_bytes > 4096 { return error(431, "headers too large"); }
     if request.uri().path_and_query().map(|v| v.as_str()) == Some("/healthz") && request.method() == Method::GET {
-        return respond(200, json!({ "ok": true, "service": "rift-buddy-feedback" }));
+        let cleanup = state.store.cleanup_status();
+        return respond(200, json!({
+            "ok": true, "service": "rift-buddy-feedback",
+            "lastCleanupAt": cleanup.last_cleanup_at,
+            "cleanupErrors": cleanup.cleanup_errors,
+            "oldestExpiredAgeSec": cleanup.oldest_expired_age_sec,
+        }));
     }
     if request.uri().path_and_query().map(|v| v.as_str()) != Some("/v1/feedback") {
         return error(404, "not found");
@@ -100,20 +106,41 @@ async fn handle(State(state): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
             return error(413, "too large");
         }
     }
+    let header = request.headers().get_all("x-feedback-idempotency-key");
+    let mut headers = header.iter();
+    let key = match headers.next() {
+        Some(value) => match value.to_str() {
+            Ok(key) if is_uuid_v4(key) && headers.next().is_none() => Some(key.to_owned()),
+            _ => return error(400, "invalid idempotency key"),
+        },
+        None => None,
+    };
 
     let ticket = match Arc::clone(&state.inflight).try_acquire_owned() {
         Ok(ticket) => ticket,
         Err(_) => return error(429, "rate limited"),
     };
-    if !state.limiter.admit(&forwarded, now_ms()).await {
+    let deadline = tokio::time::Instant::now() + state.receive_timeout;
+    if let Some(key) = key.as_deref() {
+        if !state.limiter.can_admit(&forwarded, now_ms()).await {
+            match tokio::time::timeout_at(deadline, state.store.has_receipt(key, now_ms())).await {
+                Ok(true) => {},
+                Ok(false) => return error(429, "rate limited"),
+                Err(_) => return error(408, "timeout"),
+            }
+        }
+    } else if !state.limiter.admit(&forwarded, now_ms()).await {
         return error(429, "rate limited");
     }
 
-    let deadline = tokio::time::Instant::now() + state.receive_timeout;
     let limited = Limited::new(request.into_body(), BODY_BYTES);
-    let collected = match tokio::time::timeout(state.receive_timeout, limited.collect()).await {
-        Err(_) => return error(408, "timeout"),
+    let collected = match tokio::time::timeout_at(deadline, limited.collect()).await {
+        Err(_) => {
+            if key.is_some() { state.limiter.admit(&forwarded, now_ms()).await; }
+            return error(408, "timeout");
+        }
         Ok(Err(failure)) => {
+            if key.is_some() { state.limiter.admit(&forwarded, now_ms()).await; }
             let too_large = failure.downcast_ref::<http_body_util::LengthLimitError>().is_some();
             return if too_large { error(413, "too large") } else { error(400, "invalid feedback") };
         }
@@ -122,24 +149,31 @@ async fn handle(State(state): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
 
     let feedback = match wire::parse(&collected) {
         Ok(feedback) => feedback,
-        Err(failure) => return error(failure.status(), "invalid feedback"),
+        Err(failure) => {
+            if key.is_some() { state.limiter.admit(&forwarded, now_ms()).await; }
+            return error(failure.status(), "invalid feedback");
+        }
     };
     // Saving must survive disconnect/response timeout and retain its permit until
     // fsync finishes; otherwise two stalled writes permit unbounded new work.
-    let store = Arc::clone(&state.store);
+    let keyed = key.is_some();
     let saving = tokio::spawn(async move {
         let _ticket = ticket;
-        store.save(&feedback, now_ms()).await
+        let admission = keyed.then_some((&state.limiter, forwarded.as_str()));
+        state.store.save_with_key(&feedback, key.as_deref(), admission, now_ms()).await
     });
     match tokio::time::timeout_at(deadline, saving).await {
         Ok(Ok(Ok(id))) => respond(201, json!({ "id": id })),
+        Ok(Ok(Err(StoreError::InvalidKey))) => error(400, "invalid idempotency key"),
+        Ok(Ok(Err(StoreError::Conflict))) => error(409, "idempotency key conflict"),
+        Ok(Ok(Err(StoreError::RateLimited))) => error(429, "rate limited"),
+        Err(_) if keyed => respond(503, json!({ "error": "feedback unavailable", "uncertain": true })),
         _ => error(503, "feedback unavailable"),
     }
 }
 
 pub async fn build(directory: &Path, caps: Caps, receive_timeout: Duration) -> std::io::Result<Router> {
     let store = Arc::new(Store::create(directory, caps.max_count, caps.max_bytes).await?);
-    store.prune(now_ms()).await?;
     {
         let store = Arc::clone(&store);
         tokio::spawn(async move {

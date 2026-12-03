@@ -3,7 +3,7 @@ import {ongoingRoster} from './core/ongoing-game.mjs';
 
 export function createOngoingGameController({request,analyze,teamAnalyze,infer,compact=timeline=>timeline,onChange=()=>{},settings={},setTimer=setInterval,clearTimer=clearInterval}){
  const state={roster:null,players:{},settings:normalizeOngoingSettings(settings),loading:false,error:'',draft:false,notes:{},met:{},groups:[],teamAnalysis:{}};
- let generation=0,rosterTicket=0,timer=null,active=false,rosterPending=false,timelineBytes=0,loadingPlayers=0,ranksPending=0,backgroundRunning=0,pagesRunning=0,sharedEpoch=-1,observedSession='',observedName='',paintedLoading=false;const visited=new Set(),flights=new Map(),playerQueue=[],backgroundQueue=[],sharedTimelines=new Map();
+ let generation=0,rosterTicket=0,timer=null,active=false,rosterPending=false,timelineBytes=0,loadingPlayers=0,ranksPending=0,backgroundRunning=0,pagesRunning=0,sharedEpoch=-1,observedSession='',observedName='',paintedLoading=false;const visited=new Map(),flights=new Map(),playerQueue=[],backgroundQueue=[],sharedTimelines=new Map();
  let gamesRevision=0,lastInferredRevision=-1,lastInferredScope='',lastInferredThreshold;
  const message=error=>String(error?.message||'读取未完成').replace(/^Error invoking remote method '[^']+':(?: Error:)?\s*/,'');
  // Everything a card shows from the roster itself; used to skip no-op repaints.
@@ -71,8 +71,28 @@ export function createOngoingGameController({request,analyze,teamAnalyze,infer,c
  }
  function remember(roster){
   if(roster.phase!=='in-game'||!roster.gameId)return;
-  const self=roster.players.find(p=>p.self);for(const p of roster.players){if(!p.puuid||p.self)continue;const round=roster.session+':'+roster.gameId+':'+p.puuid;if(visited.has(round))continue;visited.add(round);const v=state.met[p.puuid]||{count:0,ally:0,enemy:0,unknown:0};v.count++;const arena=roster.mode==='CHERRY'||p.team==='TEAM-ALL',known=!!self&&(!arena||Number.isSafeInteger(self.group)&&self.group>0&&Number.isSafeInteger(p.group)&&p.group>0);if(!known)v.unknown=(v.unknown||0)+1;else if(arena?p.group===self.group:p.team===self.team)v.ally++;else v.enemy++;state.met[p.puuid]=v;}
-  while(visited.size>1500)visited.delete(visited.values().next().value);
+  const self=roster.players.find(p=>p.self);
+  for(const p of roster.players){
+   if(!p.puuid||p.self||p.hidden)continue;
+   const round=roster.session+':'+roster.gameId+':'+p.puuid,previous=visited.get(round);
+   if(previous==='ally'||previous==='enemy')continue;
+   const arena=roster.mode==='CHERRY'||p.team==='TEAM-ALL';
+   const known=!!self&&(!arena||Number.isSafeInteger(self.group)&&self.group>0&&Number.isSafeInteger(p.group)&&p.group>0);
+   const relation=known?((arena?p.group===self.group:p.team===self.team)?'ally':'enemy'):'unknown';
+   if(previous===relation)continue;
+   visited.set(round,relation);
+   let counts=state.met[p.puuid];
+   if(previous==='unknown'){
+    if(!counts?.unknown)continue;
+    counts.unknown--;
+   }else{
+    counts??={count:0,ally:0,enemy:0,unknown:0};
+    counts.count++;
+   }
+   counts[relation]++;
+   state.met[p.puuid]=counts;
+  }
+  while(visited.size>1500)visited.delete(visited.keys().next().value);
   const ids=Object.keys(state.met);for(const id of ids.slice(0,Math.max(0,ids.length-300)))delete state.met[id];
  }
  async function loadPlayer(member,{force=false}={}){

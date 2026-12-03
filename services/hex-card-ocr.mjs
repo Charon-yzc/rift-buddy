@@ -97,7 +97,7 @@ ConvertTo-Json -InputObject $out -Compress
 `;
 
 // Long-lived single-process Windows PowerShell 5.1 WinRT OCR worker:
-// reads one PNG path per stdin line and emits one JSON line with [{text,x,y,width,height}].
+// reads one PNG path per stdin line and emits a status and OCR rows.
 const OCR_WORKER_PS=`
 $ErrorActionPreference = 'Stop'
 [Console]::InputEncoding = [System.Text.Encoding]::UTF8
@@ -119,14 +119,16 @@ try {
   $zh = [Windows.Globalization.Language]::new('zh-Hans-CN')
   if ([Windows.Media.Ocr.OcrEngine]::IsLanguageSupported($zh)) { $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($zh) }
 } catch {}
-if (-not $engine) { $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages() }
-[Console]::Out.WriteLine('READY')
+if (-not $engine) { try { $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages() } catch {} }
+$language = if ($engine) { $engine.RecognizerLanguage.LanguageTag } else { '' }
+[Console]::Out.WriteLine('READY ' + (ConvertTo-Json -InputObject @{engine = ($null -ne $engine); language = $language} -Compress))
 [Console]::Out.Flush()
 while ($true) {
   $line = [Console]::In.ReadLine()
   if ($null -eq $line -or $line -eq 'EXIT') { break }
   $path = $line.Trim()
   $rows = New-Object System.Collections.ArrayList
+  $status = if ($engine) { 'decode_error' } else { 'no_language_pack' }
   if ($engine -and $path -and (Test-Path -LiteralPath $path)) {
     $stream = $null; $writer = $null; $bmp = $null
     try {
@@ -174,14 +176,14 @@ while ($true) {
           })
         }
       }
+      $status = if ($rows.Count -gt 0) { 'ok' } else { 'empty' }
     } catch {} finally {
       if ($bmp) { try { $bmp.Dispose() } catch {} }
       if ($writer) { try { $writer.Dispose() } catch {} }
       if ($stream) { try { $stream.Dispose() } catch {} }
     }
   }
-  $json = ConvertTo-Json -InputObject @($rows) -Compress
-  if (-not $json) { $json = '[]' }
+  $json = ConvertTo-Json -InputObject @{status = $status; rows = @($rows)} -Compress
   [Console]::Out.WriteLine($json)
   [Console]::Out.Flush()
 }
@@ -229,6 +231,7 @@ export function createPersistentOcrWorker({root=null,executable=null,preferNativ
   if(disposed||gen!==generation)return false;
 
   engineMeta={engine:null,language:''};
+  lastOcrStatus='unavailable';
   let command,args;
   if(bin){
    nativeMode=true;
@@ -320,15 +323,15 @@ export function createPersistentOcrWorker({root=null,executable=null,preferNativ
        const parsed=JSON.parse(line);
        if(parsed&&!Array.isArray(parsed)&&Array.isArray(parsed.rows)){
         lastOcrStatus=String(parsed.status||(parsed.rows.length?'ok':'empty'));
-        res(parsed.rows);
+        res({status:lastOcrStatus,rows:parsed.rows});
        }else{
         const rows=Array.isArray(parsed)?parsed:parsed?[parsed]:[];
         lastOcrStatus=rows.length?'ok':'empty';
-        res(rows);
+        res({status:lastOcrStatus,rows});
        }
       }catch{
        lastOcrStatus='decode_error';
-       res([]);
+       res({status:lastOcrStatus,rows:[]});
       }
      }
     }
@@ -338,6 +341,7 @@ export function createPersistentOcrWorker({root=null,executable=null,preferNativ
     done(false);
     if(proc===child){
      proc=null;readyPromise=null;
+     lastOcrStatus='unavailable';
      failPending(Error('OCR worker exited'));
     }
    });
@@ -365,26 +369,29 @@ export function createPersistentOcrWorker({root=null,executable=null,preferNativ
   return run;
  }
 
- function recognizeLines(pngBuffer,{timeoutMs=1800}={}){
+ function recognizeFrame(pngBuffer,{timeoutMs=1800}={}){
   const gen=generation;
   const exec=async()=>{
-   if(disposed||gen!==generation||process.platform!=='win32'||!Buffer.isBuffer(pngBuffer)||!pngBuffer.length)return [];
-   if(pngBuffer.length>MAX_OCR_PNG_BYTES){lastOcrStatus='decode_error';return [];}
+   if(disposed||gen!==generation||process.platform!=='win32')return {status:'unavailable',rows:[]};
+   if(!Buffer.isBuffer(pngBuffer)||!pngBuffer.length||pngBuffer.length>MAX_OCR_PNG_BYTES){
+    lastOcrStatus='decode_error';return {status:lastOcrStatus,rows:[]};
+   }
    const ok=await ensureStarted();
-   if(!ok||gen!==generation||!proc||proc.killed)return [];
+   if(!ok||gen!==generation||!proc||proc.killed)return {status:lastOcrStatus,rows:[]};
+   if(engineMeta.engine===false)return {status:'no_language_pack',rows:[]};
    const child=proc;
    let payloadLine;
    if(nativeMode){
     payloadLine='B64:'+pngBuffer.toString('base64')+'\n';
    }else{
-    if(!dir)return [];
+    if(!dir)return {status:'unavailable',rows:[]};
     const imgFile=path.join(dir,`frame-${(frameSeq++)&1}.png`);
     await fs.writeFile(imgFile,pngBuffer);
-    if(proc!==child||gen!==generation)return [];
+    if(proc!==child||gen!==generation)return {status:'unavailable',rows:[]};
     payloadLine=imgFile+'\n';
    }
    return new Promise(resolve=>{
-    const req={resolve,reject:()=>resolve([]),timer:null};
+    const req={resolve,reject:()=>resolve({status:lastOcrStatus,rows:[]}),timer:null};
     req.timer=setTimeout(()=>{
      if(pending!==req)return;
      pending=null;
@@ -393,11 +400,14 @@ export function createPersistentOcrWorker({root=null,executable=null,preferNativ
       try{child.kill();}catch{}
       proc=null;readyPromise=null;
      }
-     resolve([]);
+     resolve({status:lastOcrStatus,rows:[]});
     },timeoutMs);
     req.timer.unref?.();
     pending=req;
-    try{child.stdin.write(payloadLine);}catch{clearTimeout(req.timer);pending=null;resolve([]);}
+    try{child.stdin.write(payloadLine);}catch{
+     clearTimeout(req.timer);pending=null;
+     lastOcrStatus='unavailable';resolve({status:lastOcrStatus,rows:[]});
+    }
    });
   };
   const run=requestQueue.then(exec,exec);
@@ -405,11 +415,16 @@ export function createPersistentOcrWorker({root=null,executable=null,preferNativ
   return run;
  }
 
+ async function recognizeLines(pngBuffer,options){
+  return (await recognizeFrame(pngBuffer,options)).rows;
+ }
+
  async function stop(){
   generation++;
   const target=proc,starting=!!finishStartup;
   finishStartup?.(false);
   proc=null;readyPromise=null;
+  lastOcrStatus='unavailable';
   failPending(Error('OCR worker stopped'));
   if(target){
    try{target.stdin.write('EXIT\n');}catch{}
@@ -435,6 +450,7 @@ export function createPersistentOcrWorker({root=null,executable=null,preferNativ
  }
 
  return {
+  recognizeFrame,
   recognizeLines,
   warmup,
   isReady:()=>!!(proc&&!proc.killed),

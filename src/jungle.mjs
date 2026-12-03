@@ -46,6 +46,7 @@ function render(value){
  const textualRoute=`<div class="route" title="${e(routeTitle)}" aria-label="刷野顺序参考">${r&&!recovering?campChain(r):''}${(!r||recovering||j.special||!early)?(lines||[]).map(line=>`<p>${e(line)}</p>`).join(''):''}</div>`;
  const warning=recovering||r?.pause?`<p class="jungle-warning"><b>${e(recovering?'续刷候选 · 确认入口安全':r.pause)}</b>${recovering&&j.lead?.title?`<span>${e(j.lead.title)}</span>`:''}</p>`:'';
  const followUp=j?.ready&&!recovering&&!r?.pause?`<b>${e(j.lead.title)}</b> · `:'';
+ const gankGaps=j?.gankGaps?.length?`<p class="action-tip"><b>抓人条件待核对</b> · ${e(j.gankGaps.join('、'))}</p>`:'';
  const markup=`<header class="hud-bar">
    <span class="hud-stripe ally" aria-hidden="true"></span><b class="hud-numbers" title="手动参考进度">${heading}${progress}</b>
    <div class="jungle-toolbar">
@@ -62,6 +63,7 @@ function render(value){
    <div class="jungle-route-tools">${previous}${stageButton}</div>
    <p class="jungle-reference" title="${e([r?.caption||routeTitle,j?.caution].filter(Boolean).join(' '))}">${r?.complete?'手动参考已看完':early&&!recovering?'起手参考 · 进度手动标记':'营地参考 · 进度手动标记'}</p>
    <p class="action-tip" title="${e([r?.hint,j?.skillNote].filter(Boolean).join(' · '))}">${followUp}${e(j?.lead?.text||'本局状态暂不可读')}</p>
+   ${gankGaps}
    ${message?`<p class="error" role="status">${e(message)}</p>`:''}
   </main>
   ${quickActions(j,r,recovering,early)}${windowResizeGrip}`;

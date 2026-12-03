@@ -23,7 +23,6 @@ import {computeHexHudBounds} from '../src/core/hex-hud-layout.mjs';
 import {OBJECTIVE_RULES, objectiveRhythm} from '../src/core/live-rhythm.mjs';
 import {hexOverlayState} from '../src/hex-overlay.mjs';
 import {hexAugmentRankingView} from '../src/hex-draft-view.mjs';
-import {escape as escapeHtml} from '../src/ui.mjs';
 import {mockRawEog} from './fixtures/post-game.mjs';
 
 const settlementOwner = {own: {puuid: 'own-puuid-123'}};
@@ -570,9 +569,9 @@ test('Hex reroll advice uses a bounded same-rarity pool and preserves the existi
   const {label, ...advice} = strong.rerollAdvice;
   assert.deepEqual(advice, {
     effectiveRound: 4, poolRarity: 'kGold', poolSize: 6, poolMeanDelta: 1.5,
-    upgradeChance: 0, evDelta: -3.5, shouldReroll: false
+    upgradeChance: 0, evDelta: -3.5, shouldReroll: false, allConflict: false
   });
-  assert.match(label, /第4轮同池均差 \+1\.5%，重随提升概率 0%/u);
+  assert.match(label, /第4轮同池均差 \+1\.5 点，重随提升概率 0%/u);
 
   const weakRows = [hexStat(20001, -1), ...tail];
   const weak = verdictFor(weakRows, {round: 5});
@@ -616,6 +615,7 @@ test('Hex reroll advice uses a bounded same-rarity pool and preserves the existi
   assert.equal(conflict.rerollAdvice.upgradeChance, 1);
   assert.equal(conflict.rerollAdvice.evDelta, 1.5);
   assert.equal(conflict.rerollAdvice.shouldReroll, true);
+  assert.equal(conflict.rerollAdvice.allConflict, true);
 });
 
 test('Hex radar keeps the strict v1 stats shape and verifies optional v2 pairs against the measured combo', async () => {
@@ -1063,19 +1063,12 @@ test('Hex HUD and scan hints refresh on inventory changes and label unconfirmed 
   await scanner.syncHud();
   assert.deepEqual([hud.messages.length, overlay.messages.length], messageCounts);
 
-  let render;
-  const augments = {scrollTop: 0, getBoundingClientRect: () => ({})};
-  const root = {innerHTML: '', querySelector: () => augments, querySelectorAll: () => [], addEventListener() {}};
-  const hexHud = {bootstrap: async () => null, onUpdate: handler => { render = handler; }, regions: async () => {}};
-  const renderer = await fs.readFile(new URL('../src/hex-hud.mjs', import.meta.url), 'utf8');
-  vm.runInNewContext(renderer.replace(/^import .+\r?\n/gm, ''), {
-    e: escapeHtml, applyPresentation() {}, document: {getElementById: () => root}, window: {hexHud, addEventListener() {}}
-  });
-  await Promise.resolve();
-  render(emptyBagHud);
-  assert.match(root.innerHTML, /<span>下一件推荐<\/span>/);
-  render(unknownHud);
-  assert.match(root.innerHTML, /<span>首件参考<\/span>/);
-  assert.doesNotMatch(root.innerHTML, /下一件推荐/);
+  const {hexHudRendererFixture} = await import('./fixtures/hex-hud-renderer.mjs');
+  const renderer = await hexHudRendererFixture();
+  renderer.render(emptyBagHud);
+  assert.match(renderer.details(), /<span>下一件推荐<\/span>/);
+  renderer.render(unknownHud);
+  assert.match(renderer.details(), /<span>首件参考<\/span>/);
+  assert.doesNotMatch(renderer.details(), /下一件推荐/);
   assert.deepEqual(f.diagnostics, []);
 });

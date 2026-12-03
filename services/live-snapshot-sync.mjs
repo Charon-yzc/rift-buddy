@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -103,6 +104,13 @@ async function fetchOptionalFeed(game, { fetcher, keys }, { latest, limit, verif
   }
 }
 
+const optionalSources = [
+  { key: 'pairs', field: 'pairStatistics', name: 'pair-statistics.json', latest: PAIRS_FEED_PATH,
+    limit: PAIRS_FEED_MAX_MANIFEST, verify: verifyPairsEnvelope, decode: decodePairsAsset },
+  { key: 'hexItems', field: 'hexItemStats', name: 'hex-items.json', latest: HEX_ITEMS_FEED_PATH,
+    limit: HEX_ITEMS_MAX_MANIFEST, verify: verifyHexItemsEnvelope, decode: decodeHexItemsAsset },
+];
+
 function result(game, hexBuilds, pairStatistics, hexItemStats, source, release) {
   return {
     data: { ...game, hexBuilds, pairStatistics, hexItemStats },
@@ -178,10 +186,26 @@ async function syncCachedSnapshot(cacheDir, fetcher, keys) {
     const manifest = verifyV3Envelope(envelope, keys);
     if (cached && !follows(manifest, cached.manifest)) return cached.snapshot;
     if (cached?.manifest.release === manifest.release) {
-      if (manifest.sequence !== cached.manifest.sequence) {
-        await atomicJSON(path.join(cacheDir, 'meta.json'), { ...cached.meta, envelope });
+      const meta = { ...cached.meta, envelope }, data = { ...cached.snapshot.data };
+      const missing = optionalSources.filter(source => data[source.field] == null);
+      const restored = await Promise.all(missing.map(source => fetchOptionalFeed(data, { fetcher, keys }, source)));
+      for (const [index, asset] of restored.entries()) {
+        if (!asset) continue;
+        const source = missing[index], target = path.join(cached.directory, source.name);
+        const stage = target + '.' + randomUUID() + '.stage';
+        try {
+          await writeAsset(cached.directory, path.basename(stage), asset.raw, asset.file);
+          await fs.rename(stage, target);
+        } finally {
+          await fs.unlink(stage).catch(() => {});
+        }
+        meta[source.key] = asset.envelope;
+        data[source.field] = asset.data;
       }
-      return cached.snapshot;
+      if (restored.some(Boolean) || manifest.sequence !== cached.manifest.sequence) {
+        await atomicJSON(path.join(cacheDir, 'meta.json'), meta);
+      }
+      return { ...cached.snapshot, data };
     }
     const assets = Object.fromEntries(await Promise.all(GENERATION_NAMES.map(async name => {
       const file = manifest.files[name];
@@ -189,14 +213,7 @@ async function syncCachedSnapshot(cacheDir, fetcher, keys) {
       return [file.sha256, bytes];
     })));
     const bundle = await decodeGenerationAssets(manifest, assets, { allowInvalidEquipment: true });
-    const [pairs, hexItems] = await Promise.all([
-      fetchOptionalFeed(bundle.game, { fetcher, keys }, {
-        latest: PAIRS_FEED_PATH, limit: PAIRS_FEED_MAX_MANIFEST, verify: verifyPairsEnvelope, decode: decodePairsAsset,
-      }),
-      fetchOptionalFeed(bundle.game, { fetcher, keys }, {
-        latest: HEX_ITEMS_FEED_PATH, limit: HEX_ITEMS_MAX_MANIFEST, verify: verifyHexItemsEnvelope, decode: decodeHexItemsAsset,
-      }),
-    ]);
+    const [pairs, hexItems] = await Promise.all(optionalSources.map(source => fetchOptionalFeed(bundle.game, { fetcher, keys }, source)));
     await writeCache(cacheDir, { envelope, manifest, assets, pairs, hexItems });
     if (cached) await removeCacheDirectory(cached.directory);
     return result(bundle.game, bundle['hex-builds'].entries, pairs?.data ?? null, hexItems?.data ?? null,

@@ -437,7 +437,9 @@ body.postgame-body {
   right: 0;
   top: calc(100% + 8px);
   z-index: 10;
-  width: 190px;
+  width: min(190px, var(--detail-width, 100vw));
+  max-height: var(--detail-height, 100vh);
+  overflow: auto;
   padding: 10px 12px;
   border: 1px solid var(--hud-border);
   border-radius: 8px;
@@ -448,12 +450,14 @@ body.postgame-body {
   text-align: left;
   font-weight: 400;
   box-shadow: var(--hud-shadow);
-  pointer-events: none;
 }
-.postgame-score-box:hover .postgame-score-detail,.postgame-score-box:focus .postgame-score-detail {display:block;}
+.postgame-score-box:hover .postgame-score-detail,.postgame-score-box:focus-within .postgame-score-detail {display:block;}
+.postgame-score-box[data-detail-side="above"] .postgame-score-detail {top:auto;bottom:calc(100% + 8px);}
+/* Keep the panel hovered while the pointer crosses the gap to its scrollbar. */
+.postgame-score-box:hover::after {content:"";position:absolute;right:0;top:100%;width:100%;height:8px;}
+.postgame-score-box[data-detail-side="above"]:hover::after {top:auto;bottom:100%;}
 
-.postgame-player-row:focus-within {z-index:2;}
-.postgame-player-row:nth-last-child(-n+2) .postgame-score-detail {top:auto;bottom:calc(100% + 8px);}
+.postgame-player-row:hover,.postgame-player-row:focus-within {z-index:2;}
 @media (max-width: 640px) {
   .postgame-content {grid-template-columns: minmax(0, 1fr);}
 }

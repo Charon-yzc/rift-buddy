@@ -376,7 +376,7 @@ async function historyAction(action,el,background=false){
  else if(action==='history-collect')await history.collect();
  else if(action==='history-collect-active')await history.collect({useFilters:true,scanFromStart:true,expectedCount:500});
  else if(action==='history-search-cancel')history.cancelSearch();
- else if(action==='history-collect-filtered'){const value=name=>document.querySelector(`[data-history-tool="${name}"]`)?.value;await history.collect({champion:Number(value('collect-champion'))||null,position:String(value('collect-position')||'').toUpperCase(),expectedCount:Number(value('collect-count'))||50,useFilters:true,scanFromStart:true});}
+ else if(action==='history-collect-filtered'){const value=name=>document.querySelector(`[data-history-tool="${name}"]`)?.value;await history.collect({champion:value('collect-champion'),position:value('collect-position'),expectedCount:Number(value('collect-count'))||50,useFilters:true,scanFromStart:true});}
  else if(action==='history-analysis-details')await history.loadAnalysisDetails();
  else if(action==='history-challenges')await history.challenges();
  else if(action==='history-copy-id'&&tab?.page)await api.copy(tab.page.player.name);
@@ -483,7 +483,7 @@ async function changeHexRound(operation,id,element){
  const context=record.context,revision=scope?Number(scope.dataset.hexRevision):record.revision;
  acceptHexRound(await api.hexRound({operation,id,context,revision}));refreshHexNotes();
 }
-let toastTimer,saveChain=Promise.resolve(),favoriteSaving=false,updateMessage='',appUpdate={phase:'idle',release:null,received:0,total:null,error:'',via:null},lastSyncStarted=0,restoringSave=false;const pendingSaves=new Set();
+let toastTimer,saveChain=Promise.resolve(),favoriteSaving=false,updateMessage='',appUpdate={phase:'idle',incrementalFailed:false,release:null,received:0,total:null,error:'',via:null},lastSyncStarted=0,restoringSave=false;const pendingSaves=new Set();
 let windowLayout={docked:false},companionTab='recommend',companionPreview=null,lastCompanionOwn='',lastCompanionIntent='',lastCompanionLocked='',autoRecommendTimer,autoRecommendationKey='';
 let lastHexDraft=null;
 const companionScroll=new Map();
@@ -993,8 +993,9 @@ function render(){
  const keptScroll=captureScroll(app);
  const sidebarPosition=captureSidebarPosition();
  const content=route==='ongoing'?ongoingGameView(ongoing.state,data):route==='history'?matchHistoryView(history.state,data):route==='draft'?renderDraft():route==='room'?renderRoom():route==='builds'?renderLibrary():route==='reference'?renderReference():route==='rankings'?rankingContent():route==='patches'?'<div data-vue-route="patches"></div>':route==='hex'?renderHex():route==='favorites'?renderFavorites():renderSettings();
- historyTooltips.close();ongoingTooltips.close();replacingApp=true;
- try{vueRoutes.render(app,shell+content+'</main></div></div>',{route,props:route==='favorites'?{data,favorites:saved.favorites}:route==='history'?currentHistoryCards():route==='builds'?{data,query:libraryQuery,role:libraryRole}:route==='patches'?{data,patch:patchVersion,query:patchQuery}:undefined});}finally{replacingApp=false;}
+ historyTooltips.close();ongoingTooltips.close();replacingApp=true;let routeRender;
+ try{routeRender=vueRoutes.render(app,shell+content+'</main></div></div>',{route,props:route==='favorites'?{data,favorites:saved.favorites}:route==='history'?currentHistoryCards():route==='builds'?{data,query:libraryQuery,role:libraryRole}:route==='patches'?{data,patch:patchVersion,query:patchQuery}:undefined});}finally{replacingApp=false;}
+ if(routeRender?.reusedShell)return;
  renderedItemReference=itemReference;
  restoreSidebarPosition(sidebarPosition);
  renderedDisclosureScope='main:'+route+':'+(route==='draft'?activeCreativePlan?.id||'':route==='reference'?(referenceKind==='items'?['items',referenceItemMode,referenceItem].join(':'):referenceKind==='runes'?['runes',referenceRuneId].join(':'):[referenceHero,referenceRole,referenceTab].join(':')):'');disclosureState.restore(renderedDisclosureScope,app);restoreScroll(app,keptScroll);markNewRoomProposals(previousProposals);
@@ -2057,7 +2058,7 @@ function recommendationInput(refreshFamiliarity=false,operation=null){
  const knownPicks=new Set((contextSession?.myTeam||[]).map(player=>data.champions.find(champion=>Number(champion.key)===Number(player.championId))?.id).filter(Boolean));
  const publicPicks=[...new Set([...unassigned.map(p=>p.champion),...unassignedPublicPicks(base,contextSession,data.champions).map(p=>p.champion)])].filter(id=>!contextSession||knownPicks.has(id));
  const liveFamiliarity=roomFamiliarityContext({client,room,slots:contextSlots,scope,ownRole,summary:championUsage,mass:saved.preferences.familiarityMass});
- const input={includePreselected,rankedDraft:resolvedRankedDraft(client,data,saved.draft?.enemyRoles),randomSeed:String(publicClientGameId(client)||recommendationSessionSeed)+(recommendationBatch?":batch:"+recommendationBatch:""),clientSession:contextSession,party:currentParty(),soloRole,soloChampion:scope==='solo'?(own?.id||base.find(s=>s.role===soloRole&&s.locked)?.champion||null):null,slots:contextSlots,champions:data.champions,builds:data.builds,pairStatistics:data.pairStatistics,buildSource:data.buildSource,patch:data.patch,sourceRoles:currentRoleEvidence(),style,scope,pool:saved.preferences.pool,poolMode:saved.preferences.poolMode,play:saved.preferences.play,rolePools:saved.preferences.rolePools,catalog:data.catalog,catalogStatus:data.catalogInfo?.status,linkReviewContext:{baseKind:data.catalogInfo?.baseKind,combinationOrigins:data.catalogInfo?.combinationOrigins,publicIds:data.catalogInfo?.linkOrigins,status:data.catalogInfo?.linkStatus},excluded:[...saved.excluded],publicBans:clientBans,eligibleByRole:eligibility.eligibleByRole,confirmedPick:localPickLocked(session)?eligibility.confirmedPick:null,publicPicks,enemy:client.session?.allowDuplicatePicks===false?publicMatchupIds():[],visibleEnemies:publicMatchupIds(),creativePlan:draftComparing?null:currentPlan,catalogChoice:draftComparing?null:saved.draft?.catalogChoice,version:data.version,catalogVersion:data.catalog.version,limit:6,offset};
+ const input={includePreselected,rankedDraft:resolvedRankedDraft(client,data,saved.draft?.enemyRoles),randomSeed:String(publicClientGameId(client)||recommendationSessionSeed)+(recommendationBatch?":batch:"+recommendationBatch:""),clientSession:contextSession,party:currentParty(),soloRole,soloChampion:scope==='solo'?(own?.id||base.find(s=>s.role===soloRole&&s.locked)?.champion||null):null,slots:contextSlots,champions:data.champions,builds:data.builds,pairStatistics:data.pairStatistics,buildSource:data.buildSource,patch:data.patch,sourceRoles:currentRoleEvidence(),style,scope,pool:saved.preferences.pool,poolMode:saved.preferences.poolMode,play:saved.preferences.play,rolePools:saved.preferences.rolePools,catalog:data.catalog,catalogStatus:data.catalogInfo?.status,linkReviewContext:{baseKind:data.catalogInfo?.baseKind,combinationOrigins:data.catalogInfo?.combinationOrigins,publicIds:data.catalogInfo?.linkOrigins,status:data.catalogInfo?.linkStatus},excluded:[...saved.excluded],publicBans:clientBans,eligibleByRole:eligibility.eligibleByRole,eligibilityStepsByRole:eligibility.eligibilityStepsByRole,confirmedPick:localPickLocked(session)?eligibility.confirmedPick:null,publicPicks,enemy:client.session?.allowDuplicatePicks===false?publicMatchupIds():[],visibleEnemies:publicMatchupIds(),creativePlan:draftComparing?null:currentPlan,catalogChoice:draftComparing?null:saved.draft?.catalogChoice,version:data.version,catalogVersion:data.catalog.version,limit:6,offset};
  input.ownRole=ownRole;
  input.fitSlots=recommendationDraft(slots,client.connected?client.session:null,data.champions,{ownRole,party:currentParty()});input.fitSession=client.connected?client.session:null;
  const captured=operation?.captured===true;
@@ -2252,7 +2253,7 @@ async function checkAppUpdate(silent=false){
  const cleanError=message=>String(message||'请稍后重试').replace(/^Error invoking remote method '[^']+':(?: Error:)?\s*/,'');
  try{
   const snapshot=await api.checkAppUpdate(silent);
-  if(appUpdate.phase==='checking')appUpdate={phase:snapshot.phase,release:snapshot.release||null,received:snapshot.received||0,total:snapshot.total??null,kind:snapshot.kind||snapshot.record?.kind||'full',via:snapshot.via||null,error:snapshot.error||'',...(snapshot.record?{record:snapshot.record}:{}),...(snapshot.dismissed?{dismissed:true}:{})};
+  if(appUpdate.phase==='checking')appUpdate={incrementalFailed:Boolean(snapshot.incrementalFailed),phase:snapshot.phase,release:snapshot.release||null,received:snapshot.received||0,total:snapshot.total??null,kind:snapshot.kind||snapshot.record?.kind||'full',via:snapshot.via||null,error:snapshot.error||'',...(snapshot.record?{record:snapshot.record}:{}),...(snapshot.dismissed?{dismissed:true}:{})};
   if(['available','current','ready','paused'].includes(snapshot.phase)){saved.preferences.lastAppUpdateCheck=new Date().toISOString();persist();}
   if(!silent){if(snapshot.phase==='available')toast(`发现新版 v${snapshot.release.version}，可下载安装`);else if(snapshot.phase==='ready')toast(snapshot.record?.kind==='incremental'?'增量更新已就绪，可安装更新':'新版安装包已就绪，可退出并安装');else if(snapshot.phase==='paused')toast('已找到上次下载，可继续下载');else if(snapshot.phase==='current')toast('软件已是最新版本');else toast('软件更新检查未完成：'+cleanError(snapshot.error),true);}
  }catch(err){appUpdate={phase:'error',release:null,received:0,total:null,error:cleanError(err.message),via:null};if(!silent)toast('软件更新检查未完成：'+appUpdate.error,true);}
@@ -2265,18 +2266,20 @@ function saveUpdateMirror(value){
  const settled=error=>{if(updateMirrorSave===request){updateMirrorSave=null;updateMirrorError=error||null;}};request.then(()=>settled(),settled);
  return request;
 }
-async function downloadAppUpdate(){
+async function downloadAppUpdate(options = {}){
  if(appUpdateStart)return;
- const request={previous:{...appUpdate},waitingSource:true};appUpdateStart=request;appUpdate={...appUpdate,phase:'downloading',error:''};render();
+ const request={previous:{...appUpdate},waitingSource:true};appUpdateStart=request;appUpdate={...appUpdate,phase:'downloading',incrementalFailed:false,error:''};render();
  try{
   while(updateMirrorSave){await updateMirrorSave;if(appUpdateStart!==request)return;}
   if(appUpdateStart!==request)return;
   if(updateMirrorError)throw updateMirrorError;
-  request.waitingSource=false;await api.downloadAppUpdate();
+  request.waitingSource=false;
+  if(options?.forceFull)await api.downloadAppUpdate({forceFull:true});
+  else await api.downloadAppUpdate();
  }catch(err){
   if(appUpdateStart!==request)return;
   if(updateMirrorError===err)updateMirrorError=null;
-  const prev=appUpdate;appUpdate={phase:'error',release:request.previous.release,received:0,total:null,error:String(err.message||'下载未完成').replace(/^Error invoking remote method '[^']+':(?: Error:)?\s*/,''),via:prev.via||null,fallbackNotice:prev.fallbackNotice||false};render();toast(appUpdate.error,true);
+  const prev=appUpdate;appUpdate={phase:'error',release:request.previous.release,received:0,total:null,error:String(err.message||'下载未完成').replace(/^Error invoking remote method '[^']+':(?: Error:)?\s*/,''),via:prev.via||null,fallbackNotice:prev.fallbackNotice||false,incrementalFailed:Boolean(prev.incrementalFailed||err?.incrementalFailed)};render();toast(appUpdate.error,true);
  }finally{if(appUpdateStart===request)appUpdateStart=null;}
 }
 async function stopAppUpdateDownload(pause=false){
@@ -2758,6 +2761,7 @@ document.addEventListener('click',async event=>{
  else if(action==='app-update-check-toggle'){saved.preferences.appUpdateCheck=!saved.preferences.appUpdateCheck;persist();render();}
  else if(action==='app-update-check')await checkAppUpdate();
  else if(action==='app-update-download')await downloadAppUpdate();
+ else if(action==='app-update-download-full')await downloadAppUpdate({forceFull:true});
  else if(action==='app-update-cancel')await stopAppUpdateDownload();
  else if(action==='app-update-pause')await stopAppUpdateDownload(true);
  else if(action==='app-update-install')await installAppUpdate();
@@ -2845,7 +2849,7 @@ document.addEventListener('error',event=>{const img=event.target;if(img.tagName!
 window.addEventListener('unhandledrejection',event=>{toast(event.reason?.message||'操作失败，请重试',true);event.preventDefault();});
 let stopDataUpdates;
 window.addEventListener('pagehide',()=>{if(appUpdateStart?.waitingSource)appUpdateStart=null;stopDataUpdates?.();dataState.dispose();});
-try{api.onHexRound?.(acceptHexRound);api.onHexScanResult?.(res=>{if(res?.slots?.length)render();});stopDataUpdates=api.onData?.(acceptSharedData);boot=await api.bootstrap();appUpdate=boot.appUpdate||appUpdate;saved=boot.state;try{dataState.bootstrap({data:boot.data,revision:boot.dataRevision||0});}finally{boot.data=null;}savedBase=structuredClone(saved);stateRevision=boot.stateRevision||0;stateRecovery=saved.recovery||null;
+try{api.onHexRound?.(acceptHexRound);api.onHexScanResult?.(res=>{if(res?.slots?.length)render();});stopDataUpdates=api.onData?.(acceptSharedData);boot=await api.bootstrap();if(boot.appUpdate)appUpdate={...boot.appUpdate,incrementalFailed:Boolean(boot.appUpdate.incrementalFailed)};saved=boot.state;try{dataState.bootstrap({data:boot.data,revision:boot.dataRevision||0});}finally{boot.data=null;}savedBase=structuredClone(saved);stateRevision=boot.stateRevision||0;stateRecovery=saved.recovery||null;
  history.state.streamer=saved.preferences.ongoing?.streamer===true;
  ongoing.configure(saved.preferences.ongoing||{}).catch(()=>{});
   acceptHexRound(boot.hexRound);client=boot.client||client;championUsage=boot.championUsage||null;history.observeClient({...client,historySession:championUsage?.session||''});runeAppliedKeys.observe(client);windowLayout=boot.windowLayout||{docked:false};api.onWindowLayout?.(acceptWindowLayout);
@@ -2865,7 +2869,7 @@ try{api.onHexRound?.(acceptHexRound);api.onHexScanResult?.(res=>{if(res?.slots?.
  api.onMainPage?.(destination=>{if(windowLayout.docked)return;if(destination?.route==='reference'&&champ(destination.id)){referenceKind='champions';referenceHero=destination.id;referenceTab=destination.tab==='changes'?'changes':'skills';referenceSkill='Q';referenceVariant=0;route='reference';}else if(destination?.route==='hex-source'&&champ(destination.id)){hexHeroSelectionRevision++;hexHero=destination.id;refreshHexNotes();hexTab='handbook';route='hex';}else if(destination?.route==='settings')route='settings';else if(destination?.route==='history'){route='history';history.openOwnGame(destination.gameId).catch(error=>toast(error.message,true));}else return;closeOverlay();render();if(destination.route==='hex-source'){const linked=destination.routeId?.match(/^([A-Za-z][A-Za-z0-9]{0,39})-item-(\d+)$/);if(linked?.[1]===destination.id&&data.augments.some(a=>a.id===Number(linked[2]))){showAugment(Number(linked[2]));return;}const details=[...document.querySelectorAll('.hex-route-details')].find(row=>row.dataset.guideSection==='hex-route-'+destination.routeId);if(details){details.open=true;details.scrollIntoView({block:'nearest'});details.querySelector('summary')?.focus({preventScroll:true});}}});
  api.onProgress?.(message=>{updateMessage=message;const status=document.getElementById('update-message');if(status)status.textContent=message;});
  api.onPreselection?.(value=>{if(value?.message)toast(value.message,true);});
- api.onAppUpdate?.(snapshot=>{if(appUpdateStart?.waitingSource){if(!['downloading','verifying','ready','installing','pausing','cancelling'].includes(snapshot.phase))return;appUpdateStart=null;}appUpdate={phase:snapshot.phase||'idle',release:snapshot.release||null,received:snapshot.received||0,total:snapshot.total??null,error:snapshot.error||'',via:snapshot.via||null,kind:snapshot.kind||snapshot.record?.kind||'full',fallbackNotice:snapshot.fallbackNotice||false,...(snapshot.record?{record:snapshot.record}:{}),...(snapshot.dismissed?{dismissed:true}:{})};if(route==='settings'&&!patchAppUpdateProgress(document,appUpdate))render();});
+ api.onAppUpdate?.(snapshot=>{if(appUpdateStart?.waitingSource){if(!['downloading','verifying','ready','installing','pausing','cancelling'].includes(snapshot.phase))return;appUpdateStart=null;}appUpdate={incrementalFailed:Boolean(snapshot.incrementalFailed),phase:snapshot.phase||'idle',release:snapshot.release||null,received:snapshot.received||0,total:snapshot.total??null,error:snapshot.error||'',via:snapshot.via||null,kind:snapshot.kind||snapshot.record?.kind||'full',fallbackNotice:snapshot.fallbackNotice||false,...(snapshot.record?{record:snapshot.record}:{}),...(snapshot.dismissed?{dismissed:true}:{})};if(route==='settings'&&!patchAppUpdateProgress(document,appUpdate))render();});
  saved.preferences={style:'fun',autoCheck:true,autoLive:true,appUpdateCheck:true,pool:[],poolMode:'off',...saved.preferences};saved.preferences.play={difficulty:'any',tempo:'any',unusual:true,meleeBottom:true,...saved.preferences.play};saved.preferences.rolePools=Object.fromEntries(ROLES.map(r=>[r.id,{heroes:[],mode:'off',...saved.preferences.rolePools?.[r.id]}]));saved.preferences.buildSource=normalizeBuildSource(saved.preferences.buildSource);dataState.selectSource();saved.favorites=saved.favorites||[];saved.excluded=saved.excluded||[];
  if(saved.draft?.slots){try{validateSlots(saved.draft.slots,data.champions);slots=saved.draft.slots;}catch{}}
  activeCreativePlan=saved.draft?.creativePlan?validateCreativePlan(saved.draft.creativePlan,slots,{allowUnknown:true}):null;

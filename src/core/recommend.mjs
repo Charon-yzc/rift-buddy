@@ -237,7 +237,7 @@ export function recommend(input,{communityCandidates=null}={}){
  return candidates.map(candidate=>candidate.render());
 }
 
-function createOrderedRecommendationStream({slots,champions,style='fun',excluded=[],publicBans=[],eligibleByRole={},confirmedPick=null,enemy=[],visibleEnemies=enemy,publicPicks=[],publicAllies=[],rankedDraft=null,sourceRoles=[],limit=5,offset=0,builds={},pairStatistics=null,buildSource,patch,pool:heroPool=[],poolMode='off',scope='context',soloRole='',soloChampion=null,play={},rolePools={},catalogStatus={},linkReviewContext=null,creativePlan=null,clientSession=null,party=null,includePreselected=false,randomSeed='',familiarityByRole={},roomFamiliarity=[],ownRole=soloRole,mode='rift',includeCommunityRecommendations=true}, {communityCandidates=null,deferred=false,scoreSource={owner:champions}}={}) {
+function createOrderedRecommendationStream({slots,champions,style='fun',excluded=[],publicBans=[],eligibleByRole={},eligibilityStepsByRole={},confirmedPick=null,enemy=[],visibleEnemies=enemy,publicPicks=[],publicAllies=[],rankedDraft=null,sourceRoles=[],limit=5,offset=0,builds={},pairStatistics=null,buildSource,patch,pool:heroPool=[],poolMode='off',scope='context',soloRole='',soloChampion=null,play={},rolePools={},catalogStatus={},linkReviewContext=null,creativePlan=null,clientSession=null,party=null,includePreselected=false,randomSeed='',familiarityByRole={},roomFamiliarity=[],ownRole=soloRole,mode='rift',includeCommunityRecommendations=true}, {communityCandidates=null,deferred=false,scoreSource={owner:champions}}={}) {
  if(!catalogStatus||typeof catalogStatus!=='object'||Array.isArray(catalogStatus))catalogStatus={};
  creativePlan=automaticCreativePlan(creativePlan,catalogStatus,patch);
  if(Array.isArray(clientSession?.myTeam)){
@@ -262,7 +262,7 @@ function createOrderedRecommendationStream({slots,champions,style='fun',excluded
  limit=Number.isInteger(limit)?Math.max(0,limit):5;
  offset=Number.isInteger(offset)?Math.max(0,offset):0;
  if(scope==='solo'){
-  const options={champions,style,excluded,publicBans,eligibleByRole,confirmedPick,enemy,visibleEnemies,publicPicks,publicAllies,rankedDraft,sourceRoles,builds,pairStatistics,buildSource,patch,pool:heroPool,poolMode,play,rolePools,catalogStatus,linkReviewContext,creativePlan,clientSession,includePreselected,randomSeed,familiarityByRole,roomFamiliarity,mode,includeCommunityRecommendations};
+  const options={champions,style,excluded,publicBans,eligibleByRole,eligibilityStepsByRole,confirmedPick,enemy,visibleEnemies,publicPicks,publicAllies,rankedDraft,sourceRoles,builds,pairStatistics,buildSource,patch,pool:heroPool,poolMode,play,rolePools,catalogStatus,linkReviewContext,creativePlan,clientSession,includePreselected,randomSeed,familiarityByRole,roomFamiliarity,mode,includeCommunityRecommendations};
   const targets=soloChampion?[]:draftTargets(slots,'solo',soloRole);
   if(!targets.length){
     return recommend({...options,clientSession:null,slots:slots.map(s=>({...s,party:false})),limit:1}).map(r=>readyCandidate({...r,slots:structuredClone(slots),scope:'solo',soloRole:soloRole||slots.find(s=>s.champion===soloChampion)?.role||'',title:'我的本局配置',reason:'已选英雄保留，可查看自己的出装与符文；本局位置由你确认。'}));
@@ -372,7 +372,8 @@ function createOrderedRecommendationStream({slots,champions,style='fun',excluded
  const slotIndex=new Map(fixed.map((slot,index)=>[slot.role,index]));
  const targetIndexes=targets.map(role=>slotIndex.get(role));
  if(poolMode==='only'&&!heroPool.some(id=>context.byId.has(id)))throw Error('先添加英雄池，或切换为“全部英雄”');
- const blocked=new Set([...excluded,...publicBans,...enemy.filter(Boolean),...publicPicks.filter(id=>context.byId.has(id)),...publicAllies.filter(id=>context.byId.has(id)),...fixed.map(s=>s.champion).filter(Boolean)]);
+ const banned=new Set(publicBans),publicSelected=new Set([...enemy.filter(Boolean),...publicPicks,...publicAllies].filter(id=>context.byId.has(id)));
+ const occupied=new Set(fixed.map(s=>s.champion).filter(Boolean)),excludedHeroes=new Set(excluded);
  const {byId}=context;
  const supportedBySource=new Set((Array.isArray(sourceRoles)?sourceRoles:[]).filter(r=>byId.has(r?.champion)&&ROLES.some(role=>role.id===r.role)).map(r=>r.champion+':'+r.role));
  const candidateSets={};
@@ -381,11 +382,37 @@ function createOrderedRecommendationStream({slots,champions,style='fun',excluded
  const profCache=byId.size===champions.length?context.profiles:new Map();
  const profOf=(c,role)=>{const k=`${c.id}:${role}`;let p=profCache.get(k);if(!p){p=profile(c,role);profCache.set(k,p);}return p;};
  for(const role of targets) {
-  const allowed=c=>!blocked.has(c.id)&&(!Array.isArray(eligibleByRole[role])||eligibleByRole[role].includes(c.id))&&(poolMode!=='only'||context.pool.has(c.id))&&(rolePools[role]?.mode!=='only'||rolePools[role].heroes?.includes(c.id))&&(role!=='bottom'||play.meleeBottom!==false||!Number.isFinite(c.stats?.attackrange)||c.stats.attackrange>250);
-  let candidates=champions.filter(c=>allowed(c)&&(play.unusual===false?conventionalRole(c,role,profCache):profOf(c,role).roles.includes(role)||supportedBySource.has(c.id+':'+role)));
+  const local=Array.isArray(eligibleByRole[role])?new Set(eligibleByRole[role]):null;
+  const eligibility=eligibilityStepsByRole[role],hasDisabledList=local&&eligibility?.disabledKnown===true;
+  const pickable=hasDisabledList?(Array.isArray(eligibility.pickable)?new Set(eligibility.pickable):null):local;
+  const filters=[
+   ['本机可选资格',pickable&& (c=>pickable.has(c.id))],
+   ['临时禁用',hasDisabledList&& (c=>local.has(c.id))],
+   ['本局禁用',banned.size&& (c=>!banned.has(c.id))],
+   ['公开已选',publicSelected.size&& (c=>!publicSelected.has(c.id))],
+   ['阵容已占用',occupied.size&& (c=>!occupied.has(c.id))],
+   ['个人排除',excludedHeroes.size&& (c=>!excludedHeroes.has(c.id))],
+   ['个人英雄池',poolMode==='only'&& (c=>context.pool.has(c.id))],
+   ['分路英雄池',rolePools[role]?.mode==='only'&& (c=>rolePools[role].heroes?.includes(c.id))],
+   ['下路仅远程',role==='bottom'&&play.meleeBottom===false&& (c=>!Number.isFinite(c.stats?.attackrange)||c.stats.attackrange>250)],
+  ];
+  let remaining=champions;
+  const steps=[{label:'本地英雄资料',remaining:remaining.length}];
+  for(const [label,filter] of filters)if(filter){
+   remaining=remaining.filter(filter);
+   steps.push({label,remaining:remaining.length});
+  }
+  let candidates=remaining.filter(c=>play.unusual===false?conventionalRole(c,role,profCache):profOf(c,role).roles.includes(role)||supportedBySource.has(c.id+':'+role));
   // Curated pairs can deliberately use unconventional roles.
   const extras=play.unusual===false?[]:[...DUOS.filter(d=>reviewedCatalogEntry(d,catalogStatus,context.patch)).flatMap(d=>comboMembers(d).filter(m=>m.role===role).map(m=>m.champion)),...TRIOS.filter(t=>reviewedCatalogEntry(t,catalogStatus,context.patch)).flatMap(t=>t.members.filter(m=>m.role===role).map(m=>m.champion))];
-  for(const id of extras)if(byId.has(id)&&allowed(byId.get(id))&&!candidates.some(c=>c.id===id))candidates.push(byId.get(id));
+  for(const id of extras)if(remaining.includes(byId.get(id))&&!candidates.some(c=>c.id===id))candidates.push(byId.get(id));
+  steps.push({label:play.unusual===false?'仅常规分路':'分路适配',remaining:candidates.length});
+  if(!candidates.length){
+   const zero=steps.findIndex(step=>step.remaining===0);
+   const counts=steps.slice(0,zero+1).map(step=>`${step.label} ${step.remaining}`).join(' → ');
+   const lane=ROLES.find(r=>r.id===role).name;
+   throw Object.assign(new Error(`${lane}没有可选英雄：${steps[zero].label}筛到 0 位（${counts}）`),{candidateFilterSteps:steps});
+  }
   const index=slotIndex.get(role);
   candidates=candidates.map(c=>{
    const lineup=fixed.slice();
@@ -393,7 +420,6 @@ function createOrderedRecommendationStream({slots,champions,style='fun',excluded
    return {c,score:grade(lineup,champions,style,[c.id],roleWeights,context,true)};
   }).sort((a,b)=>b.score-a.score||a.c.id.localeCompare(b.c.id));
   candidateSets[role]=candidates.map(x=>x.c);
-  if(!candidates.length)throw new Error(`${ROLES.find(r=>r.id===role).name}没有可选英雄，请调整英雄池或排除条件${Array.isArray(eligibleByRole[role])?'，并核对本局可选范围与我的位置':''}`);
  }
  // Narrow pools do less work than a full factory comparison.
  if(targets.length>=2&&targets.reduce((size,role)=>size*Math.min(28,candidateSets[role].length),1)>=256){

@@ -130,6 +130,31 @@ export function render(report) {
   `;
 }
 
+// Measure against the scrolled content viewport, in the same CSS pixels as the score box.
+function positionScoreDetail(box) {
+  const viewport = box?.closest('.postgame-content');
+  if (!viewport) return;
+  const bounds = viewport.getBoundingClientRect();
+  const anchor = box.getBoundingClientRect();
+  const gap = 8;
+  const above = Math.max(0, anchor.top - bounds.top - gap);
+  const below = Math.max(0, bounds.bottom - anchor.bottom - gap);
+  box.dataset.detailSide = above > below ? 'above' : 'below';
+  box.style.setProperty('--detail-height', Math.floor(Math.max(above, below)) + 'px');
+  box.style.setProperty('--detail-width', Math.max(0, Math.floor(anchor.right - bounds.left)) + 'px');
+}
+
+for (const type of ['pointerover', 'focusin']) {
+  root.addEventListener(type, event => positionScoreDetail(event.target.closest?.('.postgame-score-box')));
+}
+function repositionVisibleScores() {
+  root.querySelectorAll('.postgame-score-box:hover, .postgame-score-box:focus-within').forEach(positionScoreDetail);
+}
+root.addEventListener('scroll', event => {
+  if (event.target.matches?.('.postgame-content')) repositionVisibleScores();
+}, true);
+window.addEventListener('resize', repositionVisibleScores);
+
 // CSP-safe image fallback: capture phase interception, no inline onerror
 root.addEventListener('error', event => {
   const target = event.target;

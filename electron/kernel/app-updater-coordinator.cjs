@@ -16,6 +16,8 @@ function buildAppUpdateBase({app, storeRoot, env = process.env, execPath = proce
    ? {feedUrl: env.RIFT_BUDDY_UPDATE_FEED, insecureHosts: ['127.0.0.1', '::1', 'localhost']}
    : {}),
   dryRun: env.RIFT_BUDDY_UPDATE_DRY_RUN === '1',
+  ...(env.RIFT_BUDDY_UPDATE_DIAGNOSTIC_NO_UI === '1' ? {diagnosticNoUi:true} : {}),
+  ...(env.RIFT_BUDDY_RELEASE_PUBLIC_KEY ? {releasePublicKey:env.RIFT_BUDDY_RELEASE_PUBLIC_KEY} : {}),
  };
 }
 
@@ -210,7 +212,7 @@ function createAppUpdaterCoordinator({
    return flight;
   },
 
-  'app-update-download': async () => {
+  'app-update-download': async options => {
    const pending = pendingStartupSweep();
    if (pending) await pending;
    if (isQuitting()) throw Error('程序正在退出');
@@ -222,6 +224,7 @@ function createAppUpdaterCoordinator({
    abort = new AbortController();
    stopMode = null;
    let fellBack = false;
+   const forceFull = Boolean(options?.forceFull);
    const prev = status;
    const settleStopped = async record => {
     let paused;
@@ -259,18 +262,21 @@ function createAppUpdaterCoordinator({
       publish({
        phase: 'downloading',
        release,
-       received: prev.phase === 'paused' ? prev.received : 0,
-       total: prev.phase === 'paused' ? prev.total : null,
-       kind: prev.kind,
+       incrementalFailed: false,
+       received: prev.phase === 'paused' && !forceFull ? prev.received : 0,
+       total: prev.phase === 'paused' && !forceFull ? prev.total : null,
+       kind: forceFull ? 'full' : prev.kind,
       });
       record = await updater().download(release, {
        signal: abort.signal,
+       forceFull: forceFull || prev.phase === 'paused' && prev.kind === 'full',
        onProgress: p => {
         if (stopMode) return;
         if (p.note === 'mirror-fallback') fellBack = true;
         publish({
          phase: p.stage === 'verifying' ? 'verifying' : 'downloading',
          release,
+         incrementalFailed: false,
          received: p.received,
          total: p.total,
          via: p.via || null,
@@ -281,7 +287,7 @@ function createAppUpdaterCoordinator({
       });
      } catch (error) {
       if (stopMode) return settleStopped();
-      publish({phase: 'error', release, error: error.message});
+      publish({phase: 'error', release, error: error.message, incrementalFailed: error.incremental === true});
       throw error;
      }
      if (stopMode) return settleStopped(record);

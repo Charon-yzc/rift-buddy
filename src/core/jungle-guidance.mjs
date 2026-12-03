@@ -70,8 +70,24 @@ export function jungleGuidance({champion,role,mode,patch,live,notes,combo,matchI
   `${recovery==='invaded'?'另一半区候选：':'安全续刷候选：'}${recoveryRotation}`,
   recovery==='invaded'?'入口已确认安全才走；退路不清先回城':special?'按实际成熟情况回收；不要沿旧圈序盲走':'只刷实际存活营地；近处没窗口就补给'
  ]:null;
- const basicSkillsKnown=matched&&['Q','W','E'].every(k=>Number.isInteger(live?.skills?.[k])&&live.skills[k]>0);
- const ready=!!(fresh&&checked.pushed&&checked.follow&&checked.control&&checked.safe&&basicSkillsKnown&&hp!==null&&!low&&!lowResource&&!stale&&validQueue&&!recovery);
+ const basicRanks=['Q','W','E'].map(k=>live?.skills?.[k]);
+ const basicSkillsKnown=matched&&basicRanks.every(rank=>Number.isInteger(rank)&&rank>0);
+ const gankGaps=[
+  stale&&'当前版本的路线待复核',
+  matched&&!validQueue&&'当前模式尚未核对',
+  !matched&&'尚未确认本局状态',
+  matched&&hp===null&&'自身血量未读取',
+  low&&'自身血量低于四成',
+  lowResource&&(resource.type==='MANA'?'自身法力低于两成':'自身能量不足 50'),
+  recovery&&'路线中断后需重新确认',
+  matched&&!basicSkillsKnown&&(basicRanks.includes(0)?'基础技能未学齐':'基础技能等级未读取'),
+  matched&&!fresh&&(Number.isFinite(checked.at)&&live.gameTime>checked.at+90?'上次抓人条件确认已过期':checked.lane?'请重新确认抓人条件':'尚未确认要观察的分路'),
+  fresh&&!checked.safe&&'安全进退未确认',
+  fresh&&!checked.pushed&&'敌方是否压出未确认',
+  fresh&&!checked.follow&&'队友能否跟进未确认',
+  fresh&&!checked.control&&'可靠控制未确认',
+ ].filter(Boolean).slice(0,2);
+ const ready=gankGaps.length===0;
  const farming=openingPhase?plan.checkpoint:profile?.rotation||'连刷同侧安全营地并计划回城；先和邻线约好控制，再比较抓人或资源，不跨图追旧机会。';
  const choices=[{id:'farm',title:'继续刷野 / 补给',text:low?'自身生命不足四成：先考虑补给或安全营地；有续航也要核对法力和敌方动向。':unlearnedR?`大招尚未学会：优先保住经验节奏，已确认的近处好机会再考虑抓。${farming}`:dependsOnR&&r===null?`大招等级未知：先在游戏内确认是否已学会、是否可用，再比较抓人机会；没有确认的近处机会就刷安全营地。${farming}`:farming},
  {id:'gank',title:ready?`${labels[checked.lane]}可比较抓人机会`:'抓人条件待核对',text:ready?`${labels[checked.lane]}：你刚确认敌方压出、队友能跟、有可靠控制和安全进退。${unlearnedR?'当前仍没有R，不按6级连招进场。':''}${r===null?'大招等级未知，不能按有R方案进场。':r>0?profile?.afterR||'和队友约好同一目标，再接控制与伤害。':profile?.beforeR||'先等队友控制，再跟进伤害。'}进场前自己确认技能就绪；目标缩回、队友回城或入口被看见就取消。`:'自己检查敌方是否压出、队友血蓝与兵线、控制和安全进退；自身基础技能未学齐或未知时不推抓人候选。不能仅凭阵容或击杀数指定要抓哪条路。'},
@@ -90,7 +106,7 @@ export function jungleGuidance({champion,role,mode,patch,live,notes,combo,matchI
  route.pause=!matched||hp===null||low||lowResource||!validQueue||stale?lead.title:null;
  const skillState=!basicSkillsKnown?'基础技能未学齐或不可读 · 冷却自行核对':r===null?'R等级未知 · 技能冷却自行核对':profile?.transformR?'R为变形，不以6级解锁 · 形态与冷却自行核对':r>0?'R已学会 ≠ 已就绪 · 冷却自行核对':'R未学会 · 技能冷却自行核对';
  const skillNote=`${profile?.resourceFree?'本体无蓝耗 · ':!resource?'血蓝/能量需核对 · ':''}${skillState}`;
- return {patch:JUNGLE_GUIDANCE_PATCH,stale,notes:checked,fresh,opening,start,side,autoSide,special,mechanics,choices,ready,recovery,recoveryRoute,lead,skillNote,openingPhase,routeStage,rotationRoute:rotation,half,route,
+ return {patch:JUNGLE_GUIDANCE_PATCH,stale,notes:checked,fresh,opening,start,side,autoSide,special,mechanics,choices,ready,gankGaps,recovery,recoveryRoute,lead,skillNote,openingPhase,routeStage,rotationRoute:rotation,half,route,
   routeTitle:profile?plan.routeTitle:'通用六营示例 · 无专属手法',finish:plan.finish,compactRoute:plan.compactRoute,checkpoint:plan.checkpoint,
   combo:combo?.ownJob||null,sources:JUNGLE_SOURCES[champion]||[],
   caution:'开局顺序是可调整的机制参考，没有16.20最优清野时间证据。兵线条件由你确认，90秒后作废；助手不读取敌方坐标、视野、施法或实际冷却。'};

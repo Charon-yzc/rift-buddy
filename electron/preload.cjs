@@ -32,7 +32,7 @@ contextBridge.exposeInMainWorld('buddy',Object.freeze({
  checkDataFeed:()=>ipcRenderer.invoke('check-data-feed'),
  adoptDataGeneration:release=>ipcRenderer.invoke('adopt-data-generation',release),
  checkAppUpdate:(silent)=>ipcRenderer.invoke('app-update-check',silent===true),
- downloadAppUpdate:()=>ipcRenderer.invoke('app-update-download'),
+ downloadAppUpdate:options=>ipcRenderer.invoke('app-update-download',options),
  pauseAppUpdate:()=>ipcRenderer.invoke('app-update-pause'),
  cancelAppUpdate:()=>ipcRenderer.invoke('app-update-cancel'),
  installAppUpdate:()=>ipcRenderer.invoke('app-update-install'),

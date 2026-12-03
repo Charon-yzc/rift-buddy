@@ -27,7 +27,29 @@ export function createBallotRoundObserver(){
 const contexts=new WeakMap();
 // These are shared plan choices, never a receipt that runes reached the LCU.
 // Ignore display/source prose and each player's D/F ordering of the same spells.
-const setupKey=config=>JSON.stringify(['start','items','boots','runes','skills','priority','first','attributePlan','spells'].map(k=>k==='spells'?[...(config[k]||[])].sort():k==='first'?config.first??config.skills?.slice(0,3)??null:config[k]??null));
+const setupGroups=[
+ ['符文',['runes']],
+ ['出装',['start','items','boots']],
+ ['技能加点',['skills','priority','first']],
+ ['属性方案',['attributePlan']],
+ ['召唤师技能',['spells']],
+];
+function setupValue(config,key){
+ if(key==='spells')return [...(config.spells||[])].sort();
+ if(key==='first')return config.first??config.skills?.slice(0,3)??null;
+ return config[key]??null;
+}
+function configurationChanges(planned,actual){
+ const changed=[],unchanged=[];
+ for(const [label,keys] of setupGroups){
+  const expected=keys.map(key=>setupValue(planned,key));
+  const current=keys.map(key=>setupValue(actual,key));
+  if(JSON.stringify(expected)!==JSON.stringify(current))changed.push(label);
+  else if(expected.some(value=>Array.isArray(value)?value.length>0:value!==null))unchanged.push(label);
+ }
+ if(!changed.length)return '';
+ return [...changed.map(label=>label+'已换'),...(unchanged.includes('出装')?['出装一致']:[])].join('、');
+}
 export function memberAdoption(member,row){
  const accepted=member.share?.ballot?.accepted;
  if(accepted?.key!==row.key)return null;
@@ -37,8 +59,15 @@ export function memberAdoption(member,row){
  let state=!pick?'pending':pick.role!==expected.role||pick.champion!==expected.champion?'changed-pick':'matched';
  const planned=row.proposal.configurations?.find(c=>c.role===expected.role&&c.champion===expected.champion);
  const actual=member.share?.configurations?.find(c=>c.role===expected.role&&c.champion===expected.champion);
- if(state==='matched'&&planned)state=!actual?'pending-configuration':setupKey(planned)!==setupKey(actual)?'changed-configuration':'matched';
- return {nick:member.nick,role:accepted.role,state};
+ let configurationSummary='';
+ if(state==='matched'&&planned){
+  if(!actual)state='pending-configuration';
+  else {
+   configurationSummary=configurationChanges(planned,actual);
+   if(configurationSummary)state='changed-configuration';
+  }
+ }
+ return {nick:member.nick,role:accepted.role,state,...(configurationSummary?{configurationSummary}:{})};
 }
 function fitContext(champions,{patch=champions[0]?.combatStatsSource?.patch||RULES_PATCH,catalogStatus}={}){
  let context=contexts.get(champions);

@@ -71,6 +71,9 @@ html,body{margin:0;padding:0;background:transparent;overflow:hidden;font-family:
  margin:0 auto;padding:3px 10px;border-radius:999px;border-color:var(--rb-danger);
  background:color-mix(in srgb,var(--hud-bg),var(--rb-danger) 16%);font-weight:700;
 }
+.scan-reroll{display:flex;flex-wrap:wrap;justify-content:center;gap:2px 9px;max-width:100%;border-radius:8px}
+.scan-reroll:not(.recommend){border-color:var(--hud-border);background:var(--hud-bg)}
+.scan-reroll small{font-size:inherit;font-weight:400;color:var(--hud-muted)}
 .scan-empty{padding:8px}
 .scan-toast{
  display:flex;align-items:center;justify-content:center;gap:8px;

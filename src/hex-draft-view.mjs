@@ -31,9 +31,19 @@ export function hexDraftView({data,client,slots=[],clickPrepare=true,readOnly=fa
 export function hexAugmentRankingView(data){
  const stats=hexAugmentStatistics(data);
  if(!stats)return '<section class="hex-augment-ranking"><header class="companion-section-head"><h3>强化胜率</h3></header><p class="hex-draft-empty">暂无当版统计</p></section>';
- const details=stats.source==='Mayhem:Meta'
-  ?`${stats.regionScope} · ${stats.patch} · 截至 ${(stats.windowEndExclusive||'').slice(0,10)} · 当前版本全英雄强化胜率汇总。`
-  :`${stats.regionScope} · ${stats.patch} · ${stats.validMatches.toLocaleString('zh-CN')} 局；${stats.windowStart.slice(5,16).replace('T',' ')}至${stats.windowEndExclusive.slice(5,16).replace('T',' ')}；结算时持有强化的玩家胜率，不是三选一选择率或可选资格。`;
- const rateLabel=stats.shareBasis==='augment-pick-share'?'选取样本胜率':'结算持有胜率';
- return `<section class="hex-augment-ranking" aria-label="全英雄强化胜率榜"><header class="companion-section-head"><h3>强化胜率</h3><details class="hex-ranking-source"><summary aria-label="强化统计来源" title="统计口径与来源">ⓘ</summary><div>${e(details)}<br>${e(stats.attribution)} ${button('link','来源 ↗','','quiet small',`data-url="${e(stats.sourceUrl)}"`)}${stats.licenseUrl&&stats.licenseUrl!==stats.sourceUrl?' '+button('link','许可','','quiet small',`data-url="${e(stats.licenseUrl)}"`):''}</div></details></header><div class="hex-augment-ranking-grid">${stats.rows.map(row=>{const rate=(row.winRate*100).toFixed(1)+'%',brief=`${rateLabel} ${rate} · ${row.games.toLocaleString('zh-CN')} 场 · ${stats.shareLabel||'对局结算持有占比'} ${(row.holdingShare*100).toFixed(2)}%；不代表出现概率或三选一选择率。`;return `<button type="button" class="hex-augment-ranking-entry" data-game-tooltip-kind="augment" data-game-tooltip-id="${row.id}" data-action="augment-detail" data-id="${row.id}" data-hex-brief="${e(brief)}" data-game-tooltip-compact aria-label="${e(row.name+' · '+brief)}" title="${e(row.name+' · '+brief)}">${asset('augment',row.id,row.name)}<span>${rate}</span></button>`;}).join('')}</div></section>`;
+ const pickShare=stats.shareBasis==='augment-pick-share';
+ const coveredHeroCount=stats.coveredHeroCount??stats.heroCount;
+ const refreshedAt=(stats.refreshedAt??stats.snapshotAt)?.slice(0,10);
+ const coverage=[coveredHeroCount>0?`覆盖 ${coveredHeroCount} 位英雄`:'',refreshedAt?`更新于 ${refreshedAt}`:''].filter(Boolean).join(' · ');
+ const denominator=(stats.shareDenominator??stats.validPlayerAppearances).toLocaleString('zh-CN');
+ const shareLabel=stats.shareLabel||'对局结算持有占比';
+ const basis=pickShare
+  ?`选取份额以当前可见有效样本中的 ${denominator} 次选取为分母。该数据仅衡量已选样本。`
+  :`结算持有占比以 ${denominator} 次有效玩家出场为分母。`;
+ const historyWindow=stats.windowStart&&stats.windowEndExclusive
+  ?`；${stats.windowStart.slice(5,16).replace('T',' ')}至${stats.windowEndExclusive.slice(5,16).replace('T',' ')}`:'';
+ const windowDetails=pickShare?'':` · ${stats.validMatches.toLocaleString('zh-CN')} 局${historyWindow}；结算时持有强化的玩家胜率，不是三选一选择率或可选资格。`;
+ const details=`${stats.regionScope} · ${stats.patch}${windowDetails}`;
+ const rateLabel=pickShare?'选取样本胜率':'结算持有胜率';
+ return `<section class="hex-augment-ranking" aria-label="全英雄强化胜率榜"><header class="companion-section-head"><h3>强化胜率</h3>${coverage?`<small>${e(coverage)}</small>`:''}<details class="hex-ranking-source"><summary aria-label="强化统计来源" title="统计口径与来源">ⓘ</summary><div>${e(details)}<br>${e(basis)}<br>${e(stats.attribution)} ${button('link','来源 ↗','','quiet small',`data-url="${e(stats.sourceUrl)}"`)}${stats.licenseUrl&&stats.licenseUrl!==stats.sourceUrl?' '+button('link','许可','','quiet small',`data-url="${e(stats.licenseUrl)}"`):''}</div></details></header><div class="hex-augment-ranking-grid">${stats.rows.map(row=>{const rate=(row.winRate*100).toFixed(1)+'%',brief=`${rateLabel} ${rate} · ${row.games.toLocaleString('zh-CN')} 场 · ${shareLabel} ${(row.holdingShare*100).toFixed(2)}%；不代表出现概率或三选一选择率。`;return `<button type="button" class="hex-augment-ranking-entry" data-game-tooltip-kind="augment" data-game-tooltip-id="${row.id}" data-action="augment-detail" data-id="${row.id}" data-hex-brief="${e(brief)}" data-game-tooltip-compact aria-label="${e(row.name+' · '+brief)}" title="${e(row.name+' · '+brief)}">${asset('augment',row.id,row.name)}<span>${rate}</span></button>`;}).join('')}</div></section>`;
 }

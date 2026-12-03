@@ -43,7 +43,7 @@ export function createHistoryController({request,onChange=()=>{},analyze=null,se
  };
  const message=error=>String(error?.message||'查询未完成').replace(/^Error invoking remote method '[^']+':(?: Error:)?\s*/,'');
  async function load(tab,change={},append=false){
-   if(!state.tabs.includes(tab))return;cancelReplay(tab);const ticket=++tab.ticket;delete tab.options.fresh;tab.options={...tab.options,...change};tab.loading=true;tab.error='';tab.collecting=false;tab.analysisLoading=false;tab.challengesLoading=false;tab.collectionResult=null;onChange();
+   if(!state.tabs.includes(tab))return;cancelReplay(tab);const ticket=++tab.ticket;delete tab.options.fresh;tab.options={...tab.options,...change};tab.loading=true;tab.error='';tab.collecting=false;tab.analysisLoading=false;tab.analysisError='';tab.challengesLoading=false;tab.collectionResult=null;onChange();
    try{let page;try{page=await request('page',tab.options);}catch(error){if(!alive(tab,ticket))return;if(tab.options.handle&&/账号|会话/.test(message(error))){cancelReplay(tab);tab.options={...tab.options,handle:undefined,start:0};tab.page=null;tab.profile=null;tab.details={};onChange();page=await request('page',tab.options);}else throw error;}if(!alive(tab,ticket))return;
    if(page.session&&state.session&&page.session!==state.session){for(const previous of state.tabs)if(previous!==tab){previous.ticket++;cancelReplay(previous);}state.tabs=[tab];state.current=tab.id;}if(page.session)state.session=page.session;
    const games=append?[...new Map([...(tab.page?.games||[]),...page.games].map(g=>[g.id,g])).values()]:page.games;
@@ -84,9 +84,17 @@ export function createHistoryController({request,onChange=()=>{},analyze=null,se
      if(['timeline','events','builds','analysis'].includes(d.section)&&!d.timeline){const result=await request('timeline',{handle,id});if(!alive(tab,ticket))return;keepTimeline(tab,id,result.timeline);d.timeline=result.timeline;d.notice=result.notice||d.notice;recalculate(tab);analysisChanged=true;}
    }catch(error){if(alive(tab,ticket))d.error=message(error);}finally{delete d.flight;finish();if(alive(tab,ticket)){d.loading=false;changed();prefetchTimeline(tab,id,d);}}
  }
- async function collect({champion=null,position='',expectedCount=500,useFilters=false,scanFromStart=false}={}){const tab=current();if(!tab?.page||tab.loading||tab.page.games.length>=500&&!scanFromStart)return;if(champion)tab.filter.champion=Number(champion);if(position)tab.filter.position=position;const expected=Math.min(500,Math.max(1,Number(expectedCount)||500));
-   if(scanFromStart){cancelReplay(tab);tab.ticket++;tab.page={...tab.page,games:[],hasMore:true,start:0};tab.details={};tab.timelines={};tab.analysisLoading=false;tab.challengesLoading=false;}
-   const selectedFilter=useFilters?{...tab.filter}:{...(champion?{champion}:{}),...(position?{position}:{})};
+ async function collect({champion,position,expectedCount=500,useFilters=false,scanFromStart=false}={}){
+   const tab=current();if(!tab?.page||tab.loading||tab.page.games.length>=500&&!scanFromStart)return;
+   const explicit={champion:Number(champion)||null,position:String(position??'').trim().toUpperCase()};
+   for(const [key,value] of Object.entries({champion,position})){
+    if(value===undefined)continue;
+    if(explicit[key])tab.filter[key]=explicit[key];
+    else delete tab.filter[key];
+   }
+   const expected=Math.min(500,Math.max(1,Number(expectedCount)||500));
+   if(scanFromStart){cancelReplay(tab);tab.ticket++;tab.page={...tab.page,games:[],hasMore:true,start:0};tab.details={};tab.timelines={};tab.analysisLoading=false;tab.analysisError='';tab.challengesLoading=false;}
+   const selectedFilter=useFilters?{...tab.filter}:explicit;
    selectedFilter.advanced=compileHistoryFilter(selectedFilter.advanced);
    const enough=()=>filterMatches(tab.page.games,selectedFilter).length>=expected;
    const ticket=tab.ticket,collection=(tab.collection||0)+1;tab.collection=collection;tab.collecting=true;tab.loading=true;tab.error='';tab.collectionResult=useFilters?{scanned:0,matched:0,limit:500}:null;onChange();let start=scanFromStart?0:tab.page.start+tab.page.count,scanned=0;
@@ -112,11 +120,14 @@ export function createHistoryController({request,onChange=()=>{},analyze=null,se
     let reads=0,pending=false;
     run.timer=setTimer(async()=>{
      if(pending||!active())return;
-     if(++reads>120){cancelReplay(tab,key);return;}
      pending=true;
      try{
       const next=await request('replay-status',{handle,id});if(!active())return;
-      d.replay=next;if(!polling(next.state))cancelReplay(tab,key);onChange();
+      reads++;
+      const paused=reads>=120&&polling(next.state);
+      d.replay=paused?{...next,pollingPaused:true}:next;
+      if(paused||!polling(next.state))cancelReplay(tab,key);
+      onChange();
      }catch(error){
       if(active()){d.error=message(error);cancelReplay(tab,key);onChange();}
      }finally{pending=false;}
@@ -126,10 +137,38 @@ export function createHistoryController({request,onChange=()=>{},analyze=null,se
   }catch(error){if(active())d.error=message(error);}
   finally{if(active()){d.loading=false;if(run.timer===null)cancelReplay(tab,key);onChange();}}
  }
- async function loadAnalysisDetails(limit=20){const tab=current();if(!tab?.page||tab.analysisLoading)return;const ticket=tab.ticket,handle=tab.page.handle;tab.analysisLoading=true;tab.analysisError='';tab.timelines||={};onChange();try{
-  for(const game of filterMatches(tab.page.games,tab.filter).slice(0,Math.min(50,limit))){if(!alive(tab,ticket))return;if(!tab.timelines[game.id]){try{const {timeline}=await request('timeline',{handle,id:game.id});if(!alive(tab,ticket))return;keepTimeline(tab,game.id,timeline);}catch(error){tab.analysisError=message(error);}}
-    recalculate(tab);onChange();}
- }finally{if(alive(tab,ticket)){tab.analysisLoading=false;onChange();}}}
+ async function loadAnalysisDetails(limit=20){
+  const tab=current();if(!tab?.page||tab.loading||tab.analysisLoading)return;
+  const ticket=tab.ticket,handle=tab.page.handle;
+  tab.analysisLoading=true;tab.analysisError='';tab.timelines||={};onChange();
+  let unpainted=0,dirty=false,paintedFirstSample=false;
+  try{
+   for(const game of filterMatches(tab.page.games,tab.filter).slice(0,Math.min(50,limit))){
+    if(!alive(tab,ticket))return;
+    if(tab.timelines[game.id])continue;
+    try{
+     const {timeline}=await request('timeline',{handle,id:game.id});
+     if(!alive(tab,ticket))return;
+     keepTimeline(tab,game.id,timeline);
+     dirty=true;
+    }catch(error){
+     if(!alive(tab,ticket))return;
+     tab.analysisError=message(error);
+    }
+    if(!alive(tab,ticket))return;
+    if(++unpainted===4||dirty&&!paintedFirstSample){
+     unpainted=0;
+     if(dirty){recalculate(tab);dirty=false;paintedFirstSample=true;}
+     onChange();
+    }
+   }
+  }finally{
+   if(alive(tab,ticket)){
+    if(dirty)recalculate(tab);
+    tab.analysisLoading=false;onChange();
+   }
+  }
+ }
  async function challenges(){const tab=current();if(!tab?.page||tab.challengesLoading)return;const ticket=tab.ticket;tab.challengesLoading=true;onChange();try{const value=await request('challenges',{handle:tab.page.handle});if(alive(tab,ticket)){tab.challenges=value;tab.challengesError='';}}catch(error){if(alive(tab,ticket))tab.challengesError=message(error);}finally{if(alive(tab,ticket)){tab.challengesLoading=false;onChange();}}}
  function clear(){for(const tab of state.tabs){tab.ticket++;cancelReplay(tab);}state.tabs=[];state.current=null;state.session='';autoSession='';searchTicket++;state.searchResults=[];state.searching=false;onChange();}
  function observeClient(client){

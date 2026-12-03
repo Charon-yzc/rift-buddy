@@ -35,6 +35,8 @@ test('historical ranking contract renders every row in rate order with compact a
  const stats=historicalStatistics(),html=hexAugmentRankingView(historicalGame);
  const ids=[...html.matchAll(/class="hex-augment-ranking-entry"[^>]*data-id="(\d+)"/g)].map(m=>Number(m[1]));
  assert.equal(ids.length,229);assert.deepEqual(ids,stats.rows.map(r=>r.id));assert.match(html,/结算时持有强化的玩家胜率，不是三选一选择率或可选资格/);assert.match(html,/CC BY-NC 4\.0/);assert.match(html,/data-game-tooltip-compact/);
+ assert.match(html,/覆盖 173 位英雄 · 更新于 2026-10-26/u);
+ assert.match(html,/53,767,320 次有效玩家出场为分母/u);
 });
 test('old holdings statistics stay absent from current ranking rather than becoming a zero rate or offer chance',()=>{
  const before=JSON.stringify(archived),stale={...game,hexAugmentStats:archived};assert.notEqual(archived.patch,game.patch);assert.equal(hexAugmentStatistics(stale),null);

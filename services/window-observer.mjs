@@ -20,14 +20,76 @@ export async function observeWindows({root,onSnapshot,onError=()=>{}}){
  if(process.platform!=='win32')return {stop(){}};
  const packaged=root.endsWith('app.asar');
  const executable=packaged?path.join(path.dirname(root),'window-observer.exe'):await buildWindowObserver(path.join(root,'.local/window-observer'),path.join(root,'electron/window-observer.cs'));
- const child=spawn(executable,[],{windowsHide:true,stdio:['pipe','pipe','ignore']});
- let buffer='',stopped=false;
- child.stdout.setEncoding('utf8');
- child.stdout.on('data',chunk=>{
-  buffer+=chunk;if(buffer.length>16384){buffer='';return;}
-  let end;while((end=buffer.indexOf('\n'))>=0){const line=buffer.slice(0,end);buffer=buffer.slice(end+1);try{onSnapshot(windowSnapshot(JSON.parse(line)));}catch{}}
- });
- child.on('error',()=>{if(!stopped)onError('窗口定位暂不可用，可手动移动助手');});
- child.on('exit',()=>{if(!stopped)onError('窗口定位已停止，可手动移动助手');});
- return {stop(){stopped=true;child.stdin.end();const timer=setTimeout(()=>{if(child.exitCode===null)child.kill();},2000);timer.unref();}};
+ return startWindowObserver({executable,onSnapshot,onError});
+}
+
+const INITIAL_RETRY_MS=500;
+const MAX_RETRY_MS=8000;
+const STABLE_WINDOW_MS=10000;
+
+export function startWindowObserver({executable,onSnapshot,onError=()=>{},spawnChild=spawn,now=Date.now}){
+ let child=null,retryTimer=null,stopped=false,retryDelay=INITIAL_RETRY_MS;
+
+ function scheduleRestart(){
+  if(stopped||retryTimer)return;
+  retryTimer=setTimeout(()=>{retryTimer=null;start();},retryDelay);
+  retryTimer.unref?.();
+  retryDelay=Math.min(MAX_RETRY_MS,retryDelay*2);
+ }
+
+ function start(){
+  if(stopped||child)return;
+  const startedAt=now();
+  let worker;
+  try{worker=spawnChild(executable,[],{windowsHide:true,stdio:['pipe','pipe','ignore']});}
+  catch{
+   scheduleRestart();
+   onError('窗口定位暂不可用，可手动移动助手');
+   return;
+  }
+  child=worker;
+  let buffer='',failed=false;
+  const invalidate=message=>{
+   if(stopped||failed||child!==worker)return;
+   failed=true;
+   onError(message);
+  };
+  worker.stdin?.on?.('error',()=>{});
+  worker.stdout.setEncoding('utf8');
+  worker.stdout.on('data',chunk=>{
+   if(stopped||failed||child!==worker)return;
+   buffer+=chunk;
+   if(buffer.length>16384){buffer='';return;}
+   let end;
+   while((end=buffer.indexOf('\n'))>=0){
+    const line=buffer.slice(0,end);buffer=buffer.slice(end+1);
+    try{
+     const snapshot=windowSnapshot(JSON.parse(line));
+     if(now()-startedAt>=STABLE_WINDOW_MS)retryDelay=INITIAL_RETRY_MS;
+     onSnapshot(snapshot);
+    }catch{}
+   }
+  });
+  worker.on('error',()=>invalidate('窗口定位暂不可用，可手动移动助手'));
+  worker.once('exit',()=>invalidate('窗口定位已停止，可手动移动助手'));
+  worker.once('close',()=>{
+   if(child!==worker)return;
+   invalidate('窗口定位已停止，可手动移动助手');
+   child=null;
+   scheduleRestart();
+  });
+ }
+
+ start();
+ return {stop(){
+  if(stopped)return;
+  stopped=true;
+  clearTimeout(retryTimer);retryTimer=null;
+  const worker=child;
+  if(!worker)return;
+  worker.stdin.end();
+  const timer=setTimeout(()=>{if(worker.exitCode===null&&worker.signalCode===null)worker.kill();},2000);
+  timer.unref?.();
+  worker.once('close',()=>clearTimeout(timer));
+ }};
 }

@@ -265,7 +265,7 @@ test('all six optional main feeds share the idle gate and flush after primary ac
   await activation;
   assert.deepEqual(events.slice(0, 3), ['generation', 'legacy', 'community']);
   assert.deepEqual(new Set(events.slice(3)), new Set(factoryNames));
-  assert.match(source('electron/main.cjs'), /const canActivateOptionalFeed=\(\)=>feedIdle&&!updating&&!applyingRunes&&!importingItemSet&&!catalogStore\.isMutating\(\);/);
+  assert.match(source('electron/main.cjs'), /const canActivateOptionalFeed=\(\)=>observeSignedFeedPhase\.current\(\)\&\&!updating&&!applyingRunes&&!importingItemSet&&!catalogStore\.isMutating\(\);/);
 });
 
 test('cancel preselection supersedes stage requests awaiting status or the save queue', async () => {
@@ -1013,14 +1013,18 @@ test('Hex HUD renderer reports the draggable header while decorative body clicks
     const remove = element(width - 34, 34, 25, 25, true);
     const list = Object.assign(element(0, 28, width, height - 28), {scrollHeight: height - 28, clientHeight: height - 28});
     const controls = {'.hud-head': header, '[data-action="clear"]': clear, '[data-remove-id]': remove};
-    const root = {innerHTML: '', addEventListener() {}, querySelector: selector => selector === '.hud-augs' ? list : null,
+    const sections = {'.hud-augs': list, '.hud-count': {}, '.hud-aug-list': {insertBefore() {}}, '.hud-details': {}};
+    const root = {innerHTML: '', addEventListener() {}, querySelector: selector => sections[selector],
       querySelectorAll: selectors => selectors.split(',').map(selector => controls[selector.trim()]).filter(Boolean)};
     const reports = [];
     const hexHud = {onUpdate() {}, bootstrap: async () => f.call(hud, 'hex-hud-bootstrap'),
       regions: async (rows, view) => reports.push({rows, accepted: f.call(hud, 'hex-hud-regions', rows, view)})};
     vm.runInNewContext(source('src/hex-hud.mjs').replace(/^import .*$/gm, ''), {
       window: {hexHud, innerWidth: width, innerHeight: height, addEventListener() {}},
-      document: {getElementById: () => root}, e: escapeHtml
+      document: {getElementById: () => root, addEventListener() {},
+        createElement: () => ({children: [{}, {}, {}, {setAttribute() {}}]})},
+      requestAnimationFrame: queueMicrotask, holdRenderDuringPointer: () => ({invalidate() {}, defer: () => false}),
+      e: escapeHtml
     });
     await mainProcessTurn();
     assert.match(root.innerHTML, /class="hud-head-title" title="按住顶部可拖动位置，重置布局可恢复默认"/);

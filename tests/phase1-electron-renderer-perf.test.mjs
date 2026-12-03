@@ -368,18 +368,27 @@ test('Hex capture bounds fullscreen thumbnails and crops windowed games against 
    const [x,y,gameWidth,gameHeight]=window;
    game={x:-width+x,y:-40+y,width:gameWidth,height:gameHeight};
    actualSize={width:shownSize[0],height:shownSize[1]};
-   const crop=await context.capture();
+   const {image:crop,displayId,captureBounds,gameBounds}=await context.capture();
    assert.deepEqual(Array.from(request.types),['screen']);
    assert.notEqual(crop,full);
+   assert.equal(displayId,'8');
+   assert.deepEqual({...gameBounds},game);
    assert.deepEqual([request.thumbnailSize.width,request.thumbnailSize.height],expectedSize);
    assert.deepEqual([crop.x,crop.y,crop.width,crop.height],expectedCrop);
+   const [pixelX,pixelY,pixelWidth,pixelHeight]=expectedCrop;
+   const xScale=width/shownSize[0],yScale=height/shownSize[1];
+   assert.deepEqual({...captureBounds},{x:-width+pixelX*xScale,y:-40+pixelY*yScale,width:pixelWidth*xScale,height:pixelHeight*yScale});
   }
   display={id:8,scaleFactor:1,bounds:{x:0,y:0,width:7680,height:4320}};
-  game={x:-500,y:100,width:800,height:600};assert.equal(await context.capture(),full);
+  request=null;
+  game={x:-500,y:100,width:800,height:600};assert.equal(await context.capture(),null);assert.equal(request,null);
+  game=null;
+  const fullscreen=await context.capture();
+  assert.deepEqual({...fullscreen,captureBounds:{...fullscreen.captureBounds}},{image:full,displayId:'8',captureBounds:display.bounds,gameBounds:null});
   assert.deepEqual([request.thumbnailSize.width,request.thumbnailSize.height],[1920,1080]);
-  game=null;assert.equal(await context.capture(),full);
-  assert.deepEqual([request.thumbnailSize.width,request.thumbnailSize.height],[1920,1080]);
-  request=null;assert.equal(await context.capture('selected.png'),selected);assert.equal(request,null);
+  request=null;
+  assert.deepEqual({...await context.capture('selected.png')},{image:selected,displayId:null,captureBounds:null,gameBounds:null});
+  assert.equal(request,null);
  }finally{scanner.destroy();}
 });
 

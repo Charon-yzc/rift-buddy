@@ -60,7 +60,7 @@ test('a phase or public draft change during optional reads discards the old elig
 test('own eligibility affects only the confirmed local position and intersects all manual pools',()=>{
  const state=localPickEligibility(available(),board(),champions,{now:time});assert.deepEqual(state.eligibleByRole,{mid:['Ahri']});assert.match(state.message,/朋友的可选范围未知/);
  const rows=recommend(input({eligibleByRole:state.eligibleByRole}));assert.ok(rows.length);assert.ok(rows.every(r=>r.slots[2].champion==='Ahri'));assert.ok(rows.some(r=>r.slots[1].champion!=='Ahri'));
- assert.throws(()=>recommend(input({eligibleByRole:state.eligibleByRole,pool:['Lux','Vi'],rolePools:{mid:{mode:'only',heroes:['Lux']}}})),/中路没有可选英雄.*本局可选范围/);
+ assert.throws(()=>recommend(input({eligibleByRole:state.eligibleByRole,pool:['Lux','Vi'],rolePools:{mid:{mode:'only',heroes:['Lux']}}})),/中路没有可选英雄.*个人英雄池筛到 0 位/);
 });
 test('known empty and disabled local intersections never fall back to unsupported heroes or curated seeds',()=>{
  for(const extra of [{pickable:[]},{pickable:[key('Ahri')],disabled:[key('Ahri')]}]){

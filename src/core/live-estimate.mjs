@@ -291,7 +291,9 @@ export function combatWindow(attacker,defender,level,agg,defAgg,points=null,extr
 export function tradeEdge(champion,level,agg,opponent,opponentLevel,opponentAgg,data,points=null,extra={}){
  const myDamage=tradeDamageWindow(champion,opponent,level,agg,opponentAgg,points?.mine??null,{skills:extra.mineSkills??null,spellbook:extra.spellbook??extra.spells??null,defenderLevel:opponentLevel});
  const theirDamage=tradeDamageWindow(opponent,champion,opponentLevel,opponentAgg,agg,points?.theirs??null,{skills:extra.theirsSkills??null,spellbook:extra.spellbook??extra.spells??null,defenderLevel:level});
- const myHp=agg.hp,theirHp=opponentAgg.hp;
+ return tradeEdgeFromDamage(myDamage,theirDamage,agg.hp,opponentAgg.hp);
+}
+function tradeEdgeFromDamage(myDamage,theirDamage,myHp,theirHp){
  const meWins=myDamage/Math.max(theirHp,1)+(myHp-theirDamage>0?0.05:-0.05);
  const themWins=theirDamage/Math.max(myHp,1);
  const sum=meWins+themWins+0.0001;
@@ -314,13 +316,13 @@ export function duel(own,ownLevel,ownAgg,ownSkills,enemy,enemyLevel,data,enemyIt
  const mineShort=combatWindow(own,enemy,ownLevel,ownAgg,enemyAgg,mine,{skills:ownSkills,spellbook,defenderLevel:enemyLevel,windowSeconds:2});
  // Enemy spell ranks are unavailable in the public feed; never manufacture
  // per-slot ranks (especially an ultimate before level 6) for the warning.
- const extra={spellbook,mineSkills:ownSkills,theirsSkills:null};
+ const theirWindow=combatWindow(enemy,own,enemyLevel,enemyAgg,ownAgg,theirs,{spellbook,defenderLevel:ownLevel});
  return {
   enemy:{id:enemy.id,name:enemy.name,level:Number.isInteger(enemyLevel)?enemyLevel:null},
   approx:true,
-  edge:tradeEdge(own,ownLevel,ownAgg,enemy,enemyLevel,enemyAgg,data,{mine,theirs},extra),
+  edge:tradeEdgeFromDamage(mineWindow.total,theirWindow.total,ownAgg.hp,enemyAgg.hp),
   killMine:mineWindow.total,
-  killTheirs:killThreshold(enemy,enemyLevel,enemyAgg,own,ownLevel,ownAgg,theirs,{spellbook}),
+  killTheirs:Math.max(0,theirWindow.total),
   mineSkillBasis:mineWindow.basis,mineWindow,mineShort,
  };
 }

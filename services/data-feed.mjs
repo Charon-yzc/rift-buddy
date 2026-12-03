@@ -85,12 +85,16 @@ export function applyFeedBundle(data,bundle,manifest=null){
  }
  data.rankings=rankings;data.buildSources=builds;data.hexBuilds=hex;selectBuildSource(data,data.buildSource);
 }
-export function createDataFeedActivationGate({requireIdleConfirmation=false}={}){
- let busy=requireIdleConfirmation;
- return client=>{
-  // A transient disconnect cannot clear an observed draft/game. Unknown
-  // connected phases are held until the client reports an idle phase.
-  if(client?.connected)busy=!['None','Lobby','EndOfGame','PreEndOfGame'].includes(client.phase);
-  return !busy;
+export function createDataFeedActivationGate({requireIdleConfirmation=false,maxAgeMs=Infinity,clock=Date.now}={}){
+ let idle=!requireIdleConfirmation,observedAt=null;
+ const current=()=>idle&&(observedAt===null||clock()-observedAt>=0&&clock()-observedAt<=maxAgeMs);
+ const invalidate=()=>{idle=false;observedAt=null;};
+ const observe=client=>{
+  if(client?.connected){
+   observedAt=clock();
+   idle=['None','Lobby','EndOfGame','PreEndOfGame'].includes(client.phase);
+  }else if(requireIdleConfirmation||observedAt!==null)invalidate();
+  return current();
  };
+ return Object.assign(observe,{current,invalidate});
 }

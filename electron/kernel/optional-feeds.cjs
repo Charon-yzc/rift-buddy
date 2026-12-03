@@ -12,6 +12,7 @@ function createOptionalFeedCoordinator({
   getData,
   canActivate,
   publishData,
+  onCommit = () => {},
   factories,
   generation,
   legacyFeed,
@@ -24,7 +25,7 @@ function createOptionalFeedCoordinator({
       root: dataRoot,
       getData,
       canActivate,
-      onUpdate: () => publishData(spec.publishKeys),
+      onUpdate: () => { onCommit(); publishData(spec.publishKeys); },
     });
   }
   const optionalList = OPTIONAL_FEED_SPECS.map(spec => feeds[spec.key]);

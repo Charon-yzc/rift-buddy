@@ -423,6 +423,10 @@ export function hexAdaptiveCombos({data,hero,owned=[],options=[],limit=8,allowCr
  return results.sort((a,b)=>b.rankScore-a.rankScore).slice(0,Math.max(1,Math.min(30,limit)));
 }
 
+export function formatHexPoints(delta,unit='个百分点'){
+ return `${delta>=0?'+':''}${delta.toFixed(1)} ${unit}`;
+}
+
 function samePoolRerollAdvice({tierModel,cards,catalog,statRows,bestCard,rerollSuggested,uniqueOffers,owned,round}){
  if(cards.length!==3||tierModel.mode!=='winrate')return null;
  const poolRarity=cards[0].rarity;
@@ -450,10 +454,10 @@ function samePoolRerollAdvice({tierModel,cards,catalog,statRows,bestCard,rerollS
  const poolMeanDelta=round1(bestDelta+evDelta);
  const upgradeChance=upgrades/pool.length;
  const shouldReroll=rerollSuggested||!bestCard||bestCard.tier==='C'||(evDelta>=1.5&&upgradeChance>=0.65&&bestDelta<0);
- const label=`第${effectiveRound}轮同池均差 ${poolMeanDelta>=0?'+':''}${poolMeanDelta.toFixed(1)}%`+
+ const label=`第${effectiveRound}轮同池均差 ${formatHexPoints(poolMeanDelta,'点')}`+
   `，重随提升概率 ${Math.round(upgradeChance*100)}%（${pool.length} 项等权估算${allConflict?'，以避开冲突计':''}）`;
  return {effectiveRound,poolRarity,poolSize:pool.length,poolMeanDelta,
-  upgradeChance:Math.round(upgradeChance*100)/100,evDelta:round1(evDelta),shouldReroll,label};
+  upgradeChance:Math.round(upgradeChance*100)/100,evDelta:round1(evDelta),shouldReroll,allConflict,label};
 }
 
 export function evaluateHexOffers({data,hero,offers=[],owned=[],round=null,liveInventory=null,inventoryKnown}={}){
@@ -536,7 +540,7 @@ export function evaluateHexOffers({data,hero,offers=[],owned=[],round=null,liveI
   :rerollSuggested
   ?'三张均偏弱或冲突，建议重随'
   :best
-   ?`推荐【${best.name}】${best.tier!=='—'?' · '+best.tier+'级':''}${best.winRate!==null?' · 胜率 '+best.winRate.toFixed(1)+'%':''}${best.delta!==null?' ('+(best.delta>=0?'+':'')+best.delta.toFixed(1)+'%)':''}`
+   ?`推荐【${best.name}】${best.tier!=='—'?' · '+best.tier+'级':''}${best.winRate!==null?' · 胜率 '+best.winRate.toFixed(1)+'%':''}${best.delta!==null?' · 较英雄基准 '+formatHexPoints(best.delta):''}`
    :'当前版本统计样本较少，请结合局内效果选择';
 
  const ownedAugments=(owned||[]).map(id=>{const a=data?.augments?.find(x=>x.id===id);return a?{id:a.id,name:a.name}:null;}).filter(Boolean);

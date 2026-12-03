@@ -4,6 +4,7 @@ import {randomUUID} from 'node:crypto';
 import path from 'node:path';
 import {atomicJSON} from './data.mjs';
 import {DATA_FEED_KEYS} from './data-feed.mjs';
+import {readOptionalStatistics} from './game-data-prepare.mjs';
 import {downloadSignedFeed} from './signed-feed-download.mjs';
 import {GENERATION_NAMES,GENERATION_MAX_MANIFEST,compareGenerationVersions,verifyGenerationEnvelope,decodeGenerationAssets,generationBaseIdentity} from './data-generation.mjs';
 
@@ -19,7 +20,7 @@ export function preserveGameContext(getData,data=getData()){
  const semantic=key=>!['dataFeed','communityFeed','hexRankings','hexRankingsSource','hexItemStats','communityRadar'].includes(key),entries=Object.entries(data).filter(([key])=>semantic(key)),base=generationBaseIdentity(data),catalog=JSON.stringify(data.catalog);
  return ()=>getData()===data&&Object.keys(data).filter(semantic).length===entries.length&&entries.every(([key,value])=>data[key]===value)&&JSON.stringify(data.catalog)===catalog&&generationBaseIdentity(data)===base;
 }
-export async function createDataGenerationCache({root,getData,prepare,replace,getContext=()=>null,canActivate=()=>false,manualBase=null,onChange=()=>{},restoreAtStartup=true,download=downloadDataGeneration,keys=DATA_FEED_KEYS,clock=()=>Date.now(),write=atomicJSON,promote=renameSync}){
+export async function createDataGenerationCache({root,getData,prepare,replace,getContext=()=>null,getOptionalRevision=()=>0,readOptional=readOptionalStatistics,canActivate=()=>false,manualBase=null,onChange=()=>{},restoreAtStartup=true,download=downloadDataGeneration,keys=DATA_FEED_KEYS,clock=()=>Date.now(),write=atomicJSON,promote=renameSync}){
  if(typeof prepare!=='function'||typeof replace!=='function')throw Error('整套资料缺少准备与启用操作');
  const filename=path.join(root,'data-generation.json'),pendingFile=path.join(root,'data-generation.pending.json');
  let active=null,activeData=null,pending=null,flight=null,activation=null,lastAttempt=-Infinity,lastVersion=null,manual=manualBase;
@@ -61,11 +62,24 @@ export async function createDataGenerationCache({root,getData,prepare,replace,ge
   if(activation)return activation;
   if(!pending||!canActivate()||explicit&&release!==pending.manifest.release||manualConflict(pending)&&!explicit)return Promise.resolve(false);
   const selected=pending,original=getData(),contextCurrent=preserveGameContext(getData,original),externalContext=getContext(),manualContext=manual,stage=filename+'.'+process.pid+'-'+randomUUID()+'.stage';
+  // Include references because cache promotion and its onUpdate notification
+  // can be separated by an asynchronous staging-file cleanup.
+  const captureOptional=()=>{
+   const version=getOptionalRevision(),{hexRankings,hexRankingsSource,hexItemStats,communityRadar}=original;
+   return ()=>version===getOptionalRevision()&&original.hexRankings===hexRankings&&original.hexRankingsSource===hexRankingsSource&&original.hexItemStats===hexItemStats&&original.communityRadar===communityRadar;
+  };
+  let optionalCurrent=captureOptional();
   activation=(async()=>{
    try{
     currentVersion(selected.manifest,selected.bundle.game);
     const next=prepared(await prepare(selected.bundle,selected.manifest,{current:original,restore:false}),selected);
     const record={...selected.record,manualToken:manualContext?.token||null};await write(stage,record);
+    if(!optionalCurrent()){
+     if(!canActivate())return false;
+     optionalCurrent=captureOptional();
+     Object.assign(next,await readOptional(root,next,{keys}));
+     if(!optionalCurrent())return false;
+    }
     if(pending!==selected||!contextCurrent()||getContext()!==externalContext||manual!==manualContext||!canActivate())return false;
     currentVersion(selected.manifest,selected.bundle.game);
     promote(stage,filename);replace(next);active={...selected,record,file:filename};activeData=next;pending=null;

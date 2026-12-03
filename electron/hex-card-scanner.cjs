@@ -4,6 +4,9 @@ const {hexCatalogDisabled}=require('../src/core/hex-catalog.mjs');
 const {hexMicroOffset}=require('../src/core/hex-micro.mjs');
 const {normalizePresentation}=require('../src/core/presentation.mjs');
 const VIEW_ROUNDING_TOLERANCE=4;
+const MAX_PROBE_FRAMES=6;
+const INITIAL_OCR_RETRY_MS=500;
+const MAX_OCR_RETRY_MS=2500;
 
 // Zero-touch automatic ARAM: Mayhem augment overlay & owned-augment HUD:
 // - Passively watches the foreground Hex game window (420ms idle / 320ms while selecting).
@@ -13,8 +16,8 @@ const VIEW_ROUNDING_TOLERANCE=4;
 // - Displays a compact, draggable HUD of owned augments and equipment.
 // - Zero memory reading, zero DLL injection, zero automated game inputs.
 module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getLiveInventory=()=>null,getPresentation=()=>undefined,
- getScanPosition=()=>'bottom',getGameBounds,getMicroWindows=()=>undefined,getHudOffset=()=>null,isQuitting,
- onSaveHudOffset=async()=>{},onPick=async()=>{},onRemove=async()=>{},onClear=async()=>{},onResult=()=>{},diagnostic=()=>{}}){
+ getScanPosition=()=>'bottom',getGameBounds=()=>null,getMicroWindows=()=>undefined,getHudOffset=()=>null,isQuitting,
+ onSaveHudOffset=async()=>{},onPick=async()=>{},onRemove=async()=>{},onClear=async()=>{},onResult=()=>{},diagnostic=()=>{},probeStaticFrames=false}){
  const {BrowserWindow,ipcMain,screen,desktopCapturer,nativeImage}=require('electron');
  let win=null,ready=false,hudWin=null,hudReady=false;
  let overlayWanted=false,overlayManual=false,overlayDiagnostic=false;
@@ -24,7 +27,8 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getL
  let hudAdjusting=false,hudExpectedBounds=null,hudMoveTimer=null,hudOffsetSave=null,hudResetting=0;
  let depsCache=null,ocrWorker=null,autoSession=null,watchTimer=null,warmupTimer=null;
  let lastScanInventoryKey=null;
- let lastBandSig=null,lastBandVisible=false;
+ let lastBandSig=null,lastBandVisible=false,lastProbeSig=null,probeFrames=0,ocrRetryDelay=0;
+ let windowGeometryKey=null;
  let destroyed=false;
  let ctxVersion=0;
  let ctx={active:false,foreground:false,gameId:null,hero:null};
@@ -57,6 +61,19 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getL
   lastScanPresentation=scanPresentationKey(payload?.presentation);
   win.webContents.send('hex-scan-update',payload);
  }
+ function syncGeometry(){
+  if(!screen?.getDisplayMatching)return;
+  const game=getGameBounds();
+  const display=screen.getDisplayMatching(game||screen.getPrimaryDisplay().bounds);
+  const rectKey=rect=>rect&&[rect.x,rect.y,rect.width,rect.height];
+  const key=JSON.stringify([rectKey(game),display.id,display.scaleFactor,rectKey(display.bounds),rectKey(display.workArea)]);
+  if(windowGeometryKey===key)return;
+  windowGeometryKey=key;
+  lastProbeSig=null;probeFrames=MAX_PROBE_FRAMES;
+  if(overlayWanted&&!overlayDiagnostic&&ctx.foreground)publishScanLayout();
+ }
+ const displayEvents=['display-added','display-removed','display-metrics-changed'];
+ for(const event of displayEvents)screen?.on?.(event,syncGeometry);
  function publishPresentation(){
   if(ready&&win?.isVisible()&&lastResult&&depsCache?.hexOverlayState&&lastScanPresentation!==scanPresentationKey(getPresentation())){
    publishScanLayout();
@@ -230,7 +247,7 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getL
   scanMeasurement=null;
   lastResult=result;
   lastScanInventoryKey=JSON.stringify(inventory?.liveInventory??null);
-  if(geometry)lastGeometry=geometry;
+  lastGeometry=geometry;
   if(!win||win.isDestroyed()){
    publishScanLayout();
    const bounds=overlayBounds(lastGeometry,result);
@@ -249,7 +266,7 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getL
    created.once('ready-to-show',()=>{
     if(created!==win||created.isDestroyed())return;
     ready=true;
-    if(overlayWanted&&lastResult&&depsCache?.hexOverlayState&&(overlayManual||(ctx.active&&ctx.foreground))){
+    if(overlayWanted&&lastResult&&depsCache?.hexOverlayState&&!isQuitting()&&(overlayDiagnostic||(ctx.foreground&&(overlayManual||ctx.active)))){
      created.setAlwaysOnTop(true,'screen-saver');
      publishScanLayout();
      created.showInactive();
@@ -395,11 +412,11 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getL
   }
  }
 
- async function captureGameImage(imagePath=null){
+ async function captureGameImage(imagePath=null,{probe=false}={}){
   if(imagePath){
    const img=nativeImage.createFromPath(imagePath);
    if(img.isEmpty())throw Error('无法读取所选截图文件');
-   return img;
+   return {image:img,displayId:null,captureBounds:null,gameBounds:null};
   }
   const game=getGameBounds();
   const display=screen.getDisplayMatching(game||screen.getPrimaryDisplay().bounds);
@@ -411,31 +428,32 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getL
    const x=Math.max(displayX,game.x),y=Math.max(displayY,game.y);
    const width=Math.min(displayX+displayW,game.x+game.width)-x;
    const height=Math.min(displayY+displayH,game.y+game.height)-y;
-   if(width>=320&&height>=200){
-    crop={x:x-displayX,y:y-displayY,width,height};
-    const gameRawW=Math.max(1,Math.round(game.width*sf)),gameRawH=Math.max(1,Math.round(game.height*sf));
-    cap=Math.min(1,1920/gameRawW,1080/gameRawH,3840/rawW,2160/rawH);
-   }
+   if(width<320||height<200)return null;
+   crop={x:x-displayX,y:y-displayY,width,height};
+   const gameRawW=Math.max(1,Math.round(game.width*sf)),gameRawH=Math.max(1,Math.round(game.height*sf));
+   cap=Math.min(1,1920/gameRawW,1080/gameRawH,3840/rawW,2160/rawH);
   }
+  if(probe)cap=Math.min(cap,480/rawW,270/rawH);
   const targetSize={width:Math.max(1,Math.round(rawW*cap)),height:Math.max(1,Math.round(rawH*cap))};
   const sources=await desktopCapturer.getSources({types:['screen'],thumbnailSize:targetSize});
-  const source=sources.find(s=>String(s.display_id)===String(display.id))||sources[0];
+  const source=sources.find(s=>String(s.display_id)===String(display.id))||(sources.length===1?sources[0]:null);
+  if(!source&&sources.length>1)return null;
   if(!source||source.thumbnail.isEmpty())throw Error('屏幕捕获失败，请确认游戏处于无边框或窗口模式');
   const full=source.thumbnail;
-  if(!crop)return full;
+  const displayId=source.display_id||display.id;
+  if(!crop)return {image:full,displayId,captureBounds:{...display.bounds},gameBounds:null};
   const fullSize=full.getSize();
   const scaleX=fullSize.width/displayW,scaleY=fullSize.height/displayH;
   const rx=Math.round(crop.x*scaleX),ry=Math.round(crop.y*scaleY);
   const rw=Math.round((crop.x+crop.width)*scaleX)-rx;
   const rh=Math.round((crop.y+crop.height)*scaleY)-ry;
   if(rw<=0||rh<=0)throw Error('屏幕捕获失败，请确认游戏处于无边框或窗口模式');
-  return full.crop({x:rx,y:ry,width:rw,height:rh});
+  const captureBounds={x:displayX+rx/scaleX,y:displayY+ry/scaleY,width:rw/scaleX,height:rh/scaleY};
+  return {image:full.crop({x:rx,y:ry,width:rw,height:rh}),displayId,captureBounds,gameBounds:{...game}};
  }
 
- async function recognizeFallbackIconSlots(img,{hero,owned,matcher,ocr,data,preferIds}){
-  const tmpl=await ensureTemplates(matcher,data);
+ async function recognizeFallbackIconSlots(img,{matcher,ocr,data,preferIds,tmpl,rawImage}){
   const size=img.getSize();
-  const rawImage={width:size.width,height:size.height,data:img.toBitmap(),format:'bgra'};
   const defaultSlots=matcher.defaultHexCardSlots(size.width,size.height);
   const iconMatches=[0,1,2].map(i=>matcher.matchSingleHexCardSlot(rawImage,tmpl,defaultSlots[i]));
   const titlePngs=iconMatches.map(m=>{
@@ -450,13 +468,14 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getL
 
  function cropTitleBand(img){
   const {width:W,height:H}=img.getSize();
-  const cropX=Math.round(W*0.08),cropW=Math.round(W*0.84);
-  const cropY=Math.round(H*0.24),cropH=Math.round(H*0.36);
+  const cropX=Math.round(W*0.08),cropW=Math.max(1,Math.round(W*0.84));
+  const cropY=Math.round(H*0.24),cropH=Math.max(1,Math.round(H*0.36));
   const image=img.crop({x:cropX,y:cropY,width:cropW,height:cropH});
   return {image,cropX,cropY,cropW,cropH};
  }
 
- async function detectFromImage(img,{hero,owned,forceFallback=false,titleBand=null}){
+ async function detectFromImage(capture,{hero,owned,forceFallback=false,titleBand=null}){
+  const {image:img,captureBounds,gameBounds}=capture;
   const {matcher,ocr,tiers}=await loadDeps();
   const data=getData();
   const size=img.getSize();
@@ -467,14 +486,23 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getL
   // 1. Primary path: persistent Windows WinRT OCR on the title band.
   // Resolution-, DPI-, aspect-ratio- and HUD-scale-independent; returns exact card pixel geometry.
   let detected={visible:false,slots:[],missingSlots:[0,1,2],geometry:null};
-  let rawLines=[];
+  let ocrStatus='unavailable';
   if(ocrWorker&&W>=320&&H>=200){
    const {image:band,cropX,cropY,cropW,cropH}=titleBand||cropTitleBand(img);
    const ocrWidth=cropW>1680?1600:cropW<920?Math.min(1280,Math.round(cropW*1.35)):cropW;
    const resized=ocrWidth===cropW?band:band.resize({width:ocrWidth,quality:'best'});
    const rSize=resized.getSize();
    const sx=cropW/Math.max(1,rSize.width),sy=cropH/Math.max(1,rSize.height);
-   rawLines=await ocrWorker.recognizeLines(resized.toPNG()).catch(()=>[]);
+   let rawLines=[];
+   try{
+    if(ocrWorker.recognizeFrame){
+     const frame=await ocrWorker.recognizeFrame(resized.toPNG());
+     rawLines=frame.rows;ocrStatus=frame.status;
+    }else{
+     rawLines=await ocrWorker.recognizeLines(resized.toPNG());
+     ocrStatus=rawLines.length?'ok':'empty';
+    }
+   }catch{ocrStatus='unavailable';}
    const mappedLines=rawLines.map(l=>({
     text:l.text,
     x:cropX+l.x*sx,y:cropY+l.y*sy,
@@ -515,14 +543,15 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getL
   }
 
   // 3. Fallback icon template detection only on explicit manual scan or when WinRT OCR is unavailable.
-  const ocrEngineUnavailable=!ocrWorker?.isReady?.()||ocrWorker?.engineInfo?.()?.engine===false;
-  if(forceFallback||(!visible&&ocrEngineUnavailable)){
+  const noOcrLanguage=ocrStatus==='no_language_pack'||ocrWorker?.engineInfo?.()?.engine===false;
+  const ocrEngineUnavailable=noOcrLanguage||ocrStatus==='unavailable';
+  if(!visible&&(forceFallback||ocrEngineUnavailable)){
    const tmpl=await ensureTemplates(matcher,data);
    const rawImage={width:W,height:H,data:img.toBitmap(),format:'bgra'};
    const probe=matcher.quickDetectHexCards(rawImage,tmpl);
-   if(!visible&&(probe.visible||forceFallback)){
+   if(probe.visible||forceFallback){
     visible=probe.visible||forceFallback;
-    slots=await recognizeFallbackIconSlots(img,{hero,owned,matcher,ocr,data,preferIds});
+    slots=await recognizeFallbackIconSlots(img,{matcher,ocr,data,preferIds,tmpl,rawImage});
    }
   }
 
@@ -530,8 +559,15 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getL
   const offers=(slots||[]).map(s=>s?.id).filter(Boolean);
   const inventory=inventoryFor(hero);
   const verdict=hero&&offers.length?tiers.evaluateHexOffers({data,hero,offers,owned,...inventory}):null;
+  // Convert from the actual captured DIP rectangle to game-relative coordinates.
+  // Keeping those ratios lets a cached result follow a moved game window.
+  const gameGeometry=geometry?.normCentersX?.length===3&&captureBounds&&gameBounds?{
+   ...geometry,
+   normCentersX:geometry.normCentersX.map(x=>(captureBounds.x+x*captureBounds.width-gameBounds.x)/gameBounds.width),
+   normTitleY:(captureBounds.y+geometry.normTitleY*captureBounds.height-gameBounds.y)/gameBounds.height,
+  }:geometry;
   return {
-   visible,geometry,inventory,
+   visible,geometry:gameGeometry,inventory,ocrFailed:ocrStatus!=='ok'&&ocrStatus!=='empty'&&!noOcrLanguage,
    result:{
     kind:'cards',hero:hero||null,heroName:champ?.name||'当前英雄',owned:[...(owned||[])],
     slots:slots||[],verdict,changedSlots:[],
@@ -541,13 +577,17 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getL
  }
 
  async function scan({hero=getHero(),owned=getOwned(hero),imagePath=null,diagnosticOnly=Boolean(imagePath),show=true}={}){
-  if(destroyed||scanning)return null;
+  if(destroyed||scanning||isQuitting()||(!diagnosticOnly&&!ctx.foreground))return null;
   const {gameId,hero:contextHero}=ctx;
+  const scanVersion=ctxVersion;
   scanning=true;
   try{
-   const img=await captureGameImage(imagePath);
-   const {result,geometry,inventory}=await detectFromImage(img,{hero,owned,forceFallback:true});
-   if(destroyed||(!diagnosticOnly&&(ctx.gameId!==gameId||ctx.hero!==contextHero)))return null;
+   const capture=await captureGameImage(imagePath);
+   const stillCurrent=()=>!destroyed&&!isQuitting()&&(diagnosticOnly||(
+    ctx.foreground&&ctxVersion===scanVersion&&ctx.gameId===gameId&&ctx.hero===contextHero));
+   if(!capture||!stillCurrent())return null;
+   const {result,geometry,inventory}=await detectFromImage(capture,{hero,owned,forceFallback:true});
+   if(!stillCurrent())return null;
    Object.assign(result,{diagnosticOnly:Boolean(diagnosticOnly),gameId:gameId||null});
    if(show)showOverlay(result,geometry,{manual:true,inventory});
    onResult(result);
@@ -561,7 +601,7 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getL
  }
 
  async function autoTick(){
-  if(scanning||!ctx.active||!ctx.foreground||isQuitting())return;
+  if(scanning||!ctx.active||!ctx.foreground||isQuitting()||(overlayWanted&&overlayDiagnostic))return;
   const game=getGameBounds();
   if(!game||game.width<320||game.height<200)return;
   const tickVersion=ctxVersion;
@@ -573,32 +613,58 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getL
   try{
    const {matcher}=await loadDeps();
    if(!stillCurrent())return;
-   const img=await captureGameImage(null);
-   if(!stillCurrent())return;
-   const titleBand=cropTitleBand(img);
-   const tiny=titleBand.image.resize({width:24,height:8,quality:'good'});
-   const {width,height}=tiny.getSize();
-   const sig=matcher.computeBandSignature(tiny.toBitmap(),width,height);
    const phase=autoSession.snapshot().phase;
-   if(phase!=='paused'&&!matcher.bandSignatureChanged(lastBandSig,sig)){
-    // A stable invisible band still counts toward the session's close confirmation.
+   const confirmInvisible=()=>{
     if(!lastBandVisible&&phase==='selecting'&&autoSession.onDetection({visible:false}).action==='hide')hideOverlay();
-    return;
+   };
+   const signature=({image})=>{
+    const tiny=image.resize({width:24,height:8,quality:'good'});
+    const {width,height}=tiny.getSize();
+    return matcher.computeBandSignature(tiny.toBitmap(),width,height);
+   };
+   // Periodic full frames cover subtle changes that a small thumbnail may miss.
+   if(probeStaticFrames&&lastBandSig&&phase!=='paused'&&!ocrRetryDelay&&probeFrames<MAX_PROBE_FRAMES){
+    probeFrames++;
+    const probe=await captureGameImage(null,{probe:true});
+    if(!probe||!stillCurrent())return;
+    const sig=signature(cropTitleBand(probe.image));
+    const changed=matcher.bandSignatureChanged(lastProbeSig||lastBandSig,sig);
+    lastProbeSig=sig;
+    if(!changed){confirmInvisible();return;}
+   }
+   const capture=await captureGameImage(null);
+   if(!capture||!stillCurrent())return;
+   probeFrames=0;
+   const titleBand=cropTitleBand(capture.image);
+   const sig=signature(titleBand);
+   if(phase!=='paused'&&!ocrRetryDelay&&!matcher.bandSignatureChanged(lastBandSig,sig)){
+    confirmInvisible();return;
    }
    const owned=getOwned(hero);
-   const {visible,geometry,result,inventory}=await detectFromImage(img,{hero,owned,titleBand});
+   const {visible,geometry,result,inventory,ocrFailed}=await detectFromImage(capture,{hero,owned,titleBand});
    if(!stillCurrent())return;
    Object.assign(result,{diagnosticOnly:false,gameId:gameId||null});
-   lastBandSig=sig;
-   lastBandVisible=visible;
+   if(ocrFailed){
+    ocrRetryDelay=Math.min(MAX_OCR_RETRY_MS,ocrRetryDelay?ocrRetryDelay*2:INITIAL_OCR_RETRY_MS);
+    if(!visible)return;
+   }else{
+    ocrRetryDelay=0;
+    lastBandSig=sig;
+    lastBandVisible=visible;
+   }
 
    if(visible){
-    if(geometry)lastGeometry=geometry;
     const action=autoSession.onDetection({visible:true,slots:result.slots,foreground:true});
     if(action.action==='show'||action.action==='update'){
      result.changedSlots=action.changedSlots||[];
      showOverlay(result,geometry,{inventory});
      onResult(result);
+    }else if(overlayWanted&&!overlayDiagnostic&&geometry){
+     const previous=overlayBounds(lastGeometry,lastResult),next=overlayBounds(geometry,lastResult);
+     if(!lastGeometry||['x','y','width','height'].some(key=>Math.abs(next[key]-previous[key])>2)){
+      lastGeometry=geometry;
+      publishScanLayout();
+     }
     }
    }else{
     const action=autoSession.onDetection({visible:false,foreground:true});
@@ -616,7 +682,7 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getL
  function scheduleWatch(){
   clearTimeout(watchTimer);watchTimer=null;
   if(destroyed||!ctx.active||!ctx.foreground||isQuitting())return;
-  const interval=autoSession?.snapshot().phase==='selecting'?320:420;
+  const interval=Math.max(ocrRetryDelay,autoSession?.snapshot().phase==='selecting'?320:420);
   watchTimer=setTimeout(async()=>{
    await autoTick().catch(()=>{});
    scheduleWatch();
@@ -643,18 +709,20 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getL
    ctxVersion++;
    clearTimeout(warmupTimer);warmupTimer=null;
    lastBandSig=null;
+   lastProbeSig=null;probeFrames=0;ocrRetryDelay=0;
    hideHud();
   }
   ctx={active:!!next.active,foreground:!!next.foreground,gameId:next.gameId||null,hero:next.hero||null};
   if(gameIdChanged||heroChanged||deactivated){
    autoSession?.reset();
-   hideOverlay();
+   if(!overlayDiagnostic)hideOverlay();
    if(!ctx.active)hideHud();
-  }else if(autoSession&&!ctx.foreground){
-   const action=autoSession.onDetection({visible:false,foreground:false});
-   if(action.action==='hide')hideOverlay();
+  }else if(!ctx.foreground){
+   autoSession?.onDetection({visible:false,foreground:false});
+   if(!overlayDiagnostic)hideOverlay();
    hideHud();
   }
+  syncGeometry();
   if(ctx.active&&ctx.foreground){
    if(!warmupTimer&&!ocrWorker?.isReady?.()){
     const warmupVersion=ctxVersion;
@@ -674,6 +742,7 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getL
  function destroy(){
   if(destroyed)return;
   destroyed=true;
+  for(const event of displayEvents)screen?.removeListener?.(event,syncGeometry);
   clearTimeout(warmupTimer);warmupTimer=null;
   for(const name of ['hex-scan-bootstrap','hex-hud-bootstrap','hex-scan-close','hex-scan-rescan','hex-scan-regions','hex-hud-regions','hex-scan-pick','hex-hud-remove','hex-hud-clear','hex-scan-override'])ipcMain.removeHandler(name);
   clearTimeout(watchTimer);watchTimer=null;

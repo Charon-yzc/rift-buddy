@@ -22,6 +22,17 @@ import {loadCachedHexItemsFeed} from './hex-items-feed.mjs';
 import {loadCachedCommunityRadarFeed} from './community-radar-feed.mjs';
 import {deriveLocalHexRankings} from '../src/core/hex-rankings.mjs';
 
+// Read and validate the three independent signed caches against the candidate
+// base. The same projection is used if one of them commits during preparation.
+export async function readOptionalStatistics(localRoot,next,options){
+ const [signed,hexItemStats,communityRadar]=await Promise.all([
+  loadCachedHexRankings(localRoot,next,options),loadCachedHexItemsFeed(localRoot,next,options),loadCachedCommunityRadarFeed(localRoot,next,options),
+ ]);
+ const derived=signed?null:deriveLocalHexRankings(next);
+ const {localDerived,...local}=derived||{};
+ return {hexRankings:signed||(derived?local:null),hexRankingsSource:signed?'signed':derived?'local':null,hexItemStats,communityRadar};
+}
+
 export async function readManualBase(root,{includeData=false}={}){
  try{
   const snapshot=await readValidatedSnapshot(root);
@@ -65,9 +76,7 @@ export async function createGameDataPreparer({bundleRoot,localRoot,catalogSummar
   next.gameBaseIdentity=identity;
   // Kick off all three optional signed feed reads concurrently once next.hexBuilds is finalized,
   // overlapping their disk I/O with image override checks and catalog validation.
-  const optionalFeedsPromise=Promise.all([
-   loadCachedHexRankings(localRoot,next),loadCachedHexItemsFeed(localRoot,next),loadCachedCommunityRadarFeed(localRoot,next),
-  ]);
+  const optionalFeedsPromise=readOptionalStatistics(localRoot,next);
   // Version alone cannot authenticate values against a same-version hotfix.
   next.abilityReference=matchesBundle?bundledAbilities:await loadCachedAbilitiesFeed(localRoot,next);
   // Keep the validated bundled text available for explicit comparison, without
@@ -79,15 +88,7 @@ export async function createGameDataPreparer({bundleRoot,localRoot,catalogSummar
   next.imageOverrides={...Object.fromEntries(entries.filter(([key])=>!bundledKeys.has(key))),...cached.overrides};
   const summary=catalogSummary(next);next.catalog=validateCatalog(summary.catalog);next.catalogInfo=summary.info;
   next.communityHexRoutes=current.patch===next.patch?current.communityHexRoutes||null:null;
-  const [signedHexRankings,hexItemStats,communityRadar]=await optionalFeedsPromise;
-  const derivedHexRankings=signedHexRankings?null:deriveLocalHexRankings(next);
-  if(derivedHexRankings){
-   const {localDerived,...payload}=derivedHexRankings;
-   next.hexRankings=payload;
-  }else next.hexRankings=signedHexRankings;
-  next.hexRankingsSource=signedHexRankings?'signed':derivedHexRankings?'local':null;
-  next.hexItemStats=hexItemStats;
-  next.communityRadar=communityRadar;
+  Object.assign(next,await optionalFeedsPromise);
   return {data:next,imageCache:{saved:cached.saved,failed:cached.failed}};
  };
 }

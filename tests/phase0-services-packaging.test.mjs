@@ -582,10 +582,10 @@ test('feedback cooldown starts at HTTP 201, 429 or 503 and allows retry after ot
  let clock=100000,respond,calls=0;
  const request=(_url,_options,callback)=>{
   const req=new EventEmitter();
-  req.end=()=>{calls++;respond=(statusCode,body)=>{
+  req.end=()=>{calls++;respond=(statusCode,body,afterHeaders)=>{
    const res=new EventEmitter();
    res.statusCode=statusCode;
-   callback(res);res.emit('data',Buffer.from(JSON.stringify(body)));res.emit('end');
+   callback(res);afterHeaders?.();res.emit('data',Buffer.from(JSON.stringify(body)));res.emit('end');
   };};
   return req;
  };
@@ -600,7 +600,7 @@ test('feedback cooldown starts at HTTP 201, 429 or 503 and allows retry after ot
  }
  for(const [status,reason] of [[429,/太频繁/],[503,/暂满/]]){
   const sending=client.send(input),sent=calls;clock+=12000;
-  respond(status,{});await assert.rejects(sending,reason);
+  respond(status,{},()=>assert.equal(client.status().retryAfterMs,30000));await assert.rejects(sending,reason);
   assert.equal(client.status().retryAfterMs,30000);
   client.clear();clock+=29999;
   await assert.rejects(client.send(input),/稍后/);assert.equal(calls,sent);
@@ -608,7 +608,7 @@ test('feedback cooldown starts at HTTP 201, 429 or 503 and allows retry after ot
  }
  const accepted=client.send(input);clock+=15000;
  const id='d99c020c-949a-49c1-a66e-b8cf1331a251';
- respond(201,{id});assert.deepEqual(await accepted,{id});
+ respond(201,{id},()=>assert.equal(client.status().retryAfterMs,30000));assert.deepEqual(await accepted,{id});
  assert.equal(client.status().retryAfterMs,30000);
  clock-=60000;assert.equal(client.status().retryAfterMs,30000);
  clock+=90000;

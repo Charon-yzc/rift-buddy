@@ -3,12 +3,18 @@ import http from 'node:http';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {isIP} from 'node:net';
-import {randomUUID,createHmac,randomBytes} from 'node:crypto';
+import {randomUUID,createHash,createHmac,randomBytes} from 'node:crypto';
 import {pathToFileURL} from 'node:url';
 import {FEEDBACK_LIMITS as L,feedbackText} from '../src/core/feedback.mjs';
 import {validateFeedbackPng} from '../services/feedback-images.mjs';
 
-const DAY=86400000,TTL=7*DAY,recordName=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.json$/;
+const DAY=86400000,TTL=7*DAY;
+const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const validKey=key=>typeof key==='string'&&key.length===36&&uuid.test(key);
+const recordName=name=>name.endsWith('.json')&&validKey(name.slice(0,-5));
+const stagingName=name=>name.startsWith('.')&&name.endsWith('.tmp')&&recordName(name.slice(1,-4));
+const saveValidated=Symbol('saveValidated');
+const initialCleanup=()=>({lastCleanupAt:null,cleanupErrors:0,oldestExpiredAgeSec:0});
 const fault=(message,status=400)=>Object.assign(Error(message),{status});
 export function validateFeedback(input){
  const text=feedbackText(input?.text);
@@ -24,47 +30,126 @@ export function validateFeedback(input){
 export async function createFeedbackStore(directory,{now=Date.now,maxCount=200,maxBytes=256*1024*1024}={}){
  const root=path.resolve(directory);await fs.mkdir(root,{recursive:true,mode:0o700});const info=await fs.lstat(root);if(!info.isDirectory()||info.isSymbolicLink())throw Error('Invalid feedback directory');
  let chain=Promise.resolve();const serialize=fn=>{const task=chain.then(fn);chain=task.catch(()=>{});return task;};
- async function inventory(){
-  const rows=[];let bytes=0;for(const name of await fs.readdir(root)){
-   if(!recordName.test(name))continue;const file=path.join(root,name),stat=await fs.lstat(file);if(!stat.isFile()||stat.isSymbolicLink())throw Error('Invalid feedback entry');
-   // Only this service's UUID JSON records expire, never arbitrary neighbours.
-   if(now()-stat.mtimeMs>TTL){await fs.unlink(file);continue;}rows.push({name,bytes:stat.size});bytes+=stat.size;
-  }return {rows,bytes};
+ const cleanup=initialCleanup();
+ async function inventory({startup=false,report=false}={}){
+  const time=now(),rows=new Set();let bytes=0,uncertain=false,oldestExpiredAgeSec=0;
+  try{
+   for(const name of await fs.readdir(root)){
+    const staged=stagingName(name);
+    if(!staged&&!recordName(name))continue;
+    const file=path.join(root,name);
+    let stat;
+    try{stat=await fs.lstat(file);}catch(error){
+     if(error.code!=='ENOENT'){cleanup.cleanupErrors++;uncertain=true;}
+     continue;
+    }
+    if(!stat.isFile()||stat.isSymbolicLink()){
+     if(!staged)cleanup.cleanupErrors++;
+     continue;
+    }
+    const age=time-stat.mtimeMs;
+    if(age>TTL||staged&&startup){
+     try{await fs.unlink(file);continue;}catch(error){
+      if(error.code==='ENOENT')continue;
+      cleanup.cleanupErrors++;
+      if(age>TTL)oldestExpiredAgeSec=Math.max(oldestExpiredAgeSec,Math.floor(age/1000));
+     }
+    }
+    if(!staged)rows.add(name);
+    bytes+=stat.size;
+   }
+   cleanup.oldestExpiredAgeSec=oldestExpiredAgeSec;
+   return {rows,bytes,uncertain,time};
+  }catch(error){cleanup.cleanupErrors++;throw error;}
+  finally{if(report)cleanup.lastCleanupAt=new Date(time).toISOString();}
  }
- const prune=()=>serialize(inventory);await prune();
- return {prune,save:input=>serialize(async()=>{
-  const value=validateFeedback(input),id=randomUUID(),body=Buffer.from(JSON.stringify({id,receivedAt:new Date(now()).toISOString(),...value})),live=await inventory();
-  if(live.rows.length>=maxCount||live.bytes+body.length>maxBytes)throw fault('feedback full',503);
-  const file=path.join(root,id+'.json');let handle;try{handle=await fs.open(file,'wx',0o600);await handle.writeFile(body);await handle.sync();}catch(error){if(handle)await fs.unlink(file).catch(()=>{});throw error;}finally{await handle?.close();}return {id};
- })};
+ async function hasReceipt(key){
+  if(!validKey(key))return false;
+  const stat=await fs.lstat(path.join(root,`${key}.json`)).catch(()=>null);
+  return Boolean(stat?.isFile()&&now()-stat.mtimeMs<=TTL);
+ }
+ const save=(value,{key,admit}={})=>serialize(async()=>{
+  if(key!==undefined&&!validKey(key))throw fault('invalid idempotency key');
+  const live=await inventory(),id=key??randomUUID(),name=`${id}.json`,file=path.join(root,name);
+  const contentHash=key?createHash('sha256').update(JSON.stringify(value)).digest('hex'):undefined;
+  if(key&&live.rows.has(name)){
+   const stat=await fs.lstat(file);
+   if(!stat.isFile()||stat.size>L.bodyBytes+1024||live.time-stat.mtimeMs>TTL)throw fault('feedback unavailable',503);
+   const prior=JSON.parse(await fs.readFile(file,'utf8'));
+   if(prior.id!==id||prior.contentHash!==contentHash){
+    if(admit&&!admit())throw fault('rate limited',429);
+    throw fault('idempotency key conflict',409);
+   }
+   return {id};
+  }
+  if(admit&&!admit())throw fault('rate limited',429);
+  const body=Buffer.from(JSON.stringify({id,receivedAt:new Date(live.time).toISOString(),...value,contentHash}));
+  if(live.uncertain||live.rows.has(name)||live.rows.size>=maxCount||live.bytes+body.length>maxBytes)throw fault('feedback full',503);
+  const target=await fs.lstat(file).catch(error=>{if(error.code==='ENOENT')return null;throw error;});
+  if(target)throw fault('feedback unavailable',503);
+  const temporary=path.join(root,`.${name}.tmp`),handle=await fs.open(temporary,'wx',0o600);
+  try{
+   try{await handle.writeFile(body);await handle.sync();}finally{await handle.close();}
+   await fs.rename(temporary,file);
+  }catch(error){await fs.unlink(temporary).catch(()=>{});throw error;}
+  if(process.platform!=='win32'){
+   const directory=await fs.open(root,'r').catch(()=>null);
+   if(directory)try{await directory.sync();}catch{}finally{await directory.close().catch(()=>{});}
+  }
+  return {id};
+ });
+ // Health timestamps describe scheduled retention passes. Startup also sweeps
+ // crashed writes before the service starts accepting requests.
+ await inventory({startup:true});
+ return {prune:()=>serialize(()=>inventory({report:true})),cleanupStatus:()=>({...cleanup}),hasReceipt,[saveValidated]:save,
+  save:async(input,options)=>save(validateFeedback(input),options)};
 }
 
 export async function createFeedbackServer({directory,now=Date.now,storeOptions={},storeFactory=createFeedbackStore,receiveTimeout=20000}){
  const store=await storeFactory(directory,{...storeOptions,now}),budgets=new Map(),salt=randomBytes(32);let globalDay={day:-1,count:0},globalBurst=[],inflight=0;
- function admit(address){
+ function admit(address,{checkOnly=false}={}){
   const time=now(),day=Math.floor(time/DAY);if(globalDay.day!==day)globalDay={day,count:0};globalBurst=globalBurst.filter(t=>time-t<60000);
   for(const [key,v] of budgets)if(time-v.last>=DAY)budgets.delete(key);
   const key=createHmac('sha256',salt).update(address).digest('hex'),old=budgets.get(key)||{day,count:0,last:time,times:[]},v={day,count:old.day===day?old.count:0,last:time,times:old.times.filter(t=>time-t<600000)};
   if(v.count>=10||v.times.length>=3||globalDay.count>=100||globalBurst.length>=10||!budgets.has(key)&&budgets.size>=1024)return false;
+  if(checkOnly)return true;
   v.count++;v.times.push(time);budgets.set(key,v);globalDay.count++;globalBurst.push(time);return true;
  }
  const respond=(res,status,value)=>{if(res.writableEnded||res.destroyed)return;res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Connection':'close',...(status===429?{'Retry-After':'600'}:{})});res.end(JSON.stringify(value));};
- const handler=(req,res)=>{
-  if(req.url==='/healthz'&&req.method==='GET'){respond(res,200,{ok:true,service:'rift-buddy-feedback'});return;}
+ const handler=async(req,res)=>{
+  if(req.url==='/healthz'&&req.method==='GET'){respond(res,200,{ok:true,service:'rift-buddy-feedback',...(store.cleanupStatus?.()??initialCleanup())});return;}
   if(req.url!=='/v1/feedback'){respond(res,404,{error:'not found'});return;}
   if(req.method!=='POST'){respond(res,405,{error:'POST required'});return;}
   const loopback=['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress),address=String(req.headers['x-feedback-client-ip']||'');
   if(!loopback||!isIP(address)){respond(res,403,{error:'proxy required'});return;}
   if(req.headers['content-type']!=='application/json'||req.headers['content-encoding']){respond(res,415,{error:'JSON required'});return;}
   const declared=req.headers['content-length'];if(declared!==undefined&&(!/^\d+$/.test(declared)||Number(declared)>L.bodyBytes)){respond(res,413,{error:'too large'});return;}
-  if(inflight>=2||!admit(address)){respond(res,429,{error:'rate limited'});return;}
+  const key=req.headers['x-feedback-idempotency-key'];
+  if(key!==undefined&&!validKey(key)){respond(res,400,{error:'invalid idempotency key'});return;}
+  if(inflight>=2||!key&&!admit(address)){respond(res,429,{error:'rate limited'});return;}
   inflight++;let done=false,saving=false,total=0,chunks=[];const finish=()=>{if(done)return;done=true;inflight--;clearTimeout(timer);chunks=[];};
-  const timer=setTimeout(()=>{if(saving){respond(res,503,{error:'feedback unavailable'});return;}respond(res,408,{error:'timeout'});finish();req.destroy();},receiveTimeout);timer.unref();
-  req.on('error',finish);req.on('aborted',finish);res.once('close',()=>{if(!saving)finish();});
-  req.on('data',chunk=>{if(done)return;total+=chunk.length;if(total>L.bodyBytes){respond(res,413,{error:'too large'});finish();req.destroy();}else chunks.push(chunk);});
+  const rejectBody=(status,error)=>{if(key)admit(address);respond(res,status,{error});finish();};
+  const timer=setTimeout(()=>{if(saving){respond(res,503,{error:'feedback unavailable',...(key?{uncertain:true}:{})});return;}rejectBody(408,'timeout');req.destroy();},receiveTimeout);timer.unref();
+  const disconnected=()=>{if(!done&&!saving){if(key)admit(address);finish();}};
+  req.on('error',disconnected);req.on('aborted',disconnected);res.once('close',disconnected);
+  if(key&&!admit(address,{checkOnly:true})){
+   const existing=await store.hasReceipt?.(key).catch(()=>false);
+   if(done)return;
+   if(!existing){respond(res,429,{error:'rate limited'});finish();return;}
+  }
+  req.on('data',chunk=>{if(done)return;total+=chunk.length;if(total>L.bodyBytes){rejectBody(413,'too large');req.destroy();}else chunks.push(chunk);});
   req.on('end',async()=>{
-   if(done)return;saving=true;let input;try{input=JSON.parse(Buffer.concat(chunks));validateFeedback(input);}catch(error){respond(res,error.status||400,{error:'invalid feedback'});finish();return;}
-   chunks=[];try{const result=await store.save(input);respond(res,201,result);}catch(error){respond(res,error.status||503,{error:'feedback unavailable'});}finally{finish();}
+   if(done)return;saving=true;
+   let value;
+   try{value=validateFeedback(JSON.parse(Buffer.concat(chunks)));}catch(error){
+    rejectBody(error.status||400,'invalid feedback');return;
+   }
+   chunks=[];
+   try{const result=await (store[saveValidated]??store.save).call(store,value,{key,admit:key?()=>admit(address):undefined});respond(res,201,result);}
+   catch(error){
+    const status=error.status||503;
+    respond(res,status,{error:status===409?'idempotency key conflict':status===429?'rate limited':'feedback unavailable'});
+   }finally{finish();}
   });
  };
  const server=http.createServer({maxHeaderSize:4096},handler);server.headersTimeout=5000;server.requestTimeout=20000;server.keepAliveTimeout=1000;server.maxConnections=16;server.maxRequestsPerSocket=1;

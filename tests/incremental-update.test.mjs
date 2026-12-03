@@ -55,7 +55,7 @@ test('a verified incremental update launches silently and the full installer kee
   assert.equal(record.kind,kind);
   assert.deepEqual(await service.install(),{launched:true,file:record.file});
   const options={detached:true,stdio:'ignore'};
-  assert.deepEqual(calls,kind==='incremental'?[[record.file,['/S'],{...options,windowsHide:true}]]:[[record.file,options]]);
+  assert.deepEqual(calls,kind==='incremental'?[[record.file,['/S'],options]]:[[record.file,options]]);
  }
 });
 test('a corrupt delta fails without silently downloading the full installer',async t=>{

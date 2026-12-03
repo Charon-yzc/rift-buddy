@@ -37,15 +37,17 @@ function liveMayhemAugmentStats(data){
  if(!isReadableHexData(data)||!Array.isArray(data.champions)||!Array.isArray(data.augments)||!data.hexBuilds)return null;
  const catalog=new Map(data.augments.map(a=>[a.id,a]));
  const totals=new Map();
+ const coveredHeroes=new Set();
  let latestFetched='',totalPicks=0;
  for(const hero of data.champions){
   const stats=validHexAugmentStats(data.hexBuilds[hero.id]?.augmentStats,hero.id,data.patch);
   if(!stats)continue;
-  if(stats.fetchedAt>latestFetched)latestFetched=stats.fetchedAt;
   for(const row of stats.rows){
    if(row.withheld||row.games<=0||typeof row.winRate!=='number')continue;
    const aug=catalog.get(row.id);
    if(!aug||aug.catalogEnabled===false)continue;
+   coveredHeroes.add(hero.id);
+   if(stats.fetchedAt>latestFetched)latestFetched=stats.fetchedAt;
    totalPicks+=row.games;
    const prev=totals.get(row.id)||{id:row.id,name:aug.name,rarity:row.rarity.toLowerCase(),games:0,wins:0,heroCount:0};
    prev.games+=row.games;
@@ -63,7 +65,8 @@ function liveMayhemAugmentStats(data){
  return {
   patch:data.patch,source:'Mayhem:Meta',sourceUrl:'https://mayhemmeta.com',licenseUrl:'https://mayhemmeta.com',
   regionScope:'全球统计',windowStart:latestFetched,windowEndExclusive:latestFetched,validMatches:null,
-  shareBasis:'augment-pick-share',shareLabel:'全英雄选取份额',
+  coveredHeroCount:coveredHeroes.size,refreshedAt:latestFetched,
+  shareBasis:'augment-pick-share',shareLabel:'全英雄选取份额',shareDenominator:totalPicks,
   attribution:'海克斯大乱斗统计：Mayhem:Meta（全球当前版本强化胜率汇总）。',rows,
  };
 }
@@ -87,7 +90,10 @@ export function currentHexAugmentStatistics(data){
    if(!augment||augment.catalogEnabled===false)return [];
    return [{...row,name:augment.name,winRate:row.wins/row.games,holdingShare:row.games/snapshot.validPlayerAppearances}];
   }).sort((a,b)=>b.winRate-a.winRate||b.games-a.games||a.id-b.id);
-  if(rows.length)return {...metadata,shareBasis:'player-appearance',shareLabel:'对局结算持有占比',rows};
+  if(rows.length)return {
+   ...metadata,coveredHeroCount:snapshot.heroes.length,refreshedAt:snapshot.snapshotAt,
+   shareBasis:'player-appearance',shareLabel:'对局结算持有占比',shareDenominator:snapshot.validPlayerAppearances,rows,
+  };
  }
  return liveMayhemAugmentStats(data);
 }

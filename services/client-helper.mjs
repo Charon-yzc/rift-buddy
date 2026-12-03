@@ -139,7 +139,14 @@ export function createHelperManager({userData,bundleRoot,executable,isPackaged,h
   if(captured&&captured.installPath===installPath){
    try{const client=await send(captured,'status',{partyIds});if(version!==lifecycle||captured!==config)throw Error('连接已变化');return {client,transport:bindTransport('helper',installPath,captured)};}catch{if(version!==lifecycle)throw Error('连接已变化，请重新读取');}
   }
-  const client=await readClient(installPath,{partyIds});if(version!==lifecycle)throw Error('连接已变化，请重新读取');return {client,transport:bindTransport('direct',installPath)};
+  const client=await readClient(installPath,{partyIds});
+  if(version!==lifecycle||config!==captured)throw Error('连接已变化，请重新读取');
+  if(client?.connected&&captured){
+   // The direct reader is now authoritative for the next explicit write.
+   config=null;writeEpoch++;revokeTransport();
+   void send(captured,'shutdown',{},1000).catch(()=>{});
+  }
+  return {client,transport:bindTransport('direct',installPath)};
  }
  async function ensure(installPath){
   if(closed)throw Error('连接已取消');
