@@ -247,6 +247,40 @@ test('strict CSP (style-src self, zero unsafe-inline) and zero inline HTML/Vue s
     });
   }
   assert.deepEqual(violations, []);
+
+  // Chromium evaluates `import ... with {type:'json'}` under `connect-src`.
+  // Any HTML window with `connect-src 'none'` must have zero transitive JSON
+  // module imports in its static ES module graph, otherwise the entire script
+  // is silently blocked and the transparent HUD renders blank.
+  const jsonImportViolations = [];
+  for (const file of htmlFiles) {
+    const html = await fs.readFile(path.join(srcDir, file), 'utf8');
+    const csp = html.match(/http-equiv="Content-Security-Policy"\s+content="([^"]+)"/i)?.[1] || '';
+    if (!/\bconnect-src\s+'none'/.test(csp)) continue;
+    const queue = [];
+    for (const m of html.matchAll(/<script\b[^>]*\bsrc="([^"]+)"/gi)) {
+      queue.push(path.resolve(srcDir, m[1]));
+    }
+    const visited = new Set();
+    while (queue.length) {
+      const modFile = queue.pop();
+      if (visited.has(modFile)) continue;
+      visited.add(modFile);
+      let code;
+      try { code = await fs.readFile(modFile, 'utf8'); } catch { continue; }
+      for (const m of code.matchAll(/(?:import|export)\s+[^'"]*?\bfrom\s*['"]([^'"]+)['"](\s*with\s*\{[^}]*\})?/g)) {
+        const spec = m[1], attrs = m[2] || '';
+        if (!spec.startsWith('.')) continue;
+        const resolved = path.resolve(path.dirname(modFile), spec);
+        if (resolved.endsWith('.json') || /\btype\s*:\s*['"]json['"]/.test(attrs)) {
+          jsonImportViolations.push(`${file} -> ${path.relative(root, modFile).replace(/\\/g, '/')} imports JSON ${spec}`);
+        } else {
+          queue.push(resolved);
+        }
+      }
+    }
+  }
+  assert.deepEqual(jsonImportViolations, []);
 });
 
 test('all eighteen themes meet WCAG AA text contrast, daylight meets UI border & selected contrast, and CSS a11y/narrow-layout rules exist', async () => {

@@ -5,6 +5,7 @@ import {validHexReference} from './builds.mjs';
 import {validHexPoolRecord,validHexAugmentStats} from './hex-pool-evidence.mjs';
 import {describeRadarEvidenceScope,getRadarEvidenceAugmentIds,getRadarGameplayNote} from './community-radar.mjs';
 import {inventoryFulfillsItem} from './live-situation.mjs';
+import {formatHexPoints} from './hex-format.mjs';
 import communityRoutes from './hex-community-routes.json' with {type:'json'};
 
 export const HEX_RARITY_ORDER=Object.freeze(['kPrismatic','kGold','kSilver']);
@@ -423,9 +424,7 @@ export function hexAdaptiveCombos({data,hero,owned=[],options=[],limit=8,allowCr
  return results.sort((a,b)=>b.rankScore-a.rankScore).slice(0,Math.max(1,Math.min(30,limit)));
 }
 
-export function formatHexPoints(delta,unit='个百分点'){
- return `${delta>=0?'+':''}${delta.toFixed(1)} ${unit}`;
-}
+export {formatHexPoints};
 
 function samePoolRerollAdvice({tierModel,cards,catalog,statRows,bestCard,rerollSuggested,uniqueOffers,owned,round}){
  if(cards.length!==3||tierModel.mode!=='winrate')return null;

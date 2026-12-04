@@ -1,7 +1,7 @@
 import {escape as e} from './ui.mjs';
 import {applyPresentation} from './presentation-view.mjs';
 import {normalizePresentation} from './core/presentation.mjs';
-import {formatHexPoints} from './core/hex-augment-tiers.mjs';
+import {formatHexPoints} from './core/hex-format.mjs';
 
 const api=window.hexScan,root=document.getElementById('hex-scan-root');
 const sampleNumber=new Intl.NumberFormat('zh-CN');
