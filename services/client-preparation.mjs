@@ -7,11 +7,12 @@ import {runeWriteContext,validateRuneWriteContext,sameRuneWriteContext,champSele
 import {normalizeChampionIds} from '../src/core/pick-eligibility.mjs';
 import {sanitizeGame,identifyMode} from '../src/core/game-mode.mjs';
 import {selectionRead} from './hex-selection-queue.mjs';
+import {championIndex} from '../src/core/client-dictionary.mjs';
 
 // One explicit click, only this player's public selection. Never lock or ban.
 // Interface reference: LeagueAkari 5109b2f7, league-client/champ-select.ts.
 export function validateClientPreparation(value,data){
- const champion=data.champions.find(c=>c.id===value?.champion),context=validateRuneWriteContext(value?.context);
+ const champion=championIndex(data.champions).byId.get(value?.champion),context=validateRuneWriteContext(value?.context);
  const hexHover=value?.mode==='hex'&&value?.preselectOnly===true&&context.phase==='ChampSelect';
  if(!champion)throw Error('请在选人阶段核对英雄');
  if(!hexHover&&(!['top','jungle','mid','bottom','support'].includes(value.role)||value.mode!=='rift'||context.phase!=='ChampSelect'))throw Error('请在峡谷选人阶段核对英雄、位置和方案');
@@ -22,7 +23,8 @@ export function validateClientPreparation(value,data){
  if(value.preselectOnly===true)return {champion:champion.id,championId:champion.key,role:value.role,mode:'rift',context,sessionGameId,preselectOnly:true,claimPosition:value.claimPosition===true,...preserveExistingPick};
  if(!validateRunePage(value.page,data.runes))throw Error('当前符文页不可用，请重新选择方案');
  const summoners=validateSummonerIds(value.summoners,'rift');
- if(!summoners||!summoners.every(id=>summonerOptions(data,'rift').includes(id)))throw Error('当前召唤师技能不可用');
+ const allowedSummoners=summoners?summonerOptions(data,'rift'):null;
+ if(!summoners||!summoners.every(id=>allowedSummoners.includes(id)))throw Error('当前召唤师技能不可用');
  const itemSet=validateItemSet(value.itemSet,data);
  if(itemSet.associatedChampions[0]!==champion.key||itemSet.associatedMaps[0]!==11||itemSet.uid!==`rift-buddy-${champion.key}-${value.role}-rift`)throw Error('装备集与当前英雄、位置不一致');
  return {champion:champion.id,championId:champion.key,role:value.role,mode:'rift',context,sessionGameId,

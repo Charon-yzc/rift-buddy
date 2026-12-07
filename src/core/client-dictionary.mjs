@@ -14,13 +14,13 @@ function getChampionIndex(list){
  if(!Array.isArray(list))return null;
  let cached=championIndexes.get(list);
  if(cached&&cached.length===list.length&&cached.first===list[0]&&cached.last===list[list.length-1])return cached;
- const byId=new Map(),byKey=new Map(),mapById=new Map();
+ const byId=new Map(),byKey=new Map(),mapById=new Map(),mapByKey=new Map();
  for(let i=0;i<list.length;i++){
   const c=list[i];if(!c)continue;
   if(c.id!==undefined&&!byId.has(c.id)){byId.set(c.id,i);mapById.set(c.id,c);}
-  const k=Number(c.key);if(Number.isSafeInteger(k)&&k>0&&!byKey.has(k))byKey.set(k,i);
+  const k=Number(c.key);if(Number.isSafeInteger(k)&&k>0&&!byKey.has(k)){byKey.set(k,i);mapByKey.set(k,c);}
  }
- cached={length:list.length,first:list[0],last:list[list.length-1],byId,byKey,mapById};
+ cached={length:list.length,first:list[0],last:list[list.length-1],byId,byKey,mapById,mapByKey,objectMaps:{byId:mapById,byKey:mapByKey}};
  championIndexes.set(list,cached);
  return cached;
 }
@@ -40,6 +40,11 @@ export function championByKey(list,keyValue){
  return undefined;
 }
 
+const EMPTY_CHAMPION_INDEX=Object.freeze({byId:new Map(),byKey:new Map()});
+export function championIndex(list){
+ const idx=getChampionIndex(list);
+ return idx?idx.objectMaps:EMPTY_CHAMPION_INDEX;
+}
 export function championIdMap(list){
  const idx=getChampionIndex(list);
  return idx?idx.mapById:new Map();
@@ -73,19 +78,28 @@ export function runeIndex(trees){
 export const runeMap=trees=>runeIndex(trees).byId;
 export const runeNameMap=trees=>runeIndex(trees).names;
 
+const EMPTY_AUGMENT_INDEX=Object.freeze({byId:new Map(),byStringId:new Map()});
+function getAugmentIndex(list){
+ if(!Array.isArray(list))return null;
+ let cached=augmentIndexes.get(list);
+ if(cached&&cached.length===list.length&&cached.first===list[0]&&cached.last===list[list.length-1])return cached;
+ const byId=new Map(),byStringId=new Map(),mapById=new Map(),mapByStringId=new Map();
+ for(let i=0;i<list.length;i++){
+  const a=list[i];if(!a)continue;
+  if(!byId.has(a.id)){byId.set(a.id,i);mapById.set(a.id,a);}
+  const s=String(a.id);if(!byStringId.has(s)){byStringId.set(s,i);mapByStringId.set(s,a);}
+ }
+ cached={length:list.length,first:list[0],last:list[list.length-1],byId,byStringId,objectMaps:{byId:mapById,byStringId:mapByStringId}};
+ augmentIndexes.set(list,cached);
+ return cached;
+}
+export function augmentIndex(list){
+ const idx=getAugmentIndex(list);
+ return idx?idx.objectMaps:EMPTY_AUGMENT_INDEX;
+}
 export function augmentById(list,id){
  if(!Array.isArray(list)||id===undefined||id===null)return undefined;
- let cached=augmentIndexes.get(list);
- if(!cached||cached.length!==list.length||cached.first!==list[0]||cached.last!==list[list.length-1]){
-  const byId=new Map(),byStringId=new Map();
-  for(let i=0;i<list.length;i++){
-   const a=list[i];if(!a)continue;
-   if(!byId.has(a.id))byId.set(a.id,i);
-   const s=String(a.id);if(!byStringId.has(s))byStringId.set(s,i);
-  }
-  cached={length:list.length,first:list[0],last:list[list.length-1],byId,byStringId};
-  augmentIndexes.set(list,cached);
- }
+ const cached=getAugmentIndex(list);
  const pos=cached.byId.get(id)??cached.byStringId.get(String(id));
  if(pos!==undefined){const a=list[pos];if(a&&(a.id===id||String(a.id)===String(id)))return a;return list.find(v=>v&&(v.id===id||String(v.id)===String(id)));}
  return undefined;

@@ -29,6 +29,99 @@ import {buildRoleEvidence} from '../core/builds.mjs';
 import {championIcon} from '../core/client-dictionary.mjs';
 
 const ROLE_FILTERS = [{id: 'all', name: '全部位置'}, ...ROLES.map(r => ({id: r.id, name: r.name}))];
+const EMPTY_SET = new Set();
+const championBaseTileCache = new WeakMap();
+const supportedRoleMapCache = new WeakMap();
+
+function getBaseTileMeta(c) {
+ let meta = championBaseTileCache.get(c);
+ if (
+  meta &&
+  meta.id === c.id &&
+  meta.key === c.key &&
+  meta.nameRaw === c.name &&
+  meta.titleRaw === c.title &&
+  meta.icon === c.icon &&
+  meta.clientOnly === c.clientOnly &&
+  meta.rolesRef === c.roles
+ ) {
+  return meta;
+ }
+ const roleProfile = profile(c);
+ const cid = c.id || (c.key ? String(c.key) : '');
+ const fallback = c.icon || championIcon(c.key || c.id) || '';
+ const defaultSrc = c.clientOnly && fallback ? fallback : `../data/images/champion/${cid}.png`;
+ const title = c.title || '';
+ const name = c.name || cid;
+ const tooltip = `${name} · ${title}`;
+ const altSubtitle = `${title} · 来源有此位置参考`;
+ const nativeRoles = roleProfile.roles;
+ const defaultRoleAll = nativeRoles[0] || 'mid';
+ const nativeRoleSet = new Set(nativeRoles);
+ const allTile = Object.freeze({
+  id: c.id,
+  name,
+  tooltip,
+  defaultRole: defaultRoleAll,
+  src: defaultSrc,
+  fallback,
+  subtitle: title,
+ });
+ const roleTiles = Object.create(null);
+ for (let i = 0; i < ROLES.length; i++) {
+  const roleId = ROLES[i].id;
+  roleTiles[roleId] = Object.freeze({
+   id: c.id,
+   name,
+   tooltip,
+   defaultRole: roleId,
+   src: defaultSrc,
+   fallback,
+   subtitle: nativeRoleSet.has(roleId) ? title : altSubtitle,
+  });
+ }
+ meta = {
+  id: c.id,
+  key: c.key,
+  nameRaw: c.name,
+  titleRaw: c.title,
+  icon: c.icon,
+  clientOnly: c.clientOnly,
+  rolesRef: c.roles,
+  overrideKey: `champion/${cid}`,
+  defaultSrc,
+  fallback,
+  name,
+  title,
+  tooltip,
+  altSubtitle,
+  defaultRoleAll,
+  nativeRoleSet,
+  allTile,
+  roleTiles,
+ };
+ championBaseTileCache.set(c, meta);
+ return meta;
+}
+
+function getSupportedByRoleMap(data) {
+ if (!data?.champions?.length) return new Map();
+ const evidence = buildRoleEvidence(data);
+ const cached = supportedRoleMapCache.get(evidence);
+ if (cached) return cached;
+ const map = new Map();
+ for (let i = 0; i < evidence.length; i++) {
+  const entry = evidence[i];
+  let set = map.get(entry.role);
+  if (!set) {
+   set = new Set();
+   map.set(entry.role, set);
+  }
+  set.add(entry.champion);
+ }
+ supportedRoleMapCache.set(evidence, map);
+ return map;
+}
 
 export default {
  props: {
@@ -44,42 +137,39 @@ export default {
    return this.data?.champions || [];
   },
   supportedByRole() {
-   const map = new Map();
-   if (!this.data?.champions?.length) return map;
-   for (const entry of buildRoleEvidence(this.data)) {
-    let set = map.get(entry.role);
-    if (!set) {
-     set = new Set();
-     map.set(entry.role, set);
-    }
-    set.add(entry.champion);
-   }
-   return map;
+   return getSupportedByRoleMap(this.data);
   },
   tiles() {
    const role = this.role || 'all';
    const query = this.query || '';
-   const supported = role === 'all' ? null : (this.supportedByRole.get(role) || new Set());
-   const overrides = this.data?.imageOverrides || {};
+   const hasQuery = query.trim().length > 0;
+   const isAllRole = role === 'all';
+   const supported = isAllRole ? null : (this.supportedByRole.get(role) || EMPTY_SET);
+   const overrides = this.data?.imageOverrides;
+   const hasOverrides = Boolean(overrides && typeof overrides === 'object');
+   const champions = this.champions;
    const list = [];
-   for (const c of this.champions) {
-    if (!matchesSearch(c, query)) continue;
-    const roleProfile = role === 'all' ? profile(c) : profile(c, role);
-    const hasNativeRole = role === 'all' || roleProfile.roles.includes(role);
+   for (let i = 0; i < champions.length; i++) {
+    const c = champions[i];
+    if (hasQuery && !matchesSearch(c, query)) continue;
+    const meta = getBaseTileMeta(c);
+    const hasNativeRole = isAllRole || meta.nativeRoleSet.has(role);
     if (!hasNativeRole && !supported.has(c.id)) continue;
-    const cid = c.id || (c.key ? String(c.key) : '');
-    const fallback = c.icon || championIcon(c.key || c.id);
-    const src = overrides[`champion/${cid}`] || (c.clientOnly && fallback ? fallback : `../data/images/champion/${cid}.png`);
-    const title = c.title || '';
-    const name = c.name || cid;
+    if (!hasOverrides) {
+     const cachedTile = isAllRole ? meta.allTile : meta.roleTiles[role];
+     if (cachedTile) {
+      list.push(cachedTile);
+      continue;
+     }
+    }
     list.push({
      id: c.id,
-     name,
-     tooltip: `${name} · ${title}`,
-     defaultRole: role === 'all' ? (roleProfile.roles[0] || 'mid') : role,
-     src,
-     fallback: fallback || '',
-     subtitle: `${title}${role !== 'all' && !hasNativeRole ? ' · 来源有此位置参考' : ''}`,
+     name: meta.name,
+     tooltip: meta.tooltip,
+     defaultRole: isAllRole ? meta.defaultRoleAll : role,
+     src: (hasOverrides && overrides[meta.overrideKey]) || meta.defaultSrc,
+     fallback: meta.fallback,
+     subtitle: !isAllRole && !hasNativeRole ? meta.altSubtitle : meta.title,
     });
    }
    return list;

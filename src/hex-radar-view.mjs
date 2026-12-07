@@ -1,6 +1,7 @@
 import {describeRadarEvidenceScope,generateStatisticalHexPlays,getRadarGameplayNote,isAllowedCommunityUrl} from './core/community-radar.mjs';
 import {COMMUNITY_RADAR_SOURCE_LABELS,formatCommunityRadarSourceCounts} from './core/data-channels-status.mjs';
 import {matchesSearch} from './core/rules.mjs';
+import {augmentIndex,championIndex} from './core/client-dictionary.mjs';
 import {asset,escape as e,formatNumber,icon,portrait} from './ui.mjs';
 
 const evidenceLabels={
@@ -9,9 +10,24 @@ const evidenceLabels={
 };
 const searchLabel='搜索英雄、套路或强化';
 const pct=value=>value.toFixed(2)+'%';
+const playHaystackCache=new WeakMap();
+const SOURCE_LABEL_ENTRIES=Object.entries(COMMUNITY_RADAR_SOURCE_LABELS);
+
+function getPlayBaseHaystack(play){
+ let text=playHaystackCache.get(play);
+ if(text===undefined||text.title!==play.title||text.author!==play.author){
+  text={
+   title:play.title,
+   author:play.author,
+   lower:`${play.title||''}\n${play.author||''}`.toLowerCase(),
+  };
+  playHaystackCache.set(play,text);
+ }
+ return text.lower;
+}
 
 function filters(query,sources,source,statOnly){
- const sourceChips=Object.entries(COMMUNITY_RADAR_SOURCE_LABELS).filter(([id])=>id==='all'||sources.has(id));
+ const sourceChips=SOURCE_LABEL_ENTRIES.filter(([id])=>id==='all'||sources.has(id));
  return `<div class="hex-rank-bar hex-radar-filters">
   <label class="search-wrap">${icon('search')}<input id="hex-radar-search" value="${e(query)}" placeholder="${searchLabel}" aria-label="${searchLabel}"></label>
   <div class="hex-rank-controls" role="group" aria-label="套路来源">${sourceChips.map(([id,label])=>
@@ -80,20 +96,35 @@ export function renderHexRadar({data,query='',source='all',statOnly=false}){
  const provenance=signed
   ?`自动发现 + 当版数据核验 · ${patchInfo}（区别于人工精选）${sourceCounts?` · ${e(sourceCounts)}`:''}`
   :`本地统计汇总 · 等待社区雷达同步 · ${patchInfo}`;
- const heroes=new Map((data.champions||[]).map(hero=>[hero.id,hero]));
- const augments=new Map((data.augments||[]).map(augment=>[augment.id,augment]));
- const sources=new Set(plays.map(play=>play.source));
+ const heroes=championIndex(data.champions).byId;
+ const augments=augmentIndex(data.augments).byId;
+ const sources=new Set();
+ for(let i=0;i<plays.length;i++)sources.add(plays[i].source);
  const activeSource=sources.has(source)?source:'all';
  const needle=query.trim().toLowerCase();
- const cards=plays.map(play=>{
-  if((activeSource!=='all'&&play.source!==activeSource)||(statOnly&&play.evidenceTier!=='stat-backed'))return '';
+ const cardParts=[];
+ for(let i=0;i<plays.length;i++){
+  const play=plays[i];
+  if((activeSource!=='all'&&play.source!==activeSource)||(statOnly&&play.evidenceTier!=='stat-backed'))continue;
   const hero=heroes.get(play.hero);
-  if(!hero)return '';
-  const playAugments=play.augmentIds.map(id=>augments.get(id)).filter(Boolean);
-  if(!matchesSearch(hero,needle)&&![play.title,play.author,...playAugments.map(augment=>augment.name)]
-   .some(value=>value?.toLowerCase().includes(needle)))return '';
-  return playCard(play,hero,playAugments,data);
- }).join('');
+  if(!hero)continue;
+  const playAugments=[];
+  for(let j=0;j<play.augmentIds.length;j++){
+   const aug=augments.get(play.augmentIds[j]);
+   if(aug)playAugments.push(aug);
+  }
+  if(needle){
+   let hit=matchesSearch(hero,needle)||getPlayBaseHaystack(play).includes(needle);
+   if(!hit){
+    for(let j=0;j<playAugments.length;j++){
+     if(playAugments[j].name?.toLowerCase().includes(needle)){hit=true;break;}
+    }
+   }
+   if(!hit)continue;
+  }
+  cardParts.push(playCard(play,hero,playAugments,data));
+ }
+ const cards=cardParts.join('');
 
  return `<p class="hex-rank-source hex-radar-provenance">${provenance}</p>`+
   filters(query,sources,activeSource,statOnly)+

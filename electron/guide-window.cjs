@@ -111,7 +111,8 @@ const micro=createHexMicroWindows({root,getState,setState,getPayload:payload,get
   win.setAlwaysOnTop(true,'screen-saver');win.setOpacity(getState()?.opacity||1);inputMode();
   fit();
   win.webContents.setWindowOpenHandler(()=>({action:'deny'}));
-  win.webContents.on('will-navigate',(event,url)=>{if(url!==pathToFileURL(path.join(root,'src/guide.html')).href)event.preventDefault();});
+  let guidePageUrl=null;
+  win.webContents.on('will-navigate',(event,url)=>{guidePageUrl??=pathToFileURL(path.join(root,'src/guide.html')).href;if(url!==guidePageUrl)event.preventDefault();});
   win.webContents.on('render-process-gone',(_e,detail)=>diagnostic(`guide renderer gone ${detail.reason}`));
   win.webContents.on('did-fail-load',(_e,code)=>diagnostic(`guide load failed ${code}`));
   const created=win;win.once('ready-to-show',()=>{if(created!==win||created.isDestroyed())return;if(visibilityRequested&&equipmentRequested&&!usesHexMicro()&&getPreferences().guideEquipment!==false){created.showInactive();syncHoverPoll();}diagnostic(`guide-ready visible=${created.isVisible()}`);});

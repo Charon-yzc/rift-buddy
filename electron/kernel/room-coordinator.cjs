@@ -71,6 +71,7 @@ function createRoomCoordinator({
  let roomPublicShare = null;
  let ballotRoom = '';
  let roomBallotRound = 0;
+ let fallbackBallotModulePromise = null;
 
  const clearRoomBallot = () => {
   roomBallotRound++;
@@ -378,7 +379,7 @@ function createRoomCoordinator({
      ? await Promise.resolve(roomBallotCore)
      : loadBallotRules
       ? await loadBallotRules()
-      : await import('../../src/core/room.mjs');
+      : await (fallbackBallotModulePromise ??= import('../../src/core/room.mjs'));
    const snapshot = roomService?.snapshot();
    if (
     service !== roomService ||

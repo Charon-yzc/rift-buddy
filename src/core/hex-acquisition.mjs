@@ -1,6 +1,7 @@
 import {isCurrentHexData,isReadableHexData} from './hex-data-current.mjs';
 import {hexCatalogDisabled} from './hex-catalog.mjs';
 import {validCurrentHexReference} from './builds.mjs';
+import {augmentIndex,championIndex} from './client-dictionary.mjs';
 const update='https://www.leagueoflegends.com/en-us/news/game-updates/league-of-legends-patch-26-21-notes/';
 const missions='https://support.riotgames.com/en-us/league-of-legends/events/aram-mayhem-journey-to-stardom';
 // Band progression unlocks are account conditions, not this game's Headliner
@@ -12,30 +13,114 @@ const unlocks=new Map([
  [3025,['Sound_Barrier','K/DA',5800,1]],[3063,['GiftoftheDrowned','K/DA',5800,2]],[3118,['ArcaneAxiom','K/DA',5800,3]],
 ]);
 const skills=new Map([[3170,'Q'],[3171,'W'],[3172,'E'],[3173,'R']]);
+const ORDINARY_ACQ=Object.freeze({kind:'ordinary',displayable:true,ordinaryOption:true,manualOption:true});
+const UNVERIFIED_SPECIAL_ACQ=Object.freeze({kind:'unverified-special',displayable:false,ordinaryOption:false,manualOption:false});
+const UNKNOWN_ACQ=Object.freeze({kind:'unknown',displayable:true,ordinaryOption:false,manualOption:true,note:'当前版本的普通获取资格尚未确认；仅手动记录局内实际出现或已选的强化。'});
+const PLACEHOLDER_ACQ=Object.freeze({kind:'placeholder',displayable:false,ordinaryOption:false,sourceUrl:update});
+
+const catalogViewsCache=new WeakMap();
+
 export function hexAugmentAcquisition(data,augment){
- const ordinary={kind:'ordinary',displayable:true,ordinaryOption:true,manualOption:true};
- if(!augment)return ordinary;
+ if(!augment)return ORDINARY_ACQ;
  const current=isCurrentHexData(data);
  // Withdrawing an explanation cannot promote a system record into an ordinary
  // offer. Preserve the ID/namespace boundary even if source identity drifts.
- const system=skills.has(augment.id)||augment.id===3176||/^GoH_PentakillAug_/.test(augment.key||'');
- if(system&&(!current||augment.key!==(augment.id===3176?'GoH_PentakillAug_Generic':'GoH_PentakillAug_'+skills.get(augment.id))))return {kind:'unverified-special',displayable:false,ordinaryOption:false,manualOption:false};
- if(!current)return {kind:'unknown',displayable:true,ordinaryOption:false,manualOption:true,note:'当前版本的普通获取资格尚未确认；仅手动记录局内实际出现或已选的强化。'};
- if(augment.id===3176&&augment.key==='GoH_PentakillAug_Generic')return {kind:'placeholder',displayable:false,ordinaryOption:false,sourceUrl:update};
+ const keyStr=augment.key||'';
+ const system=skills.has(augment.id)||augment.id===3176||keyStr.startsWith('GoH_PentakillAug_');
+ if(system&&(!current||augment.key!==(augment.id===3176?'GoH_PentakillAug_Generic':'GoH_PentakillAug_'+skills.get(augment.id))))return UNVERIFIED_SPECIAL_ACQ;
+ if(!current)return UNKNOWN_ACQ;
+ if(augment.id===3176&&augment.key==='GoH_PentakillAug_Generic')return PLACEHOLDER_ACQ;
  const slot=skills.get(augment.id);
  if(slot&&augment.key==='GoH_PentakillAug_'+slot)return {kind:'headliner-skill',displayable:true,ordinaryOption:false,slot,note:`Pentakill 主秀的${slot}技能增强记录，来自开局或18级的技能增强，不作为普通三选一；本局绑定技能以游戏为准。`,sourceUrl:update};
  const row=unlocks.get(augment.id);
- if(row&&augment.key===row[0])return {...ordinary,unlock:{band:row[1],fame:row[2],milestone:row[3],completion:'unknown'},note:`${row[1]}乐队轨道第${row[3]}个里程碑解锁；轨道开启需${row[2]}声望。完成状态未知，以客户端为准；与本局主秀分别核对。`,sourceUrl:missions};
- return ordinary;
+ if(row&&augment.key===row[0])return {...ORDINARY_ACQ,unlock:{band:row[1],fame:row[2],milestone:row[3],completion:'unknown'},note:`${row[1]}乐队轨道第${row[3]}个里程碑解锁；轨道开启需${row[2]}声望。完成状态未知，以客户端为准；与本局主秀分别核对。`,sourceUrl:missions};
+ return ORDINARY_ACQ;
 }
+
+function getCachedCatalogViews(data){
+ const augments=data?.augments;
+ const current=isCurrentHexData(data);
+ const readable=current||isReadableHexData(data);
+ if(!readable||!Array.isArray(augments))return null;
+ const disabledRef=data.hexDisabledAugments??null;
+ const cached=catalogViewsCache.get(augments);
+ if(
+  cached&&
+  cached.patch===data.patch&&
+  cached.current===current&&
+  cached.disabledRef===disabledRef&&
+  cached.len===augments.length&&
+  cached.first===augments[0]&&
+  cached.last===augments[augments.length-1]
+ ){
+  return cached;
+ }
+ const handbookEntriesAll=[],handbookAll=[],handbookEnabled=[],ordinaryAll=[],ordinaryEnabled=[],manualAll=[],manualEnabled=[];
+ for(let i=0;i<augments.length;i++){
+  const a=augments[i];
+  const acq=hexAugmentAcquisition(data,a);
+  if(!acq.displayable)continue;
+  const isDisabled=hexCatalogDisabled(data,a);
+  handbookEntriesAll.push({augment:a,acquisition:acq,disabled:isDisabled});
+  handbookAll.push(a);
+  if(!isDisabled)handbookEnabled.push(a);
+  if(acq.ordinaryOption){
+   ordinaryAll.push(a);
+   if(!isDisabled)ordinaryEnabled.push(a);
+  }
+  if(acq.manualOption){
+   manualAll.push(a);
+   if(!isDisabled)manualEnabled.push(a);
+  }
+ }
+ const entry={
+  patch:data.patch,
+  current,
+  disabledRef,
+  len:augments.length,
+  first:augments[0],
+  last:augments[augments.length-1],
+  handbookEntriesAll,
+  handbookAll,
+  handbookEnabled,
+  ordinaryAll,
+  ordinaryEnabled,
+  manualAll,
+  manualEnabled,
+ };
+ catalogViewsCache.set(augments,entry);
+ return entry;
+}
+
 // Disabled catalogue records remain in the immutable source for diagnostics and
 // explicitly entered live choices, never in browse/recommendation pickers.
-export const hexHandbookAugments=(data,{includeDisabled=false}={})=>isCurrentHexData(data)||isReadableHexData(data)?data.augments.filter(a=>hexAugmentAcquisition(data,a).displayable&&(includeDisabled||!hexCatalogDisabled(data,a))):[];
-export const hexOrdinaryAugments=(data,options)=>hexHandbookAugments(data,options).filter(a=>hexAugmentAcquisition(data,a).ordinaryOption);
-export const hexManualAugments=(data,options)=>hexHandbookAugments(data,options).filter(a=>hexAugmentAcquisition(data,a).manualOption);
+export const hexHandbookAugments=(data,{includeDisabled=false}={})=>{
+ const views=getCachedCatalogViews(data);
+ if(!views)return [];
+ return (includeDisabled?views.handbookAll:views.handbookEnabled).slice();
+};
+export const hexOrdinaryAugments=(data,{includeDisabled=false}={})=>{
+ const views=getCachedCatalogViews(data);
+ if(!views)return [];
+ return (includeDisabled?views.ordinaryAll:views.ordinaryEnabled).slice();
+};
+export const hexManualAugments=(data,{includeDisabled=false}={})=>{
+ const views=getCachedCatalogViews(data);
+ if(!views)return [];
+ return (includeDisabled?views.manualAll:views.manualEnabled).slice();
+};
 export function hexCurrentAugmentIds(data,ids){
  if(!isCurrentHexData(data)&&!isReadableHexData(data)||!Array.isArray(ids))return [];
- return [...new Set(ids)].filter(id=>{const a=data.augments.find(a=>a.id===id);return a&&hexAugmentAcquisition(data,a).displayable&&!hexCatalogDisabled(data,a);});
+ const byId=augmentIndex(data.augments).byId;
+ const seen=new Set(),out=[];
+ for(let i=0;i<ids.length;i++){
+  const id=ids[i];
+  if(seen.has(id))continue;
+  seen.add(id);
+  const a=byId.get(id);
+  if(a&&hexAugmentAcquisition(data,a).displayable&&!hexCatalogDisabled(data,a))out.push(id);
+ }
+ return out;
 }
 // Hide obsolete Hex favorites without deleting personal files or changing
 // collection indices used by the existing open/delete actions.
@@ -46,10 +131,12 @@ export function hexFavoriteIsCurrent(data,favorite){
   // A current source build is readable without renewing old effect reviews.
   // Authored recipes and augment-only favorites still need reviewed rules.
   if(favorite.type!=='build'||favorite.comboId||favorite.creativePlan||favorite.sharedEquipment||favorite.loadoutId&&favorite.loadoutId!=='default')return false;
-  const champion=data.champions?.find(hero=>hero.id===favorite.champion);
+  const champion=championIndex(data.champions).byId.get(favorite.champion);
   if(!validCurrentHexReference(data.hexBuilds?.[favorite.champion],champion,data))return false;
   return ['augmentIds','compareIds','ownedAugmentIds'].every(key=>favorite[key]===undefined||Array.isArray(favorite[key])&&hexCurrentAugmentIds(data,favorite[key]).length===favorite[key].length);
  }
  if(favorite.type!=='hex')return true;
  return Array.isArray(favorite.augments)&&favorite.augments.length>0&&hexCurrentAugmentIds(data,favorite.augments).length===favorite.augments.length;
 }
+
+export const hexHandbookAugmentEntries=data=>getCachedCatalogViews(data)?.handbookEntriesAll||[];

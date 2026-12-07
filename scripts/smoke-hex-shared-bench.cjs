@@ -17,7 +17,7 @@ async function run(){
  await fs.mkdir(install,{recursive:true});await fs.writeFile(path.join(install,'lockfile'),'LeagueClient:0:23456:isolated-bench:https');
  Object.assign(state.preferences,{installPath:install,autoSync:false,autoCheck:false,appUpdateCheck:false,roomAuto:false,guideAutoShow:false,autoLive:false,chatNotice:false,clickPrepare:true});
  await fs.writeFile(path.join(root,'settings.json'),JSON.stringify(state));
- const data=JSON.parse(await fs.readFile(path.join(base,'data/game.json'))),key=id=>data.champions.find(c=>c.id===id).key;
+ const data={...JSON.parse(await fs.readFile(path.join(base,'data/game.json'))),hexBuilds:JSON.parse(await fs.readFile(path.join(base,'data/hex-builds.json'))).entries},key=id=>data.champions.find(c=>c.id===id).key;
  let holdSwap=false,releaseSwap,swapStarted;
  let phase='ChampSelect',benchKnown=true,interrupted=false;let ownHero='Lux',bench=['Malphite','Xerath','Teemo','Karma','Trundle','Brand','Morgana','Garen','Nami','Lulu','Kennen','Braum'];
  const raw=()=>({gameId:777,localPlayerCellId:0,myTeam:[ownHero,'Ashe','Veigar','Sona','Jinx'].map((id,cellId)=>({cellId,championId:key(id),assignedPosition:'',spell1Id:4,spell2Id:32})),theirTeam:[],benchEnabled:benchKnown,benchChampions:bench.map(id=>({championId:key(id)})),actions:[],bans:{myTeamBans:[],theirTeamBans:[]},timer:{phase:'FINALIZATION',adjustedTimeLeftInPhase:28000}});
@@ -84,10 +84,11 @@ async function run(){
  assert.deepEqual(await benchOrder(),beforeDisconnect,'The public bench changed during the short interruption');assert.deepEqual(await ids(),[],'The disconnected bench still offered a client write');
  interrupted=false;await js('window.buddy.client(true)');await until(async()=>JSON.stringify(await ids())===JSON.stringify(expectedPool()),'Same-game recovery did not restore bench controls');assert.equal(writes.length,0);
  const augmentStats=require(path.join(base,'src/core/hex-augment-statistics.mjs')).hexAugmentStatistics(data);
- const sourceURL='https://github.com/czgreat/aramhex-data',licenseURL=augmentStats?.licenseUrl||sourceURL+'/blob/f4d80d48110951b7319ab74ffaa2c351bc7c8652/LICENSE';
- for(const url of [sourceURL,licenseURL])await js(`window.buddy.openLink(${JSON.stringify(url)})`);
- assert.deepEqual(opened,[sourceURL,licenseURL]);
- assert.equal(await js(`window.buddy.openLink(${JSON.stringify(sourceURL+'?redirect=bad')}).then(()=>false,()=>true)`),true);
+ const aramHexURL='https://github.com/czgreat/aramhex-data',aramHexLicenseURL=aramHexURL+'/blob/f4d80d48110951b7319ab74ffaa2c351bc7c8652/LICENSE';
+ const rawLinks=[...new Set([augmentStats?.sourceUrl,augmentStats?.licenseUrl,aramHexURL,aramHexLicenseURL].filter(Boolean))];
+ for(const url of rawLinks)await js(`window.buddy.openLink(${JSON.stringify(url)})`);
+ assert.deepEqual(opened,rawLinks.map(url=>new URL(url).href));
+ for(const url of rawLinks)assert.equal(await js(`window.buddy.openLink(${JSON.stringify(url+(url.includes('?')?'&':'?')+'redirect=bad')}).then(()=>false,()=>true)`),true);
  const expectedAugmentRows=augmentStats?.rows.length||0;
  assert.equal(await js('document.querySelectorAll(".hex-augment-ranking-entry").length'),expectedAugmentRows);
  if(expectedAugmentRows){
@@ -96,7 +97,8 @@ async function run(){
  const point=await js(`(()=>{const row=document.querySelector('.hex-augment-ranking-entry'),r=row.getBoundingClientRect(),x=Math.round(r.x+r.width/2),y=Math.round(r.y+r.height/2);return {x,y,hit:row.contains(document.elementFromPoint(x,y))};})()`);
  assert(point.hit,'The first ranking icon must be hit-testable before hovering');
  main.webContents.sendInputEvent({type:'mouseMove',x:point.x,y:point.y});
- await until(()=>js('document.querySelector(".game-tooltip:popover-open .game-tooltip-condition")?.textContent.includes("结算持有胜率")'),'Compact augment statistics tooltip missing');
+ const expectedRateLabel=augmentStats?.shareBasis==='augment-pick-share'?'选取样本胜率':'结算持有胜率';
+ await until(()=>js(`document.querySelector(".game-tooltip:popover-open .game-tooltip-condition")?.textContent.includes(${JSON.stringify(expectedRateLabel)})`),'Compact augment statistics tooltip missing');
  }else {assert.equal(await js('document.querySelectorAll(".hex-augment-ranking-entry").length'),0);assert.match(await js('document.querySelector(".hex-augment-ranking").textContent'),/暂无当版统计/);}
  await js('document.querySelector(".companion-content").scrollTop=0');
  const screenshot=async name=>{await js('Promise.all([...document.querySelectorAll(".hex-shared-bench img")].map(i=>i.decode().catch(()=>{})))');await fs.writeFile(path.join(root,name),(await main.webContents.capturePage(undefined,{stayHidden:true,stayAwake:true})).toPNG());};
@@ -154,7 +156,7 @@ async function run(){
  const partyLayouts=[];
  for(const width of [360,440])for(const zoom of [1,1.25]){
   main.setContentSize(width,820);main.webContents.setZoomFactor(zoom);
-  await js(`(async()=>{const boot=await window.buddy.bootstrap(),{hexDraftView}=await import('./hex-draft-view.mjs');boot.client.party={members:boot.client.session.myTeam.map(p=>({cellId:p.cellId}))};boot.client.session.bench={championIds:[]};boot.client.eligibility=null;let host=document.getElementById('party-fixture');if(!host){host=document.createElement('div');host.id='party-fixture';host.className='companion-shell sidebar-focused recommendation-ui hex-companion';host.style='position:fixed;inset:0;z-index:999;overflow-y:auto;background:#061927';document.body.appendChild(host);}host.innerHTML=hexDraftView({data:boot.data,client:boot.client});})()`);
+  await js(`(async()=>{const boot=await window.buddy.bootstrap(),{hexDraftView}=await import('./hex-draft-view.mjs');boot.client.party={members:boot.client.session.myTeam.map(p=>({cellId:p.cellId}))};boot.client.session.bench={championIds:[]};boot.client.eligibility=null;let host=document.getElementById('party-fixture');if(!host){host=document.createElement('div');host.id='party-fixture';host.className='companion-shell sidebar-focused recommendation-ui hex-companion';Object.assign(host.style,{position:'fixed',inset:'0',zIndex:'999',overflowY:'auto',background:'#061927'});document.body.appendChild(host);}host.innerHTML=hexDraftView({data:boot.data,client:boot.client});})()`);
   await delay(100);
   const bounds=await js(`(()=>{const host=document.getElementById('party-fixture'),rows=[...host.querySelectorAll('.hex-party-lineup')],previews=[...host.querySelectorAll('.hex-party-preview')];return {previewBounds:previews.map(e=>{const r=e.getBoundingClientRect();return {width:r.width,height:r.height};}),maxRowHeight:Math.max(...rows.map(e=>e.getBoundingClientRect().height)),rows:rows.length,members:rows[0]?.querySelectorAll('.hex-party-member').length,overflow:document.documentElement.scrollWidth>innerWidth,contained:rows.every(row=>{const r=row.getBoundingClientRect();return [...row.querySelectorAll('.hex-party-member,.hex-party-preview')].every(e=>{const b=e.getBoundingClientRect();return b.left>=r.left-1&&b.right<=r.right+1;});})}})()`);
   await screenshot(`party-five-${width}-${zoom}.png`);assert.equal(bounds.members,5);assert(bounds.rows>0);assert.equal(bounds.overflow,false);assert(bounds.contained,'Five-member avatar actions overflow');assert(bounds.maxRowHeight<72,'Avatar actions became tall text buttons');assert(bounds.previewBounds.every(r=>r.width<=16&&r.height<=16),'Preview corner must stay small');partyLayouts.push({width,zoom,...bounds});

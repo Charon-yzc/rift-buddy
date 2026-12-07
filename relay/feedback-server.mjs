@@ -109,11 +109,11 @@ export async function createFeedbackServer({directory,now=Date.now,storeOptions=
  const store=await storeFactory(directory,{...storeOptions,now}),budgets=new Map(),salt=randomBytes(32);let globalDay={day:-1,count:0},globalBurst=[],inflight=0;
  function admit(address,{checkOnly=false}={}){
   const time=now(),day=Math.floor(time/DAY);if(globalDay.day!==day)globalDay={day,count:0};globalBurst=globalBurst.filter(t=>time-t<60000);
-  for(const [key,v] of budgets)if(time-v.last>=DAY)budgets.delete(key);
+  for(const [k,entry] of budgets){if(time-entry.last>=DAY)budgets.delete(k);else if(entry.last<=time)break;}
   const key=createHmac('sha256',salt).update(address).digest('hex'),old=budgets.get(key)||{day,count:0,last:time,times:[]},v={day,count:old.day===day?old.count:0,last:time,times:old.times.filter(t=>time-t<600000)};
   if(v.count>=10||v.times.length>=3||globalDay.count>=100||globalBurst.length>=10||!budgets.has(key)&&budgets.size>=1024)return false;
   if(checkOnly)return true;
-  v.count++;v.times.push(time);budgets.set(key,v);globalDay.count++;globalBurst.push(time);return true;
+  v.count++;v.times.push(time);budgets.delete(key);budgets.set(key,v);globalDay.count++;globalBurst.push(time);return true;
  }
  const respond=(res,status,value)=>{if(res.writableEnded||res.destroyed)return;res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Connection':'close',...(status===429?{'Retry-After':'600'}:{})});res.end(JSON.stringify(value));};
  const handler=async(req,res)=>{

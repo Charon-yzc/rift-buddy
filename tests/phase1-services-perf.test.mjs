@@ -427,7 +427,7 @@ test('fresh usage polls make zero context or discovery calls between periodic pr
 });
 
 async function tempDirectory(t){
- const root=await fs.mkdtemp(path.join(os.tmpdir(),'rift-phase1-services-'));
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'rift-phase1-services-')));
  t.after(()=>fs.rm(root,{recursive:true,force:true}));
  return root;
 }

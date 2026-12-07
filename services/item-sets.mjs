@@ -25,14 +25,17 @@ async function existingFile(filename,champion,io){
  return content.toString('utf8');
 }
 const ownedSetName=/^rift-buddy-([1-9]\d*)-(top|jungle|mid|bottom|support)-(rift|hex)\.json$/;
+const utf8FatalDecoder=new TextDecoder('utf-8',{fatal:true});
 function ownedSet(content,name,champion){
  const match=ownedSetName.exec(name);
  if(!champion||match?.[1]!==String(champion.key))return false;
- let value;try{value=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(content));}catch{return false;}
+ let value;try{value=JSON.parse(utf8FatalDecoder.decode(content));}catch{return false;}
  const map=match[3]==='rift'?11:12,title=itemSetTitlePrefix(champion,match[2],match[3]);
  return value?.uid+'.json'===name&&typeof value.title==='string'&&value.title.startsWith(title)&&
-  ['custom','global'].includes(value.type)&&['any',map===11?'SR':'HA'].includes(value.map)&&value.mode==='any'&&
-  JSON.stringify(value.associatedChampions)===JSON.stringify([champion.key])&&JSON.stringify(value.associatedMaps)===JSON.stringify([map])&&Array.isArray(value.blocks)&&value.blocks.length>0;
+  (value.type==='custom'||value.type==='global')&&(value.map==='any'||value.map===(map===11?'SR':'HA'))&&value.mode==='any'&&
+  Array.isArray(value.associatedChampions)&&value.associatedChampions.length===1&&value.associatedChampions[0]===champion.key&&
+  Array.isArray(value.associatedMaps)&&value.associatedMaps.length===1&&value.associatedMaps[0]===map&&
+  Array.isArray(value.blocks)&&value.blocks.length>0;
 }
 // Only discovery overlaps. Yield in directory order so each unlink still
 // rechecks the replacement and candidate before the next deletion starts.

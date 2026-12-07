@@ -2,7 +2,7 @@ const path=require('node:path');const {pathToFileURL}=require('node:url');
 const {skillWidgetPlacement,skillWidgetOffset,guideWindowLimits}=require('../src/core/guide-placement.mjs');
 module.exports=function createSkillWindow({root,getState,setState,getPayload,getPresentation=()=>getPayload()?.presentation,getArea,getGameBounds,getScale,isQuitting,onChange,diagnostic,isActive=()=>getState()?.selection?.mode!=='hex',idleReleaseMs=45000}){
  const {BrowserWindow,ipcMain}=require('electron');let win=null,moving=false,timer,releaseTimer=null,last='',requested=false,placed=null;
- let shape=null;
+ let shape=null,lastOpacity=-1,skillPageUrl=null;
  const cancelRelease=()=>{clearTimeout(releaseTimer);releaseTimer=null;};
  function scheduleRelease(){
   if(!(idleReleaseMs>0)||releaseTimer||!win||win.isDestroyed()||requested||peek.active())return;
@@ -11,7 +11,7 @@ module.exports=function createSkillWindow({root,getState,setState,getPayload,get
    releaseTimer=null;
    if(!requested&&!peek.active()&&win===idle){
     clearTimeout(timer);timer=null;resize.cancel();
-    win=null;placed=null;shape=null;last='';
+    win=null;placed=null;shape=null;last='';lastOpacity=-1;
     if(!idle.isDestroyed())idle.destroy();
    }
   },idleReleaseMs);
@@ -42,19 +42,19 @@ module.exports=function createSkillWindow({root,getState,setState,getPayload,get
   const actual=win.getBounds();
   applyShape(actual,next.height);placed={requested:next,actual};moving=false;
  }
- function publish(value=getPayload()){if(!isActive()){hide();return;}if(peek.active()){peek.sync(true);return;}if(!win||win.isDestroyed())return;win.setOpacity(getState()?.opacity||1);const payload={model:value.model,presentation:value.presentation,referenceRevision:value.referenceRevision},key=JSON.stringify(payload);if(key!==last){last=key;win.webContents.send('skill-update',payload);}fit();}
+ function publish(value=getPayload()){if(!isActive()){hide();return;}if(peek.active()){peek.sync(true);return;}if(!win||win.isDestroyed())return;const nextOpacity=getState()?.opacity||1;if(nextOpacity!==lastOpacity){lastOpacity=nextOpacity;win.setOpacity(nextOpacity);}const payload={model:value.model,presentation:value.presentation,referenceRevision:value.referenceRevision},key=JSON.stringify(payload);if(key!==last){last=key;win.webContents.send('skill-update',payload);}fit();}
  function hide(){peek.unfold();resize.cancel();requested=false;if(win&&!win.isDestroyed()){if(win.isFocusable?.())win.setFocusable(false);win.hide();}scheduleRelease();}
  function create(){cancelRelease();const bounds=skillWidgetPlacement(getState()?.skillWidget?.offset,getArea(),getGameBounds(),getScale(),getState()?.skillWidget?.size);
   win=new BrowserWindow({...bounds,frame:false,show:false,alwaysOnTop:true,skipTaskbar:true,focusable:false,resizable:false,transparent:true,backgroundColor:'#00000000',title:'开黑搭子 · 加点',icon:path.join(root,'assets/icon.png'),webPreferences:{preload:path.join(root,'electron/skill-preload.cjs'),contextIsolation:true,nodeIntegration:false,sandbox:true}});
   fit();
-  win.setAlwaysOnTop(true,'screen-saver');win.setOpacity(getState()?.opacity||1);win.webContents.setWindowOpenHandler(()=>({action:'deny'}));win.webContents.on('will-navigate',(event,url)=>{if(url!==pathToFileURL(path.join(root,'src/skill.html')).href)event.preventDefault();});
+  win.setAlwaysOnTop(true,'screen-saver');lastOpacity=getState()?.opacity||1;win.setOpacity(lastOpacity);win.webContents.setWindowOpenHandler(()=>({action:'deny'}));win.webContents.on('will-navigate',(event,url)=>{skillPageUrl??=pathToFileURL(path.join(root,'src/skill.html')).href;if(url!==skillPageUrl)event.preventDefault();});
   const created=win;
   win.once('ready-to-show',()=>{if(win!==created||created.isDestroyed())return;if(requested&&isActive())created.showInactive();publish();});
   win.on('blur',()=>{if(win===created&&!created.isDestroyed()&&created.isFocusable())created.setFocusable(false);});
   win.on('resize',()=>{if(!moving&&win===created&&!created.isDestroyed())applyShape(created.getBounds(),guideWindowLimits('skill',getArea(),getScale()).minHeight);});
   win.on('move',()=>{if(moving||resize.active())return;clearTimeout(timer);timer=setTimeout(remember,350);});
   win.on('close',event=>{if(!isQuitting()){event.preventDefault();close().catch(error=>diagnostic('skill close failed '+error.message));}});
-  win.on('closed',()=>{if(win!==created)return;cancelRelease();peek.destroy();resize.cancel();clearTimeout(timer);timer=null;win=null;placed=null;shape=null;last='';});win.loadFile(path.join(root,'src/skill.html'));
+  win.on('closed',()=>{if(win!==created)return;cancelRelease();peek.destroy();resize.cancel();clearTimeout(timer);timer=null;win=null;placed=null;shape=null;last='';lastOpacity=-1;});win.loadFile(path.join(root,'src/skill.html'));
  }
  async function close(){const state=getState();if(state)await setState({...state,skillWidget:{...state.skillWidget,enabled:false}},state);hide();onChange();}
  function show(){if(!isActive()||!getState()||getState().skillWidget?.enabled===false)return;cancelRelease();peek.unfold();requested=true;if(!win||win.isDestroyed())create();else{fit();win.showInactive();publish();}}
@@ -65,5 +65,5 @@ module.exports=function createSkillWindow({root,getState,setState,getPayload,get
  }
  function guard(name,handler){ipcMain.handle(name,(event,...args)=>{if(!win||event.sender!==win.webContents||event.senderFrame!==win.webContents.mainFrame)throw Error('不允许此操作');return handler(...args);});}
  guard('skill-bootstrap',getPayload);guard('skill-control',async(action,value)=>{if(!isActive())throw Error('当前模式不使用此窗口');if(action==='fold'){resize.cancel();peek.fold();return true;}if(['resize-start','resize','resize-end','resize-key'].includes(action))return resize.control(action,value);if(action==='hide'){await close();return true;}if(action==='details')throw Error('详情窗口已移除');throw Error('不支持此操作');});
- return {show,activate,hide,fit,reset:()=>{peek.unfold();resize.cancel();clearTimeout(timer);timer=null;fit();},publish,visible,destroy:()=>{cancelRelease();peek.destroy();resize.cancel();clearTimeout(timer);if(win&&!win.isDestroyed())win.destroy();win=null;placed=null;shape=null;last='';for(const name of ['skill-bootstrap','skill-control'])ipcMain.removeHandler?.(name);},info:()=>win&&!win.isDestroyed()?{bounds:win.getBounds(),visible:win.isVisible(),enabled:getState()?.skillWidget?.enabled!==false}:null};
+ return {show,activate,hide,fit,reset:()=>{peek.unfold();resize.cancel();clearTimeout(timer);timer=null;fit();},publish,visible,destroy:()=>{cancelRelease();peek.destroy();resize.cancel();clearTimeout(timer);if(win&&!win.isDestroyed())win.destroy();win=null;placed=null;shape=null;last='';lastOpacity=-1;for(const name of ['skill-bootstrap','skill-control'])ipcMain.removeHandler?.(name);},info:()=>win&&!win.isDestroyed()?{bounds:win.getBounds(),visible:win.isVisible(),enabled:getState()?.skillWidget?.enabled!==false}:null};
 };

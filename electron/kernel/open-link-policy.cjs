@@ -37,6 +37,49 @@ const COMMUNITY_SOURCE_HOSTS = Object.freeze([
 const MAYHEM_SUPPORT_URL =
  'https://support.riotgames.com/en-us/league-of-legends/events/league-of-legends-aram-mayhem-game-mode';
 
+const catalogSourceCache = new WeakMap();
+
+function getCatalogSourceSet(catalog) {
+ if (!catalog || typeof catalog !== 'object') return null;
+ const duos = Array.isArray(catalog.duos) ? catalog.duos : null;
+ const trios = Array.isArray(catalog.trios) ? catalog.trios : null;
+ const cached = catalogSourceCache.get(catalog);
+ if (
+  cached &&
+  cached.duos === duos &&
+  cached.duosLen === (duos?.length || 0) &&
+  cached.trios === trios &&
+  cached.triosLen === (trios?.length || 0)
+ ) {
+  return cached.urls;
+ }
+ const urls = new Set();
+ if (duos) {
+  for (let i = 0; i < duos.length; i++) {
+   const sources = duos[i]?.sources;
+   if (Array.isArray(sources)) {
+    for (let j = 0; j < sources.length; j++) if (sources[j]?.url) urls.add(sources[j].url);
+   }
+  }
+ }
+ if (trios) {
+  for (let i = 0; i < trios.length; i++) {
+   const sources = trios[i]?.sources;
+   if (Array.isArray(sources)) {
+    for (let j = 0; j < sources.length; j++) if (sources[j]?.url) urls.add(sources[j].url);
+   }
+  }
+ }
+ catalogSourceCache.set(catalog, {
+  duos,
+  duosLen: duos?.length || 0,
+  trios,
+  triosLen: trios?.length || 0,
+  urls,
+ });
+ return urls;
+}
+
 function resolveAllowedExternalLink(url, {
  data,
  safeSourceURL,
@@ -56,10 +99,8 @@ function resolveAllowedExternalLink(url, {
  } catch {
   throw new Error('不支持的链接');
  }
- const catalogSources = [
-  ...(data?.catalog?.duos || []),
-  ...(data?.catalog?.trios || []),
- ].flatMap(c => c.sources || []).map(s => s.url);
+ const catalogSources = getCatalogSourceSet(data?.catalog);
+ const inCatalogSources = Boolean(catalogSources?.has(url));
 
  const communitySource =
   COMMUNITY_SOURCE_HOSTS.includes(parsed.hostname) &&
@@ -71,23 +112,31 @@ function resolveAllowedExternalLink(url, {
   typeof isAllowedCommunityUrl === 'function' &&
   isAllowedCommunityUrl(url);
 
+ const mayhemRootSource =
+  parsed.origin === 'https://mayhemmeta.com' &&
+  parsed.pathname === '/' &&
+  !parsed.search &&
+  !parsed.hash &&
+  Array.isArray(data?.champions);
+
  const poolHero =
-  parsed.origin === 'https://mayhemmeta.com' && Array.isArray(data?.champions)
+  parsed.origin === 'https://mayhemmeta.com' && !mayhemRootSource && Array.isArray(data?.champions)
    ? data.champions.find(c => `/champions/${c.id.toLowerCase()}` === parsed.pathname.replaceAll('-', ''))
    : null;
 
  const poolSource = Boolean(
-  poolHero && (
+  mayhemRootSource ||
+  (poolHero && (
    (typeof validHexAugmentStats === 'function' &&
     validHexAugmentStats(data.hexBuilds?.[poolHero.id]?.augmentStats, poolHero.id, data.patch)?.sourceUrl === url) ||
    (typeof hexHeroPool === 'function' &&
     hexHeroPool({data, hero: poolHero.id}).evidence?.sourceUrl === url)
-  )
+  ))
  );
 
  if (
   !ALLOWED_EXTERNAL_HOSTS.includes(parsed.hostname) &&
-  !catalogSources.includes(url) &&
+  !inCatalogSources &&
   !communitySource &&
   !poolSource &&
   !radarSource &&
@@ -100,7 +149,7 @@ function resolveAllowedExternalLink(url, {
  if (
   ['github.com', 'gitee.com'].includes(parsed.hostname) &&
   !isReleaseNotesUrl(url) &&
-  !catalogSources.includes(url) &&
+  !inCatalogSources &&
   !AUGMENT_STATISTICS_URLS.includes(url)
  ) {
   throw new Error('不支持的链接');

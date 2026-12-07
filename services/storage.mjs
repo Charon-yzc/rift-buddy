@@ -20,27 +20,52 @@ import {validPartyCount,markedPartyCount} from '../src/core/party-range.mjs';
 import {validatePregameIntent} from '../src/core/pregame-intent.mjs';
 import {familiarMass,DEFAULT_FAMILIAR_MASS} from '../src/core/champion-usage.mjs';
 import {validateEnemyRoles} from '../src/core/enemy-roles.mjs';
-export const defaultState=()=>({schema:1,favorites:[],excluded:[],preparations:[],preferences:{chatNotice:true,style:'fun',roomAuto:true,autoSync:true,autoCheck:true,guideHexScanPosition:'bottom',familiarityMass:DEFAULT_FAMILIAR_MASS,buildSource:normalizeBuildSource(null),presentation:normalizePresentation(null),installPath:'C:/WeGameApps/英雄联盟'},draft:null,ownedPageId:null,guide:null});
+
+const DEFAULT_INSTALL_PATH='C:/WeGameApps/英雄联盟';
+export const defaultState=()=>({schema:1,favorites:[],excluded:[],preparations:[],preferences:{chatNotice:true,style:'fun',roomAuto:true,autoSync:true,autoCheck:true,guideHexScanPosition:'bottom',familiarityMass:DEFAULT_FAMILIAR_MASS,buildSource:normalizeBuildSource(null),presentation:normalizePresentation(null),installPath:DEFAULT_INSTALL_PATH},draft:null,ownedPageId:null,guide:null});
 const roles=['top','jungle','mid','bottom','support'],styles=['balanced','fun','wild'];
 const conditions=['ad','ap','control','heal','burst'];
+const GUIDE_PREF_KEYS=['guideEconomy','guideEquipment','guideHexRoutes','guideHexScanPosition','guideSkills','guideJungle','postGamePopup'];
 // Complete cooperation plans include saved member configurations. Use the
 // same UTF-8 budget for local settings and portable backups.
 export const STATE_MAX_BYTES=64*1024*1024;
-const checkSize=value=>{if(Buffer.byteLength(JSON.stringify(value),'utf8')>STATE_MAX_BYTES)throw new Error('收藏与配置已超过保存空间，请先移出不需要的收藏');};
+const checkSize=value=>{
+ const json=JSON.stringify(value);
+ // Each UTF-16 code unit encodes to at most 3 UTF-8 bytes; only scan full UTF-8 byte length near the 64 MB ceiling.
+ if(json.length*3>STATE_MAX_BYTES&&Buffer.byteLength(json,'utf8')>STATE_MAX_BYTES){
+  throw new Error('收藏与配置已超过保存空间，请先移出不需要的收藏');
+ }
+};
 const hero=id=>typeof id==='string'&&/^[A-Za-z][A-Za-z0-9]{0,39}$/.test(id);
 const mirrorPref=v=>{if(v===undefined||v===null)return DEFAULT_UPDATE_MIRROR;try{return normalizeMirrorBase(v);}catch{return DEFAULT_UPDATE_MIRROR;}};
 const text=(v,max)=>typeof v==='string'&&v.length<=max;
 function slots(value,preserveClientMetadata=false){
- if(!Array.isArray(value)||value.length!==5||new Set(value.map(s=>s?.role)).size!==5)throw Error('阵容位置格式不正确');
+ if(!Array.isArray(value)||value.length!==5)throw Error('阵容位置格式不正确');
+ const seenRoles=new Set();
+ for(let i=0;i<5;i++){
+  const r=value[i]?.role;
+  if(seenRoles.has(r))throw Error('阵容位置格式不正确');
+  seenRoles.add(r);
+ }
  const picked=new Set();
- return value.map(s=>{
-  if(!roles.includes(s.role)||s.champion!==null&&!hero(s.champion)||typeof s.party!=='boolean'||typeof s.locked!=='boolean')throw Error('阵容内容格式不正确');
-  if(s.champion&&picked.has(s.champion))throw Error('阵容中有重复英雄');if(s.champion)picked.add(s.champion);
-  return {role:s.role,champion:s.champion,party:s.party,locked:!!s.champion&&s.locked,
-   ...(preserveClientMetadata&&s.partyManual===true?{partyManual:true}:{}),
-   ...(preserveClientMetadata&&s.champion&&s.automaticPosition===true?{automaticPosition:true}:{}),
-   ...(preserveClientMetadata&&(s.champion||s.manualPosition===true)&&Number.isInteger(s.clientCellId)&&s.clientCellId>=0&&s.clientCellId<30?{clientCellId:s.clientCellId,...(s.manualPosition===true?{manualPosition:true}:{})}:{})};
- });
+ const out=new Array(5);
+ for(let i=0;i<5;i++){
+  const s=value[i];
+  if(!s||!roles.includes(s.role)||s.champion!==null&&!hero(s.champion)||typeof s.party!=='boolean'||typeof s.locked!=='boolean')throw Error('阵容内容格式不正确');
+  if(s.champion&&picked.has(s.champion))throw Error('阵容中有重复英雄');
+  if(s.champion)picked.add(s.champion);
+  const entry={role:s.role,champion:s.champion,party:s.party,locked:!!s.champion&&s.locked};
+  if(preserveClientMetadata){
+   if(s.partyManual===true)entry.partyManual=true;
+   if(s.champion&&s.automaticPosition===true)entry.automaticPosition=true;
+   if((s.champion||s.manualPosition===true)&&Number.isInteger(s.clientCellId)&&s.clientCellId>=0&&s.clientCellId<30){
+    entry.clientCellId=s.clientCellId;
+    if(s.manualPosition===true)entry.manualPosition=true;
+   }
+  }
+  out[i]=entry;
+ }
+ return out;
 }
 function favorite(f){
  if(!f||!text(f.id,250)||!f.id||!text(f.title,200)||!['team','build','hex'].includes(f.type))throw Error('收藏内容格式不正确');
@@ -67,18 +92,49 @@ export function validateState(value) {
  if(p.installPath!==undefined&&(!text(p.installPath,500)||/[\r\n\0]/.test(p.installPath)))throw Error('游戏目录格式不正确');
  if(p.launchPath!==undefined&&(!text(p.launchPath,500)||/[\r\n\0]/.test(p.launchPath)))throw Error('启动路径格式不正确');
  if(validPartyCount(value.draft?.partyCount)&&markedPartyCount(value.draft.slots)!==value.draft.partyCount)throw Error('本局推荐人数与勾选位置不一致，请重新同步');
+ const mainBounds=savedWindowBounds(p.mainBounds),companionBounds=savedWindowBounds(p.companionBounds);
+ const rolePools={};
+ for(let i=0;i<roles.length;i++){
+  const role=roles[i],rp=p.rolePools?.[role];
+  rolePools[role]={
+   heroes:Array.isArray(rp?.heroes)?[...new Set(rp.heroes.filter(hero))].slice(0,180):[],
+   mode:rp?.mode==='prefer'||rp?.mode==='only'?rp.mode:'off',
+  };
+ }
+ let draft=null;
+ if(value.draft){
+  const d=value.draft;
+  const draftSlots=slots(d.slots,true);
+  const enemyRoles=validateEnemyRoles(d.enemyRoles);
+  draft={
+   slots:draftSlots,
+   ...(enemyRoles.length?{enemyRoles}:{}),
+   ...(Number.isInteger(d.referenceQueue)&&d.referenceQueue>=0&&d.referenceQueue<=10000?{referenceQueue:d.referenceQueue}:{}),
+   ...(d.scopeSelection==='party'||d.scopeSelection==='context'?{scopeSelection:d.scopeSelection}:{}),
+   ...(d.preselection?{preselection:validatePregameIntent(d.preselection)}:{}),
+   ...(validPartyCount(d.partyCount)?{partyCount:d.partyCount}:{}),
+   ...(d.partyRangeMode!==undefined?{partyRangeMode:d.partyRangeMode==='manual'?'manual':'auto'}:{}),
+   ...(validPartyCount(d.partyAutoCount)?{partyAutoCount:d.partyAutoCount}:{}),
+   ...(roles.includes(d.playerPosition?.role)&&Number.isInteger(d.playerPosition?.cellId)&&d.playerPosition.cellId>=0&&d.playerPosition.cellId<30?{playerPosition:{role:d.playerPosition.role,cellId:d.playerPosition.cellId}}:{}),
+   ...(d.creativePlan?{creativePlan:validateCreativePlan(d.creativePlan,draftSlots,{allowUnknown:true})}:{}),
+   ...(typeof d.clientGameId==='string'&&/^\d{1,20}$/.test(d.clientGameId)&&Number(d.clientGameId)>0?{clientGameId:d.clientGameId}:{}),
+   style:styles.includes(d.style)?d.style:'fun',
+   scope:(d.scopeSelection==='party'||d.scopeSelection==='context')?d.scopeSelection:validPartyCount(d.partyCount)?(d.scope==='context'?'context':'party'):['solo','context','party','bot'].includes(d.scope)?d.scope:'context',
+   ...(d.scope==='solo'||Object.hasOwn(d,'soloRole')?{soloRole:roles.includes(d.soloRole)?d.soloRole:''}:{}),
+  };
+  if(d.catalogChoice)draft.catalogChoice=validateCatalogChoice(d.catalogChoice);
+ }
  const normalized={schema:1,favorites:value.favorites.map(favorite),excluded:[...new Set(value.excluded)],preparations:validatePreparations(value.preparations),
-  preferences:{...(savedWindowBounds(p.mainBounds)?{mainBounds:savedWindowBounds(p.mainBounds)}:{}),...(savedWindowBounds(p.companionBounds)?{companionBounds:savedWindowBounds(p.companionBounds)}:{}),buildSource:normalizeBuildSource(p.buildSource),presentation:normalizePresentation(p.presentation),style:styles.includes(p.style)?p.style:'fun',autoCheck:p.autoCheck!==false,appUpdateCheck:p.appUpdateCheck!==false,updateMirror:mirrorPref(p.updateMirror),autoSync:p.autoSync!==false,chatNotice:p.chatNotice===undefined||p.chatNotice===true,installPath:p.installPath??defaultState().preferences.installPath,launchPath:p.launchPath||'',
+  preferences:{...(mainBounds?{mainBounds}:{}),...(companionBounds?{companionBounds}:{}),buildSource:normalizeBuildSource(p.buildSource),presentation:normalizePresentation(p.presentation),style:styles.includes(p.style)?p.style:'fun',autoCheck:p.autoCheck!==false,appUpdateCheck:p.appUpdateCheck!==false,updateMirror:mirrorPref(p.updateMirror),autoSync:p.autoSync!==false,chatNotice:p.chatNotice===undefined||p.chatNotice===true,installPath:p.installPath??DEFAULT_INSTALL_PATH,launchPath:p.launchPath||'',
    clientCompanion:p.clientCompanion!==false,companionWidth:[400,440,480,520,600].includes(p.companionWidth)?p.companionWidth:440,clickPrepare:p.clickPrepare!==false,heroClickHintDismissed:p.heroClickHintDismissed===true,includePreselected:p.includePreselected===true,flashSlot:['d','f'].includes(p.flashSlot)?p.flashSlot:'current',compactTeam:p.compactTeam!==false,autoArrange:p.autoArrange!==false,autoParty:p.autoParty!==false,partyIds:normalizePartyIds(p.partyIds),guideAutoShow:p.guideAutoShow!==false,guideEconomy:p.guideEconomy!==false,guideEquipment:p.guideEquipment!==false,guideSkills:p.guideSkills!==false,guideJungle:p.guideJungle!==false,postGamePopup:p.postGamePopup!==false,guideAfterGame:['hide','collapse','keep'].includes(p.guideAfterGame)?p.guideAfterGame:'hide',roomNick:sanitizeNick(p.roomNick)||'队友',relayUrl:normalizeRelayUrl(p.relayUrl)||'',roomAuto:p.roomAuto===undefined||p.roomAuto===true,
    guideHexRoutes:p.guideHexRoutes===true,guideHexScanPosition:p.guideHexScanPosition==='top'?'top':'bottom',
    ...(typeof p.sidebarCollapsed==='boolean'?{sidebarCollapsed:p.sidebarCollapsed}:{}),
    autoLive:p.autoLive!==false,ongoing:normalizeOngoingSettings(p.ongoing),familiarityMass:familiarMass(p.familiarityMass),pool:Array.isArray(p.pool)?[...new Set(p.pool.filter(hero))].slice(0,200):[],poolMode:['off','prefer','only'].includes(p.poolMode)?p.poolMode:'off',
    play:{difficulty:p.play?.difficulty==='easy'?'easy':'any',tempo:['early','teamfight','protect','poke','growth'].includes(p.play?.tempo)?p.play.tempo:'any',unusual:p.play?.unusual!==false,meleeBottom:p.play?.meleeBottom!==false},
-   rolePools:Object.fromEntries(roles.map(role=>[role,{heroes:Array.isArray(p.rolePools?.[role]?.heroes)?[...new Set(p.rolePools[role].heroes.filter(hero))].slice(0,180):[],mode:['prefer','only'].includes(p.rolePools?.[role]?.mode)?p.rolePools[role].mode:'off'}])),
+   rolePools,
    ...(Number.isFinite(Date.parse(p.lastCheck))?{lastCheck:p.lastCheck}:{}),...(Number.isFinite(Date.parse(p.lastAppUpdateCheck))?{lastAppUpdateCheck:p.lastAppUpdateCheck}:{}),...(typeof p.dismissedAppVersion==='string'&&/^v?\d+\.\d+\.\d+$/.test(p.dismissedAppVersion)?{dismissedAppVersion:p.dismissedAppVersion}:{})},
-  draft:value.draft?{slots:slots(value.draft.slots,true),...(validateEnemyRoles(value.draft.enemyRoles).length?{enemyRoles:validateEnemyRoles(value.draft.enemyRoles)}:{}),...(Number.isInteger(value.draft.referenceQueue)&&value.draft.referenceQueue>=0&&value.draft.referenceQueue<=10000?{referenceQueue:value.draft.referenceQueue}:{}),...(['party','context'].includes(value.draft.scopeSelection)?{scopeSelection:value.draft.scopeSelection}:{}),...(value.draft.preselection?{preselection:validatePregameIntent(value.draft.preselection)}:{}),...(validPartyCount(value.draft.partyCount)?{partyCount:value.draft.partyCount}:{}),...(value.draft.partyRangeMode!==undefined?{partyRangeMode:value.draft.partyRangeMode==='manual'?'manual':'auto'}:{}),...(validPartyCount(value.draft.partyAutoCount)?{partyAutoCount:value.draft.partyAutoCount}:{}),...(roles.includes(value.draft.playerPosition?.role)&&Number.isInteger(value.draft.playerPosition?.cellId)&&value.draft.playerPosition.cellId>=0&&value.draft.playerPosition.cellId<30?{playerPosition:{role:value.draft.playerPosition.role,cellId:value.draft.playerPosition.cellId}}:{}),...(value.draft.creativePlan?{creativePlan:validateCreativePlan(value.draft.creativePlan,slots(value.draft.slots,true),{allowUnknown:true})}:{}),...(typeof value.draft.clientGameId==='string'&&/^\d{1,20}$/.test(value.draft.clientGameId)&&Number(value.draft.clientGameId)>0?{clientGameId:value.draft.clientGameId}:{}),style:styles.includes(value.draft.style)?value.draft.style:'fun',scope:['party','context'].includes(value.draft.scopeSelection)?value.draft.scopeSelection:validPartyCount(value.draft.partyCount)?(value.draft.scope==='context'?'context':'party'):['solo','context','party','bot'].includes(value.draft.scope)?value.draft.scope:'context',...(value.draft.scope==='solo'||Object.hasOwn(value.draft,'soloRole')?{soloRole:roles.includes(value.draft.soloRole)?value.draft.soloRole:''}:{})}:null,
+  draft,
   ownedPageId:Number.isInteger(value.ownedPageId)&&value.ownedPageId>0?value.ownedPageId:null,guide:validateGuideState(value.guide)};
- if(normalized.draft&&value.draft.catalogChoice)normalized.draft.catalogChoice=validateCatalogChoice(value.draft.catalogChoice);
  checkSize(normalized);return normalized;
 }
 const recoveryBlocked=new Set();
@@ -135,27 +191,40 @@ export async function readBackup(filename){
 }
 export function mergeState(current,backup,champions){
  const incoming=validateState(backup),favorites=[...current.favorites];
- for(const favorite of incoming.favorites)if(!favorites.some(f=>f.id===favorite.id))favorites.push(favorite);
+ const seenFavIds=new Set();
+ for(let i=0;i<favorites.length;i++)seenFavIds.add(favorites[i].id);
+ for(let i=0;i<incoming.favorites.length;i++){
+  const fav=incoming.favorites[i];
+  if(!seenFavIds.has(fav.id)){seenFavIds.add(fav.id);favorites.push(fav);}
+ }
  if(favorites.length>500)throw Error('导入后收藏将超过 500 项，整次导入已取消；原收藏与偏好保留');
- const explicit=key=>Object.hasOwn(backup.preferences||{},key);
+ const backupPrefs=backup.preferences||{};
+ const explicit=key=>Object.hasOwn(backupPrefs,key);
  const style=explicit('style')?incoming.preferences.style:current.preferences.style;
  const preparations=[...(current.preparations||[])];
  for(const configuration of incoming.preparations)if(!storedPreparation(preparations,configuration))preparations.push(configuration);
  if(preparations.length>PREPARATION_LIMIT)throw Error(`导入后英雄配置将超过 ${PREPARATION_LIMIT} 项，整次导入已取消；原收藏与偏好保留`);
+ const validChampionIds=new Set();
+ for(let i=0;i<champions.length;i++)validChampionIds.add(champions[i].id);
+ const guidePrefs={};
+ for(let i=0;i<GUIDE_PREF_KEYS.length;i++){
+  const key=GUIDE_PREF_KEYS[i];
+  if(explicit(key))guidePrefs[key]=incoming.preferences[key];
+ }
  return validateState({...current,favorites,preparations,
-  excluded:[...new Set([...current.excluded,...incoming.excluded])].filter(id=>champions.some(c=>c.id===id)),
+  excluded:[...new Set([...current.excluded,...incoming.excluded])].filter(id=>validChampionIds.has(id)),
   preferences:{...current.preferences,style,...(explicit('buildSource')?{buildSource:incoming.preferences.buildSource}:{}),...(explicit('presentation')?{presentation:incoming.preferences.presentation}:{}),...(explicit('autoCheck')?{autoCheck:incoming.preferences.autoCheck}:{}),...(explicit('appUpdateCheck')?{appUpdateCheck:incoming.preferences.appUpdateCheck}:{}),...(explicit('autoSync')?{autoSync:incoming.preferences.autoSync}:{}),
-   ...(typeof incoming.preferences.sidebarCollapsed==='boolean'||backup.preferences?.sidebarCollapsed===null?{sidebarCollapsed:incoming.preferences.sidebarCollapsed}:{}),
+   ...(typeof incoming.preferences.sidebarCollapsed==='boolean'||backupPrefs.sidebarCollapsed===null?{sidebarCollapsed:incoming.preferences.sidebarCollapsed}:{}),
    ...(explicit('familiarityMass')?{familiarityMass:incoming.preferences.familiarityMass}:{}),
    ...(explicit('flashSlot')?{flashSlot:incoming.preferences.flashSlot}:{}),
-   ...(Object.hasOwn(backup.preferences||{},'play')?{play:incoming.preferences.play}:{}),
-   ...(Object.hasOwn(backup.preferences||{},'rolePools')?{rolePools:incoming.preferences.rolePools}:{}),
-   ...(Object.hasOwn(backup.preferences||{},'autoLive')?{autoLive:incoming.preferences.autoLive}:{}),
-   ...(Object.hasOwn(backup.preferences||{},'guideAutoShow')?{guideAutoShow:incoming.preferences.guideAutoShow}:{}),
-   ...Object.fromEntries(['guideEconomy','guideEquipment','guideHexRoutes','guideHexScanPosition','guideSkills','guideJungle','postGamePopup'].filter(key=>explicit(key)).map(key=>[key,incoming.preferences[key]])),
-   ...(Object.hasOwn(backup.preferences||{},'guideAfterGame')?{guideAfterGame:incoming.preferences.guideAfterGame}:{}),
-   ...(Object.hasOwn(backup.preferences||{},'clientCompanion')?{clientCompanion:incoming.preferences.clientCompanion}:{}),
-   ...(explicit('pool')?{pool:incoming.preferences.pool.filter(id=>champions.some(c=>c.id===id))}:{}),...(explicit('poolMode')?{poolMode:incoming.preferences.poolMode}:{})},
+   ...(explicit('play')?{play:incoming.preferences.play}:{}),
+   ...(explicit('rolePools')?{rolePools:incoming.preferences.rolePools}:{}),
+   ...(explicit('autoLive')?{autoLive:incoming.preferences.autoLive}:{}),
+   ...(explicit('guideAutoShow')?{guideAutoShow:incoming.preferences.guideAutoShow}:{}),
+   ...guidePrefs,
+   ...(explicit('guideAfterGame')?{guideAfterGame:incoming.preferences.guideAfterGame}:{}),
+   ...(explicit('clientCompanion')?{clientCompanion:incoming.preferences.clientCompanion}:{}),
+   ...(explicit('pool')?{pool:incoming.preferences.pool.filter(id=>validChampionIds.has(id))}:{}),...(explicit('poolMode')?{poolMode:incoming.preferences.poolMode}:{})},
   draft:current.draft?{...current.draft,style}:null,
  });
 }

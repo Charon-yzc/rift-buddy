@@ -52,11 +52,13 @@ export function parseLockfile(content) {
  return {port,password:parts[3]};
 }
 export function parseCommandLine(cmd) {
- const port=String(cmd).match(/--app-port=(\d+)/)?.[1];
- const password=String(cmd).match(/--remoting-auth-token=([^\s"]+)/)?.[1];
- if(!port||!password||Number(port)>65535||Number(port)<1)return null;
- const region=String(cmd).match(/--region=([\w-]+)/i)?.[1],rsoPlatformId=String(cmd).match(/--rso[_-]platform[_-]id=([\w-]+)/i)?.[1],riotClientPort=Number(String(cmd).match(/--riotclient-app-port=(\d+)/)?.[1]),riotClientAuthToken=String(cmd).match(/--riotclient-auth-token=([^\s"]+)/)?.[1];
- return {port:Number(port),password,...(region?{region}:{}),...(rsoPlatformId?{rsoPlatformId}:{}),...(riotClientPort>0&&riotClientPort<=65535&&riotClientAuthToken?{riotClientPort,riotClientAuthToken}:{})};
+ const text=String(cmd);
+ const portStr=text.match(/--app-port=(\d+)/)?.[1];
+ const password=text.match(/--remoting-auth-token=([^\s"]+)/)?.[1];
+ const port=Number(portStr);
+ if(!portStr||!password||port>65535||port<1)return null;
+ const region=text.match(/--region=([\w-]+)/i)?.[1],rsoPlatformId=text.match(/--rso[_-]platform[_-]id=([\w-]+)/i)?.[1],riotClientPort=Number(text.match(/--riotclient-app-port=(\d+)/)?.[1]),riotClientAuthToken=text.match(/--riotclient-auth-token=([^\s"]+)/)?.[1];
+ return {port,password,...(region?{region}:{}),...(rsoPlatformId?{rsoPlatformId}:{}),...(riotClientPort>0&&riotClientPort<=65535&&riotClientAuthToken?{riotClientPort,riotClientAuthToken}:{})};
 }
 export async function discoverClient(installPath='',{includeRegion=false,reuseSnapshot=false}={}) {
  // A recent successful status read already verified this loopback connection.
@@ -126,9 +128,26 @@ export function lcuRequest(auth,route,method='GET',body,{signal}={}) {
  });
 }
 export function sanitizeSession(session) {
- const actions=(Array.isArray(session.actions)?session.actions:[]).flat().filter(a=>a&&Number.isInteger(a.actorCellId)&&['pick','ban'].includes(a.type)).map(a=>({actorCellId:a.actorCellId,championId:Number(a.championId)||0,type:a.type,completed:a.completed===true,isInProgress:a.isInProgress===true}));
+ const actions=[],pickCells=new Set();
+ if(Array.isArray(session.actions)){
+  for(let i=0;i<session.actions.length;i++){
+   const group=session.actions[i];
+   if(Array.isArray(group)){
+    for(let j=0;j<group.length;j++){
+     const a=group[j];
+     if(a&&Number.isInteger(a.actorCellId)&&(a.type==='pick'||a.type==='ban')){
+      if(a.type==='pick')pickCells.add(a.actorCellId);
+      actions.push({actorCellId:a.actorCellId,championId:Number(a.championId)||0,type:a.type,completed:a.completed===true,isInProgress:a.isInProgress===true});
+     }
+    }
+   }else if(group&&Number.isInteger(group.actorCellId)&&(group.type==='pick'||group.type==='ban')){
+    if(group.type==='pick')pickCells.add(group.actorCellId);
+    actions.push({actorCellId:group.actorCellId,championId:Number(group.championId)||0,type:group.type,completed:group.completed===true,isInProgress:group.isInProgress===true});
+   }
+  }
+ }
  const team=arr=>publicDraftTeam({myTeam:arr,actions},'myTeam').map(p=>{
-  const cellId=Number(p.cellId),pick=actions.find(a=>a.type==='pick'&&a.actorCellId===cellId);
+  const cellId=Number(p.cellId),pick=pickCells.has(cellId);
   return {championId:Number(p.championId)||0,cellId,assignedPosition:String(p.assignedPosition||''),
    ...(cellId===session.localPlayerCellId&&Number.isSafeInteger(p.spell1Id)&&Number.isSafeInteger(p.spell2Id)?{spell1Id:p.spell1Id,spell2Id:p.spell2Id}:{}),
    ...(Number(p.championPickIntent)>0?{championPickIntent:Number(p.championPickIntent)}:{}),
