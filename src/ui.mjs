@@ -78,4 +78,5 @@ export const button=(action,label,ico='',cls='',extra='')=>`<button type="button
 // format thousands of values per render; reuse one formatter per precision.
 const numberFormats=new Map();
 export const formatNumber=(value,digits=3)=>{let format=numberFormats.get(digits);if(!format)numberFormats.set(digits,format=new Intl.NumberFormat('zh-CN',{maximumFractionDigits:digits}));return format.format(value);};
-export const dateLabel=v=>v?new Date(v).toLocaleDateString('zh-CN',{year:'numeric',month:'2-digit',day:'2-digit'}):'未知';
+const dateFormatter=new Intl.DateTimeFormat('zh-CN',{year:'numeric',month:'2-digit',day:'2-digit'});
+export const dateLabel=v=>{if(!v)return '未知';const d=v instanceof Date?v:new Date(v);return Number.isFinite(d.getTime())?dateFormatter.format(d):'未知';};

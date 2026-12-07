@@ -10,12 +10,13 @@ const BUDGETS={
  4:{connections:23,lanes:16,tactics:32,damage:16,readiness:13},
  5:{connections:22,lanes:15,tactics:32,damage:18,readiness:13},
 };
+const MINORITY_DIVISOR={2:.14,3:.2,4:.23,5:.25};
 const clamp=(value,min=0,max=1)=>Math.max(min,Math.min(max,value));
 const round=value=>Math.round(value*10)/10;
 const memberKey=m=>`${m.role}:${m.champion}`;
 const roleSort={bottom:0,jungle:1,mid:2,support:3,top:4};
 const memberOrder=(a,b)=>a.role!==b.role&&a.role in roleSort&&b.role in roleSort?roleSort[a.role]-roleSort[b.role]:memberKey(a).localeCompare(memberKey(b));
-const isTank=p=>['tank','supportTank'].includes(p.build);
+const isTank=p=>p.build==='tank'||p.build==='supportTank';
 const offensive=m=>!isTank(m.p)&&m.p.build!=='enchanter';
 const ranged=m=>(m.c?.stats?.attackrange??0)>250;
 const carry=m=>!!m.p.sustain&&offensive(m);
@@ -29,7 +30,8 @@ function relationship(a,b,graph,details,key=null){
  if(cache?.has(key))return cache.get(key);
  let quality=0,kind='',edge=null,control=0,mechanism=null;
  const offer=(value,label)=>{if(value>quality){quality=value;kind=label;}};
- for(const [lead,follow] of [[a,b],[b,a]]){
+ for(let dir=0;dir<2;dir++){
+  const lead=dir===0?a:b,follow=dir===0?b:a;
   if(lead.p.peel&&carry(follow))offer(ranged(follow)?.73:.65,'保护接持续输出');
   if(lead.p.engage&&offensive(follow))offer(follow.p.aoe?.68:follow.p.sustain?.64:.59,'先手接伤害');
   if(lead.p.frontline&&carry(follow))offer(ranged(follow)?.57:.48,'承伤接持续输出');
@@ -66,73 +68,154 @@ function relationship(a,b,graph,details,key=null){
  return result;
 }
 
+const mstBestScratch=new Float64Array(8);
+const mstMatrixScratch=new Float64Array(64);
+const mstJoinedScratch=new Int32Array(8);
+const relKeysScratch=new Array(8);
+
 function connectionQuality(members,graph,details){
- const best=members.map(()=>0),pairs=[],mechanisms=[],matrix=members.map(()=>members.map(()=>0));let control=0;
- const keys=!details&&graph?.fitCache?members.map(relationshipKey):null;
- for(let i=0;i<members.length;i++)for(let j=i+1;j<members.length;j++){
-  const link=relationship(members[i],members[j],graph,details,keys?keys[i]+'|'+keys[j]:null);
-  matrix[i][j]=matrix[j][i]=link.quality;best[i]=Math.max(best[i],link.quality);best[j]=Math.max(best[j],link.quality);
-  control=Math.max(control,link.control);
+ const n=members.length;
+ const best=n<=8?mstBestScratch:new Float64Array(n);
+ const matrix=n<=8?mstMatrixScratch:new Float64Array(n*n);
+ const joinedOrder=n<=8?mstJoinedScratch:new Int32Array(n);
+ for(let i=0;i<n;i++)best[i]=0;
+ for(let i=0,total=n*n;i<total;i++)matrix[i]=0;
+ const pairs=details?[]:null,mechanisms=[];let control=0;
+ const useKeys=!details&&Boolean(graph?.fitCache);
+ const keys=useKeys?(n<=8?relKeysScratch:new Array(n)):null;
+ if(useKeys)for(let i=0;i<n;i++)keys[i]=relationshipKey(members[i]);
+ for(let i=0;i<n;i++)for(let j=i+1;j<n;j++){
+  const link=relationship(members[i],members[j],graph,details,useKeys?keys[i]+'|'+keys[j]:null);
+  const q=link.quality;
+  matrix[i*n+j]=q;matrix[j*n+i]=q;
+  if(q>best[i])best[i]=q;
+  if(q>best[j])best[j]=q;
+  if(link.control>control)control=link.control;
   if(link.mechanism)mechanisms.push(link.mechanism);
-  if(details&&link.quality)pairs.push(link);
+  if(details&&q)pairs.push(link);
  }
  // A maximum spanning tree asks whether everyone can join the partnership.
  // Counting every pair would give a five-person group ten opportunities to
  // earn points and a duo only one, and reward repeated copies of one function.
- const joined=new Set([0]);let tree=0;
- while(joined.size<members.length){let value=-1,next=-1;
-  for(const i of joined)for(let j=0;j<members.length;j++)if(!joined.has(j)&&matrix[i][j]>value){value=matrix[i][j];next=j;}
-  joined.add(next);tree+=value;
+ joinedOrder[0]=0;
+ let joinedCount=1,tree=0;
+ if(n<=30){
+  let joinedMask=1;
+  while(joinedCount<n){
+   let value=-1,next=-1;
+   for(let idx=0;idx<joinedCount;idx++){
+    const rowOffset=joinedOrder[idx]*n;
+    for(let j=0;j<n;j++){
+     if(!(joinedMask&(1<<j))&&matrix[rowOffset+j]>value){value=matrix[rowOffset+j];next=j;}
+    }
+   }
+   joinedOrder[joinedCount++]=next;
+   joinedMask|=1<<next;
+   tree+=value;
+  }
+ }else{
+  const joinedFlags=new Uint8Array(n);joinedFlags[0]=1;
+  while(joinedCount<n){
+   let value=-1,next=-1;
+   for(let idx=0;idx<joinedCount;idx++){
+    const rowOffset=joinedOrder[idx]*n;
+    for(let j=0;j<n;j++){
+     if(!joinedFlags[j]&&matrix[rowOffset+j]>value){value=matrix[rowOffset+j];next=j;}
+    }
+   }
+   joinedOrder[joinedCount++]=next;
+   joinedFlags[next]=1;
+   tree+=value;
+  }
  }
- return {quality:.65*best.reduce((sum,v)=>sum+v,0)/members.length+.35*tree/(members.length-1),pairs,control,mechanisms};
+ let bestSum=0;
+ for(let i=0;i<n;i++)bestSum+=best[i];
+ return {quality:.65*bestSum/n+.35*tree/(n-1),pairs,control,mechanisms};
 }
 
 function tacticalQuality(members,connections){
- let best={quality:0,id:'none',name:'尚无共同执行的战术'};
- const offer=(quality,id,label)=>{if(quality>best.quality)best={quality,id,name:label};};
- for(const lead of members){
-  const rest=members.filter(m=>m!==lead);
-  if(lead.p.engage&&rest.some(offensive)){
-   const contribution=rest.reduce((sum,m)=>sum+(offensive(m)?(m.p.aoe||m.p.sustain?1:.85):m.p.frontline||m.p.peel?.75:.3),0)/rest.length;
-   offer(.5+.33*contribution,'engage','先手留人，队友接同一目标');
+ const n=members.length,restLen=n-1;
+ let bestQuality=0,bestId='none',bestName='尚无共同执行的战术';
+ const offer=(quality,id,label)=>{if(quality>bestQuality){bestQuality=quality;bestId=id;bestName=label;}};
+ for(let li=0;li<n;li++){
+  const lead=members[li];
+  if(lead.p.engage){
+   let hasOff=false,sum=0;
+   for(let i=0;i<n;i++){
+    if(i===li)continue;
+    const m=members[i];
+    if(offensive(m)){hasOff=true;sum+=m.p.aoe||m.p.sustain?1:.85;}
+    else sum+=m.p.frontline||m.p.peel?.75:.3;
+   }
+   if(hasOff)offer(.5+.33*(sum/restLen),'engage','先手留人，队友接同一目标');
   }
-  if(lead.p.peel&&rest.some(carry)){
-   const contribution=rest.reduce((sum,m)=>sum+(carry(m)?1:m.p.frontline||m.p.peel?.85:m.p.poke?.7:.45),0)/rest.length;
-   offer(.5+.33*contribution,'protect','保护持续输出，接反打');
+  if(lead.p.peel){
+   let hasCarry=false,sum=0;
+   for(let i=0;i<n;i++){
+    if(i===li)continue;
+    const m=members[i];
+    if(carry(m)){hasCarry=true;sum+=1;}
+    else sum+=m.p.frontline||m.p.peel?.85:m.p.poke?.7:.45;
+   }
+   if(hasCarry)offer(.5+.33*(sum/restLen),'protect','保护持续输出，接反打');
   }
-  if(lead.p.frontline&&rest.some(carry)){
-   const contribution=rest.reduce((sum,m)=>sum+(carry(m)?1:m.p.peel||m.p.engage?.85:offensive(m)?.65:.3),0)/rest.length;
-   offer(.4+.4*contribution,'front-to-back','前排接触，后排持续输出');
+  if(lead.p.frontline){
+   let hasCarry=false,sum=0;
+   for(let i=0;i<n;i++){
+    if(i===li)continue;
+    const m=members[i];
+    if(carry(m)){hasCarry=true;sum+=1;}
+    else sum+=m.p.peel||m.p.engage?.85:offensive(m)?.65:.3;
+   }
+   if(hasCarry)offer(.4+.4*(sum/restLen),'front-to-back','前排接触，后排持续输出');
   }
  }
- if(connections.control&&members.some(offensive)){
-  const participation=members.reduce((sum,m)=>sum+(offensive(m)||m.p.engage||m.p.peel||m.p.frontline?1:.4),0)/members.length;
-  offer(connections.control*participation,'catch','实际控制命中后，集中同一目标');
+ let hasOffensive=false,controlPartSum=0,pokerCount=0,hasCover=false,pokePartSum=0,holding=0,sustainedCount=0,protectCount=0;
+ for(let i=0;i<n;i++){
+  const m=members[i],p=m.p,isOff=offensive(m),isCover=Boolean(p.peel||p.frontline);
+  if(isOff)hasOffensive=true;
+  controlPartSum+=isOff||p.engage||isCover?1:.4;
+  if(p.poke&&isOff)pokerCount++;
+  if(isCover){hasCover=true;protectCount++;}
+  pokePartSum+=p.poke||isCover?1:.35;
+  if(p.poke||isCover)holding++;
+  if(p.sustain&&isOff)sustainedCount++;
  }
- const pokers=members.filter(m=>m.p.poke&&offensive(m));
- if(pokers.length>=2){
-  const cover=members.some(m=>m.p.peel||m.p.frontline),participation=members.reduce((sum,m)=>sum+(m.p.poke||m.p.peel||m.p.frontline?1:.35),0)/members.length;
-  offer((members.length===2?.86:cover?.94:.72)*participation,'poke','共同消耗，保留接应距离');
+ if(connections.control&&hasOffensive){
+  offer(connections.control*(controlPartSum/n),'catch','实际控制命中后，集中同一目标');
+ }
+ if(pokerCount>=2){
+  offer((n===2?.86:hasCover?.94:.72)*(pokePartSum/n),'poke','共同消耗，保留接应距离');
  }
  if(sidePressureActors(members)){
-  const holding=members.filter(m=>m.p.poke||m.p.peel||m.p.frontline).length;
-  offer(members.length===2?.9:.78+.16*Math.min(1,holding/2),'side-pressure','边线施压，队友接应或守线');
+  offer(n===2?.9:.78+.16*Math.min(1,holding/2),'side-pressure','边线施压，队友接应或守线');
  }
- const sustained=members.filter(carry),protect=members.filter(m=>m.p.peel||m.p.frontline);
- if(sustained.length&&protect.length)offer(.7+.12*Math.min(1,protect.length/Math.max(1,sustained.length)),'sustained','承接压力，持续输出安全目标');
+ if(sustainedCount&&protectCount)offer(.7+.12*Math.min(1,protectCount/Math.max(1,sustainedCount)),'sustained','承接压力，持续输出安全目标');
  // A pinned spell interaction competes inside the existing tactic budget.
  // An isolated pair cannot speak for an otherwise unconnected larger group.
- for(const mechanism of connections.mechanisms)offer(mechanism.tactic*(2/members.length+(1-2/members.length)*connections.quality),'mechanism',mechanism.label);
- return best;
+ const mechanisms=connections.mechanisms;
+ for(let i=0;i<mechanisms.length;i++){
+  const mechanism=mechanisms[i];
+  offer(mechanism.tactic*(2/n+(1-2/n)*connections.quality),'mechanism',mechanism.label);
+ }
+ return {quality:bestQuality,id:bestId,name:bestName};
 }
 
 function readinessQuality(members){
- const known=members.filter(m=>m.p.window),base=known.filter(m=>m.p.window.kind==='base').length;
- const growing=known.filter(m=>m.p.window.kind==='growth'||m.p.window.kind==='items').length;
- const cover=members.some(m=>m.p.peel||m.p.frontline||m.p.poke);
+ const n=members.length;
+ let knownCount=0,base=0,growing=0,cover=false;
+ for(let i=0;i<n;i++){
+  const p=members[i].p,w=p.window;
+  if(w){
+   knownCount++;
+   if(w.kind==='base')base++;
+   else if(w.kind==='growth'||w.kind==='items')growing++;
+  }
+  if(!cover&&(p.peel||p.frontline||p.poke))cover=true;
+ }
  // A preparation checkpoint is a condition, not an assertion of power at a minute.
  // Reward a bridge for growing partners; no kit is excluded for lacking hard CC.
- return known.length/members.length*(growing&&base?.95:growing&&cover?.9:growing===members.length?.55:.85);
+ return knownCount/n*(growing&&base?.95:growing&&cover?.9:growing===n?.55:.85);
 }
 
 /**
@@ -142,57 +225,85 @@ function readinessQuality(members){
  * expectedSize is this scoring group's planned size, never five by default.
  */
 export function compositionFit(analysis,graph,{expectedSize,details=true}={}){
- const all=(analysis?.members||[]).filter(m=>m?.champion);
- const requested=Math.max(all.length,Number.isFinite(expectedSize)?Math.floor(expectedSize):all.length);
- const members=all.filter(m=>m.p?.reviewed&&m.c).sort(memberOrder);
+ const rawMembers=analysis?.members;
+ const members=[];
+ let allCount=0;
+ if(Array.isArray(rawMembers)){
+  for(let i=0;i<rawMembers.length;i++){
+   const m=rawMembers[i];
+   if(!m?.champion)continue;
+   allCount++;
+   if(m.p?.reviewed&&m.c)members.push(m);
+  }
+ }
+ if(members.length>1)members.sort(memberOrder);
+ const requested=Math.max(allCount,Number.isFinite(expectedSize)?Math.floor(expectedSize):allCount);
  const known=members.length,size=Math.min(5,Math.max(2,requested)),confidence=requested?Math.round(100*known/requested)/100:0;
- const insufficient=known<2;
- if(insufficient)return {score:null,rawScore:0,known,size:requested,confidence,breakdown:[],strengths:[],gaps:['至少需要两位资料已核对的英雄，才能判断成员配合。'],reason:'配合资料不足：至少需要两位已知英雄。规则分，不是胜率。'};
+ if(known<2)return {score:null,rawScore:0,known,size:requested,confidence,breakdown:[],strengths:[],gaps:['至少需要两位资料已核对的英雄，才能判断成员配合。'],reason:'配合资料不足：至少需要两位已知英雄。规则分，不是胜率。'};
  const weights=BUDGETS[size],connections=connectionQuality(members,graph,details),tactics=tacticalQuality(members,connections);
- let laneCount=0,ad=0,ap=0,sustained=0,frontline=0,peel=0,damageDealers=0;
- for(const m of members){
+ let laneCount=0,ad=0,ap=0,sustained=0,frontline=0,peel=0,damageDealers=0,rangedCarries=0;
+ let currentProf=null;
+ const singleProf={get:()=>currentProf};
+ for(let i=0;i<known;i++){
+  const m=members[i],p=m.p;
+  currentProf=p;
   // Reuse the caller's profile; conventionalRole still applies its reviewed
   // unusual-position exclusions without constructing another profile.
-  if(conventionalRole(m.c,m.role,{get:()=>m.p}))laneCount++;
+  if(conventionalRole(m.c,m.role,singleProf))laneCount++;
   // Supports/tanks do not impersonate a full second damage carry. In
   // particular, moving an enchanter to mid does not create an AP damage core.
-  const weight=m.p.build==='enchanter'?.2:m.role==='support'?.25:isTank(m.p)?.45:1;
-  ad+=(m.p.damageWeights?.ad||0)*weight;ap+=(m.p.damageWeights?.ap||0)*weight;
-  if(carry(m))sustained++;if(m.p.frontline)frontline++;if(m.p.peel)peel++;if(offensive(m))damageDealers++;
+  const tank=isTank(p),isOff=!tank&&p.build!=='enchanter';
+  const weight=p.build==='enchanter'?.2:m.role==='support'?.25:tank?.45:1;
+  ad+=(p.damageWeights?.ad||0)*weight;ap+=(p.damageWeights?.ap||0)*weight;
+  if(p.sustain&&isOff){
+   sustained++;
+   if(ranged(m))rangedCarries++;
+  }
+  if(p.frontline)frontline++;
+  if(p.peel)peel++;
+  if(isOff)damageDealers++;
  }
  const minority=ad+ap?Math.min(ad,ap)/(ad+ap):0;
- const damage=clamp(minority/({2:.14,3:.2,4:.23,5:.25}[size]));
+ const damage=clamp(minority/MINORITY_DIVISOR[size]);
  const lanes=laneCount/known;
- const components={connections:connections.quality,lanes,tactics:tactics.quality,damage,readiness:readinessQuality(members)};
- const gaps=[];let deduction=0;
+ const readiness=readinessQuality(members);
+ const gaps=details?[]:null;let deduction=0;
  const penalize=(points,text)=>{deduction+=points;if(details)gaps.push(text);};
  if(!damageDealers)penalize(20,'缺少能接控制兑现伤害的成员，控制或保护不能替代输出。');
  if(size>=3){
   if(!sustained)penalize(size===3?5:9,'持续输出缺口：一轮技能后不宜久战，资源争夺也需要额外处理。');
   if(!frontline&&sustained&&tactics.id!=='poke')penalize(size===3?4:8,'缺少能承接正面压力的成员，输出位置依赖走位与反打。');
-  if(!peel&&members.filter(m=>carry(m)&&ranged(m)).length>=2)penalize(size===3?5:9,'多位远程持续输出缺少队友保护，受到突进时职责重叠。');
+  if(!peel&&rangedCarries>=2)penalize(size===3?5:9,'多位远程持续输出缺少队友保护，受到突进时职责重叠。');
   if(damageDealers>=known-1&&!frontline&&!peel)penalize(size===3?4:7,'输出职责集中，缺少接应者，不能只靠每人各自打伤害。');
   if(size>=4&&sustained>=known-1&&!frontline)penalize(7,'持续输出成员过多，单一保护者难以同时照顾所有进场和输出位置。');
   if(minority<.08)penalize(size===3?3:6,'伤害类型明显集中，对手可集中购买一种防御。');
  }
- const positioned=members.filter(m=>m.role),duplicates=positioned.length-new Set(positioned.map(m=>m.role)).size;
+ let positionedLength=0,duplicates=0,duplicateHeroes=0;
+ for(let i=0;i<known;i++){
+  const ri=members[i].role,ci=members[i].champion;
+  if(ri){
+   positionedLength++;
+   for(let j=0;j<i;j++)if(members[j].role===ri){duplicates++;break;}
+  }
+  for(let j=0;j<i;j++)if(members[j].champion===ci){duplicateHeroes++;break;}
+ }
  if(duplicates)penalize(duplicates*12,'成员位置冲突，需要先确定各自分路。');
- const duplicateHeroes=known-new Set(members.map(m=>m.champion)).size;
  if(duplicateHeroes)penalize(duplicateHeroes*20,'同一英雄重复，阵容无法按这些成员同时执行。');
- const subtotal=Object.entries(weights).reduce((sum,[key,max])=>sum+max*components[key],0);
+ const subtotal=weights.connections*connections.quality+weights.lanes*lanes+weights.tactics*tactics.quality+weights.damage*damage+weights.readiness*readiness;
  // Missing or unreviewed participants reduce both the observed score and its
  // ceiling, rather than allowing one good pair to stand in for unknown allies.
  const completeness=known/requested,rawScore=clamp((subtotal-deduction)*(.6+.4*completeness),0,100*completeness);
  const score=Math.round(rawScore);
  if(!details)return {score,rawScore,known,size:requested,confidence};
+ const components={connections:connections.quality,lanes,tactics:tactics.quality,damage,readiness};
  const strengths=[];
  const strongest=[...connections.pairs].sort((a,b)=>b.quality-a.quality||`${a.a}:${a.b}`.localeCompare(`${b.a}:${b.b}`)).slice(0,2);
  for(const link of strongest)if(link.quality>=.56){const pair=members.filter(m=>[link.a,link.b].includes(m.champion)).map(name).join('与');strengths.push(`${pair}：${link.kind}${link.edge?.current?'（已核对技能条件）':''}`);}
  if(tactics.quality>=.65)strengths.push(tactics.name);
  if(damage>=.8&&size>=3)strengths.push('物理与法术伤害均有实际来源');
  if(!connections.pairs.some(p=>p.quality>=.56))gaps.push('暂无已核对的专属联动，主要按共同职责或有条件接控估算，需约定共同目标。');
- if(laneCount<positioned.length)gaps.push('存在非常规分路，需另外确认对线与经济分配。');
- if(positioned.length<known)gaps.push(`${known-positioned.length} 位公开队友分路未知：只参考英雄特征，不计其分路可执行分。`);
+ if(laneCount<positionedLength)gaps.push('存在非常规分路，需另外确认对线与经济分配。');
+ if(positionedLength<known)gaps.push(`${known-positionedLength} 位公开队友分路未知：只参考英雄特征，不计其分路可执行分。`);
  if(known<requested)gaps.push(`仅 ${known}/${requested} 位成员有已核对资料，其余不按已有配合计分。`);
  const labels={connections:'成员衔接',lanes:'分路可执行',tactics:'共同战术',damage:'伤害来源',readiness:'行动条件'};
  const breakdown=Object.entries(weights).map(([key,max])=>({key,label:labels[key],points:round(max*components[key]),max}));

@@ -296,5 +296,9 @@ export function inferHistoricalGroups(games,visiblePuuids,threshold=5){
     }
     for(const members of groups.values())if(members.size>1)matches.push({id:scope,players:[...members]});
   }
-  return calculateTogetherTimes(matches,[...visibleSet],threshold);
+  const counts=new Map();
+  for(const match of matches)for(const puuid of match.players)counts.set(puuid,(counts.get(puuid)||0)+1);
+  const eligible=[...visibleSet].filter(puuid=>(counts.get(puuid)||0)>=threshold);
+  if(eligible.length<2)return [];
+  return calculateTogetherTimes(matches,eligible,threshold);
 }

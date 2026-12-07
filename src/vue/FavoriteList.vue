@@ -53,7 +53,9 @@ import {favoriteBuildSummary, favoriteTeamSummary} from '../favorites-view.mjs';
 import {clientChampion} from '../core/client-dictionary.mjs';
 import {ROLES} from '../core/rules.mjs';
 import {hexFavoriteIsCurrent} from '../core/hex-acquisition.mjs';
+import {dateLabel} from '../ui.mjs';
 
+const ROLE_NAMES=new Map(ROLES.map(role=>[role.id,role.name]));
 // Legacy favorites may share both the saved ID and the creation date. Keep an
 // identity for each surviving record so deleting a duplicate cannot reuse its key.
 const duplicateRows=new WeakMap();
@@ -81,6 +83,11 @@ export default {
  data() { return {expandedIds: Object.create(null)}; },
  computed: {
   dataVersion() { return this.data?.version || ''; },
+  augmentById() {
+   const map=new Map();
+   for(const a of this.data?.augments||[])map.set(Number(a.id),a);
+   return map;
+  },
   rows() {
    const keys=favoriteRowKeys(this.favorites);
    return this.favorites.flatMap((f,index)=>hexFavoriteIsCurrent(this.data,f)?[{
@@ -109,9 +116,9 @@ export default {
   memberSummary(f,selection) { return favoriteBuildSummary(this.data,{...selection,type:'build',champion:selection.id,version:f.version}); },
   heroIds(f) { return (f.type==='team'?(f.slots||[]).filter(s=>s.party).map(s=>s.champion):[f.champion]).filter(Boolean).slice(0,5); },
   hero(id) { return clientChampion(this.data,id); },
-  roleName(id) { return ROLES.find(role=>role.id===id)?.name||''; },
-  augmentText(f) { return (f.augments||[]).map(id=>(this.data?.augments||[]).find(a=>a.id===id)?.name||'旧版强化').join(' · '); },
-  dateLabel(v) { return v?new Date(v).toLocaleDateString('zh-CN',{year:'numeric',month:'2-digit',day:'2-digit'}):'未知'; },
+  roleName(id) { return ROLE_NAMES.get(id)||''; },
+  augmentText(f) { return (f.augments||[]).map(id=>this.augmentById.get(Number(id))?.name||'旧版强化').join(' · '); },
+  dateLabel(v) { return dateLabel(v); },
  },
 };
 </script>

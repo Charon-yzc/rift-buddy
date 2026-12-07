@@ -9,7 +9,21 @@ import {prepareClientSelection} from './client-preparation.mjs';
 import {createHexSelectionQueue} from './hex-selection-queue.mjs';
 import {atomicJSON} from './data.mjs';
 import {createAcceptedGameReader} from './active-game.mjs';
-import {readState} from './storage.mjs';
+const HELPER_SETTINGS_MAX_BYTES=64*1024*1024;
+async function readHelperSettings(root){
+ const filename=path.join(root,'settings.json');
+ try{
+  if((await fs.stat(filename)).size>HELPER_SETTINGS_MAX_BYTES)return {ownedPageId:null,chatNotice:true};
+  const raw=JSON.parse(await fs.readFile(filename,'utf8'));
+  if(!raw||raw.schema!==1||typeof raw!=='object'||Array.isArray(raw))return {ownedPageId:null,chatNotice:true};
+  const ownedPageId=Number.isInteger(raw.ownedPageId)&&raw.ownedPageId>0?raw.ownedPageId:null;
+  const p=raw.preferences;
+  const chatNotice=p&&typeof p==='object'&&!Array.isArray(p)?(p.chatNotice===undefined||p.chatNotice===true):true;
+  return {ownedPageId,chatNotice};
+ }catch{
+  return {ownedPageId:null,chatNotice:true};
+ }
+}
 import {launchHelper} from './helper-launch.mjs';
 import {createMatchHistoryService} from './match-history.mjs';
 import {fetchPostGameReport} from './post-game.mjs';
@@ -65,7 +79,7 @@ export async function startHelper(sessionFile,{userData,bundleRoot,quit,readGame
      latestNoticeOperation=request.payload?.operationId??null;
      if(writing)throw new Error('符文正在应用，请稍后');writing=true;
      try{const data=await readCurrentGame(request.payload?.baseIdentity??null);
-      const state=await readState(userData,{readonly:true});
+      const state=await readHelperSettings(userData);
       result=await writeRunePage({page:request.payload.page,context:validateRuneWriteContext(request.payload.context),ownedPageId:state.ownedPageId,installPath:config.installPath,trees:data.runes});
       // The unelevated app is the sole settings writer; avoid racing a preference save.
      }finally{writing=false;}
@@ -79,7 +93,7 @@ export async function startHelper(sessionFile,{userData,bundleRoot,quit,readGame
      latestNoticeOperation=request.payload?.operationId??null;
      if(writing||itemSetWriting)throw Error('客户端配置正在处理，请稍后');writing=true;itemSetWriting=true;socket.setTimeout(60000,()=>socket.destroy());
      const revision=heroSelectionRevision;
-     try{const data=await readCurrentGame(request.payload?.baseIdentity??null),state=await readState(userData,{readonly:true});
+     try{const data=await readCurrentGame(request.payload?.baseIdentity??null),state=await readHelperSettings(userData);
       result=await prepareClientSelection({value:request.payload?.value,data,ownedPageId:state.ownedPageId,installPath:config.installPath},{isCurrent:()=>revision===heroSelectionRevision});
      }finally{writing=false;itemSetWriting=false;}
     }else if(request.operation==='importItemSet'){
@@ -89,7 +103,7 @@ export async function startHelper(sessionFile,{userData,bundleRoot,quit,readGame
      }finally{itemSetWriting=false;}
     }else if(request.operation==='chatAnnouncement'){
      const {sendChampSelectAnnouncement}=await import('./lcu-chat.mjs');
-     result=await sendChampSelectAnnouncement({...request.payload,installPath:config.installPath},{allowed:async()=>{const saved=await readState(userData,{readonly:true});return saved.preferences.chatNotice===true&&Number.isSafeInteger(request.payload?.operationId)&&request.payload.operationId===latestNoticeOperation;}});
+     result=await sendChampSelectAnnouncement({...request.payload,installPath:config.installPath},{allowed:async()=>{const saved=await readHelperSettings(userData);return saved.chatNotice===true&&Number.isSafeInteger(request.payload?.operationId)&&request.payload.operationId===latestNoticeOperation;}});
     }else if(request.operation==='shutdown'){socket.end(JSON.stringify({ok:true,result:true})+'\n');server.close();quit();return;}
     else throw new Error('不支持的客户端操作');
     socket.end(JSON.stringify({ok:true,result})+'\n');

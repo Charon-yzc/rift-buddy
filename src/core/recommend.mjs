@@ -86,33 +86,56 @@ function projectChampions(champions,snapshot){
  return saved;
 }
 function newPublicScoreSnapshot(champions,workerOwned=false){
- return {champions,workerOwned,captured:new Set(),profileTables:new WeakMap(),scoringGraphs:new WeakMap(),fitGraphs:new WeakMap()};
+ return {champions,workerOwned,captured:new Set(),profileTables:new WeakMap(),scoringGraphs:new WeakMap(),fitGraphs:new WeakMap(),directProfiles:new Map(),directScoringGraphs:new Map()};
 }
 function publicScoreSnapshot(owner,projection){
  return reuseUnchangedData(publicScoreSnapshots,owner,owner,()=>newPublicScoreSnapshot(projection),()=>null);
 }
-function publicProfiles(champions,snapshot){
- return snapshot?reuseUnchangedData(snapshot.profileTables,champions,ROLES,()=>new Map()):new Map();
+function publicProfiles(champions,snapshot,directVerified=false){
+ if(!snapshot)return new Map();
+ if(directVerified)return reuseUnchangedData(snapshot.profileTables,ROLES,ROLES,()=>snapshot.directProfiles);
+ return reuseUnchangedData(snapshot.profileTables,champions,ROLES,()=>new Map());
 }
-function publicCooperationGraph(champions,links,currentPatch,cache){
+function publicCooperationGraph(champions,links,currentPatch,cache,directSnapshot=null){
+ if(directSnapshot){
+  const spec={links,currentPatch,rulesPatch:RULES_PATCH,rulesVersion:RULES_VERSION,roles:ROLES};
+  return reuseUnchangedData(directSnapshot.scoringGraphs,ROLES,spec,
+   ()=>createCooperationGraph(champions,{links,currentPatch,cacheLimit:16384}));
+ }
  if(!cache)return createCooperationGraph(champions,{links,currentPatch});
  // A retained graph contains public roles, relationships and spell proofs.
  // Separate fit and scoring contexts can use different reviewed link sets.
  return reuseUnchangedData(cache,champions,{links,currentPatch,rulesPatch:RULES_PATCH,rulesVersion:RULES_VERSION,roles:ROLES},
-  ()=>createCooperationGraph(champions,{links,currentPatch,cacheLimit:4096}));
+  ()=>createCooperationGraph(champions,{links,currentPatch,cacheLimit:16384}));
 }
+const SINGLE_ROLE_KEYS=['frontline','sustain','engage','peel','poke','aoe'];
+const NON_SUPPORT_BUILDS=new Set(['crit','onhit','meleeCrit','fighter']);
 function scalarCompositionScore(analysis,context){
  const scores=context.compositionScores;
  let key='';
  if(scores){
-  for(const member of analysis.members){
+  const memberIds=context.compositionMemberIds;
+  const members=analysis.members;
+  for(let i=0;i<members.length;i++){
+   const member=members[i];
    if(member.compositionKey===undefined){
     const {ad,ap}=member.p.damageWeights;
     if(typeof member.champion!=='string'||typeof member.role!=='string'||!Number.isFinite(ad)||!Number.isFinite(ap)){
      return compositionFit(analysis,context.cooperationGraph,{details:false}).rawScore;
     }
     const tuple=JSON.stringify([member.champion,member.role,ad,ap]);
-    member.compositionKey=tuple.length+':'+tuple;
+    const rawKey=tuple.length+':'+tuple;
+    if(memberIds){
+     let code=memberIds.get(rawKey);
+     if(code===undefined){
+      if(memberIds.size>=8192){memberIds.clear();scores.clear();}
+      code=(memberIds.size+1).toString(36)+',';
+      memberIds.set(rawKey,code);
+     }
+     member.compositionKey=code;
+    }else{
+     member.compositionKey=rawKey;
+    }
    }
    key+=member.compositionKey;
   }
@@ -130,12 +153,29 @@ function publicGradeKey(slots,style,requestedIds,championOrder){
  }
  return key;
 }
+function hasDamageLoadoutSlot(slots,damageMap){
+ if(!damageMap?.size)return false;
+ for(let i=0;i<slots.length;i++){
+  const slot=slots[i];
+  if(slot.champion&&damageMap.get(slot.role)?.has(slot.champion))return true;
+ }
+ return false;
+}
+function singleRoleScore(ownWeights,t){
+ let sum=20;
+ for(let i=0;i<SINGLE_ROLE_KEYS.length;i++){
+  const k=SINGLE_ROLE_KEYS[i];
+  sum+=(t[k]<1?t[k]:1)*ownWeights[k];
+ }
+ return sum;
+}
 function grade(slots, champions, style, requestedIds=[],roleWeights={},context,scoreOnly=false) {
- slots=scopeSlots(slots,context?.scope);
+ const scope=context?.scope;
+ slots=scopeSlots(slots,scope);
  const slotSignature=scoreOnly&&context?.scoreCache?signature(slots):undefined;
- const cacheKey=slotSignature===undefined?null:slotSignature+'|'+[...requestedIds].sort().join(',');
+ const cacheKey=slotSignature===undefined?null:slotSignature+'|'+(requestedIds.length<=1?requestedIds[0]||'':[...requestedIds].sort().join(','));
  if(cacheKey&&context.scoreCache.has(cacheKey))return context.scoreCache.get(cacheKey);
- const needsCombos=!scoreOnly||slots.some(slot=>context.damageLoadoutMembers.get(slot.role)?.has(slot.champion));
+ const needsCombos=!scoreOnly||hasDamageLoadoutSlot(slots,context?.damageLoadoutMembers);
  const publicGrades=scoreOnly&&!needsCombos?context.publicGrades:null;
  const publicKey=publicGrades?publicGradeKey(slots,style,requestedIds,context.championOrder):null;
  if(publicKey){
@@ -150,30 +190,37 @@ function grade(slots, champions, style, requestedIds=[],roleWeights={},context,s
  // separate signals below; these weights are curated, not win probabilities.
  const ownWeights=a.members.length===1?SINGLE_ROLE_WEIGHTS[a.members[0].role]:null;
  const composition=scoreOnly?null:compositionFit(a,context.cooperationGraph);
- let score=ownWeights?20+Object.entries(ownWeights).reduce((sum,[key,weight])=>sum+Math.min(t[key],1)*weight,0):
+ let score=ownWeights?singleRoleScore(ownWeights,t):
   scoreOnly?scalarCompositionScore(a,context):composition.rawScore;
  const fit=!scoreOnly||context?.enemyTraits?.count?opponentFit(a,context?.enemyTraits):null;
  const ranked=context?.rankedMatchup?a.members.map(member=>context.rankedMatchup(member.champion,member.role)).filter(Boolean):null;
  const rankedAdjustment=ranked?.length?ranked.reduce((sum,row)=>sum+row.adjustment,0)/ranked.length:0;
  score+=(fit?.adjustment??0)+rankedAdjustment;
  if(a.members.length>=3&&style==='balanced'&&Number.isFinite(a.avgDifficulty))score-=Math.max(0,a.avgDifficulty-6)*2;
- const scope=context?.scope;
- const party=scope==='bot'&&scoreOnly?null:slots.filter(s=>s.party);
+ const needParty=!scoreOnly||(scope!=='bot'&&scope!=='solo'&&Boolean(context?.hasPairStatistics));
+ const party=needParty?(scope==='party'?slots:slots.filter(s=>s.party)):null;
  const tempo=context?.play?.tempo;
  // Four/five-person pair tables are display evidence and have no score bonus.
  const pairMembers=scope==='bot'?slots:party;
  const pairEvidence=scope==='solo'||scoreOnly?null:context?.pairStatistics?.forMembers(pairMembers);
  score+=(scope==='solo'?0:scoreOnly?(context?.hasPairStatistics?context.pairStatistics.scoreForMembers(pairMembers):0):pairEvidence?.bonus)||0;
  if(tempo&&tempo!=='any')score+=Math.min(strategyTraits(a,null)[tempo]||0,8);
- for(const m of a.members){
+ const preferPool=context?.poolMode==='prefer'?context.pool:null;
+ const diffMult=style==='balanced'?.65:style==='fun'?.2:0;
+ const easyDiff=context?.play?.difficulty==='easy';
+ const rwMult=style==='balanced'?8:style==='fun'?3:0;
+ const rolePools=context?.rolePools;
+ const members=a.members;
+ for(let i=0;i<members.length;i++){
+  const m=members[i];
   if(!requestedIds.includes(m.champion))continue;
-  if(context?.poolMode==='prefer'&&context.pool.has(m.champion))score+=12;
+  if(preferPool&&preferPool.has(m.champion))score+=12;
   if(!m.p.roles.includes(m.role))score-=9;
-  score-=m.p.difficulty*(style==='balanced'?.65:style==='fun'?.2:0);
-  if(context?.play?.difficulty==='easy')score-=m.p.difficulty*2;
-  const rolePool=context?.rolePools?.[m.role];if(rolePool?.mode==='prefer'&&rolePool.heroes.includes(m.champion))score+=15;
-  score+=(roleWeights[`${m.champion}:${m.role}`]||0)*(style==='balanced'?8:style==='fun'?3:0);
-  if(m.role==='support'&&['crit','onhit','meleeCrit','fighter'].includes(m.p.build))score-=9;
+  score-=m.p.difficulty*diffMult;
+  if(easyDiff)score-=m.p.difficulty*2;
+  const rolePool=rolePools?.[m.role];if(rolePool?.mode==='prefer'&&rolePool.heroes.includes(m.champion))score+=15;
+  score+=(roleWeights[m.roleWeightKey||`${m.champion}:${m.role}`]||0)*rwMult;
+  if(m.role==='support'&&NON_SUPPORT_BUILDS.has(m.p.build))score-=9;
  }
  if(scoreOnly){
   if(cacheKey)rememberSearchValue(context.scoreCache,cacheKey,score,8192);
@@ -296,17 +343,21 @@ function createOrderedRecommendationStream({slots,champions,style='fun',excluded
  // has been withdrawn. Such text cannot return through recommendation hints.
  const currentPatch=patch||champions[0]?.combatStatsSource?.patch;
  const catalogLinks=linkReviewContext?.baseKind==='installed'&&currentPatch===RULES_PATCH?CROSS_SYNERGIES:reviewedCatalogLinks(RULE_CATALOG,{...linkReviewContext,patch:currentPatch});
- const publicSnapshot=scoreSource.snapshot?.champions===champions?scoreSource.snapshot:null;
+ if(!deferred&&scoreSource.snapshot===undefined&&scoreSource.owner===champions&&publicScoreSnapshots.has(champions)&&draftTargets(slots,scope).length>=2){
+  scoreSource.snapshot=publicScoreSnapshot(champions,null);
+ }
+ const directVerified=Boolean(!deferred&&scoreSource.snapshot&&scoreSource.owner===champions);
+ const publicSnapshot=directVerified||scoreSource.snapshot?.champions===champions?scoreSource.snapshot:null;
  const linkByChamp=new Map();for(const link of catalogLinks)for(const id of link.slice(0,2)){if(!linkByChamp.has(id))linkByChamp.set(id,[]);linkByChamp.get(id).push(link);}
  // Profiles are constant for one calculation; reuse them across the search beam.
  // Visibility affects fit in every draft; `enemy` separately controls which
  // heroes cannot be selected. Keep the legacy argument as the default.
- const context={byId:new Map(champions.map(c=>[c.id,c])),mandatoryOwn:lockedOwnSlot(slots,clientSession),publicAllies,profiles:publicProfiles(champions,publicSnapshot),pool:new Set(heroPool),poolMode,scope,play,rolePools,catalogStatus,catalogLinks,linkByChamp,enemyTraits:summarizeEnemyTraits(visibleEnemies,champions),comboCache:new Map(),scoreCache:new Map(),comboLoadouts:new Map()};
+ const context={byId:new Map(champions.map(c=>[c.id,c])),mandatoryOwn:lockedOwnSlot(slots,clientSession),publicAllies,profiles:publicProfiles(champions,publicSnapshot,directVerified),pool:new Set(heroPool),poolMode,scope,play,rolePools,catalogStatus,catalogLinks,linkByChamp,enemyTraits:summarizeEnemyTraits(visibleEnemies,champions),comboCache:new Map(),scoreCache:new Map(),comboLoadouts:new Map()};
  context.baseMembers=new Map();context.averageDifficulty=style==='balanced';context.tempoRequested=play.tempo&&play.tempo!=='any';
- context.compositionScores=null;context.publicGrades=null;
+ context.compositionScores=null;context.compositionMemberIds=null;context.publicGrades=null;
  if(deferred){context.comboIndex=comboIndex();context.loadouts=LOADOUTS;}
  context.rankedMatchup=rankedDraft?.ranked?createRankedMatchupIndex(rankedDraft.enemies,builds,{patch,source:buildSource}):null;
- context.patch=currentPatch;context.cooperationGraph=publicCooperationGraph(champions,catalogLinks,currentPatch,publicSnapshot?.scoringGraphs);
+ context.patch=currentPatch;context.cooperationGraph=publicCooperationGraph(champions,catalogLinks,currentPatch,publicSnapshot?.scoringGraphs,directVerified?publicSnapshot:null);
  context.pairStatistics=createPairStatisticsIndex(pairStatistics,champions,{source:buildSource,patch});
  context.hasPairStatistics=!!pairStatistics;
  // Catalog identities and plans do not affect scalar fit. Only a reviewed
@@ -428,9 +479,10 @@ function createOrderedRecommendationStream({slots,champions,style='fun',excluded
   if(snapshot){
    const scores=reuseUnchangedData(compositionScoreTables,snapshot,
     {catalogLinks,currentPatch,rulesPatch:RULES_PATCH,rulesVersion:RULES_VERSION,roles:ROLES},
-    ()=>({composition:new Map(),publicGrades:new Map()}),()=>null);
+    ()=>({composition:new Map(),publicGrades:new Map(),memberIds:new Map()}),()=>null);
    if(scores){
     context.compositionScores=scores.composition;
+    context.compositionMemberIds=scores.memberIds;
     // Cache the exact operation sequence when only public lane and style
     // rules apply. Other drafts reuse just the mechanism score.
     if(['fun','balanced','wild'].includes(style)&&!context.mandatoryOwn&&!publicAllies.length&&!context.enemyTraits.count&&

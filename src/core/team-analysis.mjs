@@ -9,7 +9,18 @@ import {threatNotes,describeCurve,describeForgiveness,controlChainLabel} from '.
 
 const TEAM_TRAITS=['frontline','engage','peel','sustain','poke','aoe'];
 
-export const signature=slots=>slots.map(s=>`${s.role}:${s.champion||'-'}`).join('|');
+export function signature(slots){
+ const n=slots.length;
+ if(n===5){
+  return `${slots[0].role}:${slots[0].champion||'-'}|${slots[1].role}:${slots[1].champion||'-'}|${slots[2].role}:${slots[2].champion||'-'}|${slots[3].role}:${slots[3].champion||'-'}|${slots[4].role}:${slots[4].champion||'-'}`;
+ }
+ let out='';
+ for(let i=0;i<n;i++){
+  if(i>0)out+='|';
+  out+=slots[i].role+':'+(slots[i].champion||'-');
+ }
+ return out;
+}
 
 // Search explores far more teams than it displays. Memoize scalar scores only;
 // retaining every team's analysis and play instructions grows the worker heap
@@ -39,7 +50,14 @@ export function comboIndex(){
 export const fitCatalogIndexes=new WeakMap();
 
 function averageDifficulty(members){
- return members.length?members.reduce((sum,{p})=>sum+(Number.isFinite(p.difficulty)?p.difficulty:5),0)/members.length:null;
+ const n=members.length;
+ if(!n)return null;
+ let sum=0;
+ for(let i=0;i<n;i++){
+  const d=members[i].p.difficulty;
+  sum+=Number.isFinite(d)?d:5;
+ }
+ return sum/n;
 }
 
 export function memberCombo(matches,champion,role){
@@ -54,13 +72,17 @@ export function matchingCombos(slots,comboCache=null,slotSignature,index){
  if(!matches){
   // Resolve all member loadout bindings and scoring anchors once per team,
   // rather than enumerating identical pairs/triples separately for each hero.
-  const filled=slots.filter(s=>s.champion).map(s=>`${s.role}:${s.champion}`).sort();
+  const filled=[];
+  for(let i=0;i<slots.length;i++){const s=slots[i];if(s.champion)filled.push(s.role+':'+s.champion);}
+  if(filled.length>1)filled.sort();
   const {trioByMembers,trioOrder,duoByMembers,duoOrder}=index||comboIndex(),trios=[],duos=[];
   for(let i=0;i<filled.length;i++)for(let j=i+1;j<filled.length;j++){
    const pair=filled[i]+'|'+filled[j],duo=duoByMembers.get(pair);if(duo)duos.push(duo);
    for(let k=j+1;k<filled.length;k++){const trio=trioByMembers.get(pair+'|'+filled[k]);if(trio)trios.push(trio);}
   }
-  matches=[...trios.sort((a,b)=>trioOrder.get(a)-trioOrder.get(b)),...duos.sort((a,b)=>duoOrder.get(a)-duoOrder.get(b))];
+  if(trios.length>1)trios.sort((a,b)=>trioOrder.get(a)-trioOrder.get(b));
+  if(duos.length>1)duos.sort((a,b)=>duoOrder.get(a)-duoOrder.get(b));
+  matches=trios.length&&duos.length?[...trios,...duos]:trios.length?trios:duos;
   if(comboCache)rememberSearchValue(comboCache,sig,matches,2048);
  }
  return matches;
@@ -81,7 +103,9 @@ export function teamAnalysis(slots,champions,context,scoreOnly,catalogMatches,co
  const selected=context?.catalogSelectionId?combos.find(combo=>combo.id===context.catalogSelectionId):null;
  if(context?.catalogSelectionId&&!selected)throw Error('组合来源与当前阵容不一致，请重新推荐');
  const members=[],baseMembers=compact&&!combos.length?context.baseMembers:null;
- for(const s of analyzed){
+ for(let i=0;i<analyzed.length;i++){
+  const s=analyzed[i];
+  if(!s.champion&&!byId.has(s.champion))continue;
   const key=s.champion+':'+s.role,cached=baseMembers?.get(key);
   if(cached){members.push(cached);continue;}
   const c=byId.get(s.champion);if(c===undefined&&!byId.has(s.champion))continue;
@@ -101,7 +125,7 @@ export function teamAnalysis(slots,champions,context,scoreOnly,catalogMatches,co
    }
   }
   const p=loadout?.damage?{...base,damage:loadout.damage,damageWeights:loadout.damage==='ap'?{ad:0.1,ap:0.9}:loadout.damage==='ad'?{ad:0.9,ap:0.1}:{ad:0.5,ap:0.5}}:base;
-  const member=compact?{champion:s.champion,role:s.role,c,p}:{...s,c,p,catalogLoadoutId:loadoutId};
+  const member=compact?{champion:s.champion,role:s.role,c,p,roleWeightKey:key}:{...s,c,p,catalogLoadoutId:loadoutId};
   baseMembers?.set(key,member);members.push(member);
  }
  const avgDifficulty=!compact||context.averageDifficulty?averageDifficulty(members):null;

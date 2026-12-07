@@ -243,6 +243,8 @@ test('strict CSP (style-src self, zero unsafe-inline) and zero inline HTML/Vue s
     lines.forEach((line, index) => {
       if (/(?:^|[\s<])style=(?:"[^"]*"|'[^']*')/.test(line)) violations.push(`${rel}:${index + 1} inline style attribute`);
       if (/<style\b/i.test(line)) violations.push(`${rel}:${index + 1} <style> tag`);
+      if (/\.setAttribute\s*\(\s*['"]style['"]/i.test(line)) violations.push(`${rel}:${index + 1} setAttribute('style') CSP violation`);
+      if (/\.style\.cssText\b/.test(line)) violations.push(`${rel}:${index + 1} style.cssText CSP violation`);
       if (rel.startsWith('src/generated/') && /\bstyle\s*:\s*\{/.test(line)) violations.push(`${rel}:${index + 1} compiled Vue inline style object`);
     });
   }

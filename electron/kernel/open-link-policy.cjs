@@ -47,7 +47,15 @@ function resolveAllowedExternalLink(url, {
  validHexAugmentStats,
  isReleaseNotesUrl,
 }) {
- const parsed = new URL(url);
+ if (typeof url !== 'string' || typeof safeSourceURL !== 'function' || !safeSourceURL(url)) {
+  throw new Error('不支持的链接');
+ }
+ let parsed;
+ try {
+  parsed = new URL(url);
+ } catch {
+  throw new Error('不支持的链接');
+ }
  const catalogSources = [
   ...(data?.catalog?.duos || []),
   ...(data?.catalog?.trios || []),
@@ -78,14 +86,13 @@ function resolveAllowedExternalLink(url, {
  );
 
  if (
-  !safeSourceURL(url) ||
-  (!ALLOWED_EXTERNAL_HOSTS.includes(parsed.hostname) &&
-   !catalogSources.includes(url) &&
-   !communitySource &&
-   !poolSource &&
-   !radarSource &&
-   url !== hexChampionSource &&
-   url !== MAYHEM_SUPPORT_URL)
+  !ALLOWED_EXTERNAL_HOSTS.includes(parsed.hostname) &&
+  !catalogSources.includes(url) &&
+  !communitySource &&
+  !poolSource &&
+  !radarSource &&
+  url !== hexChampionSource &&
+  url !== MAYHEM_SUPPORT_URL
  ) {
   throw new Error('不支持的链接');
  }

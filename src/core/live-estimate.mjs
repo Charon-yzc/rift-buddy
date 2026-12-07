@@ -294,10 +294,14 @@ export function tradeEdge(champion,level,agg,opponent,opponentLevel,opponentAgg,
  return tradeEdgeFromDamage(myDamage,theirDamage,agg.hp,opponentAgg.hp);
 }
 function tradeEdgeFromDamage(myDamage,theirDamage,myHp,theirHp){
- const meWins=myDamage/Math.max(theirHp,1)+(myHp-theirDamage>0?0.05:-0.05);
- const themWins=theirDamage/Math.max(myHp,1);
- const sum=meWins+themWins+0.0001;
- return Math.max(-1,Math.min(1,Number((meWins-themWins)/sum).toFixed(2)));
+ const safeMyDmg=Number.isFinite(myDamage)?Math.max(0,myDamage):0;
+ const safeTheirDmg=Number.isFinite(theirDamage)?Math.max(0,theirDamage):0;
+ const safeMyHp=Number.isFinite(myHp)?Math.max(0,myHp):0;
+ const safeTheirHp=Number.isFinite(theirHp)?Math.max(0,theirHp):0;
+ const meWins=safeMyDmg/Math.max(safeTheirHp,1)+(safeMyHp-safeTheirDmg>0?0.05:-0.05);
+ const themWins=safeTheirDmg/Math.max(safeMyHp,1);
+ const denom=Math.max(0.0001,Math.abs(meWins)+Math.abs(themWins));
+ return Math.max(-1,Math.min(1,Number(((meWins-themWins)/denom).toFixed(2))));
 }
 
 // Kill threshold: how much HP the target must be below for a full 6s trade

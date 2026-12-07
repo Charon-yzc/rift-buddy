@@ -8,6 +8,7 @@ const e = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&
 const num = (v, d = 0) => Number.isFinite(v) ? v.toLocaleString('zh-CN', { maximumFractionDigits: d }) : '—';
 const pct = v => Number.isFinite(v) ? (v * 100).toFixed(0) + '%' : '—';
 const time = v => Number.isFinite(v) ? `${Math.floor(v / 60)}:${String(Math.floor(v % 60)).padStart(2, '0')}` : '—';
+const validItemId = id => Number.isSafeInteger(id) && id > 0;
 
 const BADGE_NAMES = {
   mvp: 'MVP',
@@ -23,9 +24,10 @@ const BADGE_NAMES = {
 };
 
 function renderItems(items = []) {
-  const main = items.slice(0, 6);
-  const trinket = items[6] || 0;
-  return `<div class="postgame-items">${main.map(id => id > 0 ? `<img class="postgame-item-icon" src="../data/images/item/${id}.png" alt="">` : '<span class="postgame-empty-item"></span>').join('')}${trinket > 0 ? `<img class="postgame-item-icon trinket" src="../data/images/item/${trinket}.png" alt="">` : '<span class="postgame-empty-item trinket"></span>'}</div>`;
+  const safe = Array.isArray(items) ? items : [];
+  const main = Array.from({length: 6}, (_, index) => safe[index]);
+  const trinket = safe[6];
+  return `<div class="postgame-items">${main.map(id => validItemId(id) ? `<img class="postgame-item-icon" src="../data/images/item/${id}.png" alt="">` : '<span class="postgame-empty-item"></span>').join('')}${validItemId(trinket) ? `<img class="postgame-item-icon trinket" src="../data/images/item/${trinket}.png" alt="">` : '<span class="postgame-empty-item trinket"></span>'}</div>`;
 }
 
 function renderScore(p) {
@@ -39,12 +41,14 @@ function renderScore(p) {
   </div>`;
 }
 
-function renderPlayerRow(p, streamer, isRemake) {
+function renderPlayerRow(p, streamer, isRemake, playerIndex) {
   const badges = isRemake ? [] : p.badges || [];
   const isSelf = !!p.isSelf;
   const avatarKey = p.championKey || p.championId;
-  const name = e(p.summonerName || p.championName || '玩家');
-  const displayName = isSelf ? streamer ? '你' : `你 (${name})` : name;
+  const rawName = String(p.summonerName || p.championName || '玩家');
+  const maskedOther = /^玩家 \d+$/.test(rawName) ? rawName : `玩家 ${playerIndex}`;
+  const name = e(streamer ? (isSelf ? '你' : maskedOther) : rawName);
+  const displayName = isSelf ? (streamer ? '你' : `你 (${name})`) : name;
 
   return `<div class="postgame-player-row ${isSelf ? 'is-self' : ''}">
     <div class="postgame-avatar">
@@ -65,7 +69,7 @@ function renderPlayerRow(p, streamer, isRemake) {
   </div>`;
 }
 
-function renderTeamCard(team, streamer, isAram, isRemake) {
+function renderTeamCard(team, streamer, isAram, isRemake, indexRef) {
   const teamClass = isRemake ? 'remake-team' : team.isWin ? 'win-team' : 'loss-team';
   const teamName = team.teamId === 100 ? '蓝色方' : '红色方';
   const resultText = isRemake ? '重开' : team.isWin ? '胜方' : '败方';
@@ -81,7 +85,7 @@ function renderTeamCard(team, streamer, isAram, isRemake) {
       <span class="team-objectives">${objectives}</span>
     </div>
     <div class="postgame-player-list">
-      ${(team.players || []).map(p => renderPlayerRow(p, streamer, isRemake)).join('')}
+      ${(team.players || []).map(p => renderPlayerRow(p, streamer, isRemake, ++indexRef.count)).join('')}
     </div>
   </div>`;
 }
@@ -105,6 +109,7 @@ export function render(report) {
   const streamer = report.streamer === true;
 
   const teams = isRemake ? report.teams : [...report.teams].sort((a, b) => Number(b.isWin) - Number(a.isWin));
+  const indexRef = {count: 0};
 
   root.innerHTML = `
     <header class="postgame-header hud-bar" data-result="${resultTagClass}">
@@ -118,7 +123,7 @@ export function render(report) {
       </div>
     </header>
     <main class="postgame-content hud-scroll">
-      ${teams.map(team => renderTeamCard(team, streamer, isAram, isRemake)).join('')}
+      ${teams.map(team => renderTeamCard(team, streamer, isAram, isRemake, indexRef)).join('')}
     </main>
     <footer class="postgame-footer">
       <span class="postgame-footer-hint rb-honest-pill">${isRemake ? '重开不计分 · Esc 关闭' : '本地规则评分 · 非官方评分 · Esc 关闭'}</span>

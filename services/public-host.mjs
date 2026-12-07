@@ -3,8 +3,24 @@ import https from 'node:https';
 import net from 'node:net';
 
 export function publicAddress(address){
- if(net.isIP(address)===4){const [a,b]=address.split('.').map(Number);return !(a===0||a===10||a===127||a>=224||a===169&&b===254||a===172&&b>=16&&b<=31||a===192&&(b===168||b===0||b===2)||a===100&&b>=64&&b<=127||a===198&&(b===18||b===19||b===51)||a===203&&b===0);}
- if(net.isIP(address)===6){const a=address.toLowerCase();return /^[23][0-9a-f]{3}:/.test(a)&&!a.startsWith('2001:db8:')&&!a.startsWith('2002:')&&!a.startsWith('2001:0:');}return false;
+ if(typeof address!=='string'||address.includes('%'))return false;
+ if(net.isIP(address)===4){
+  const [a,b,c]=address.split('.').map(Number);
+  return !(
+   a===0||a===10||a===127||a>=224||
+   a===100&&b>=64&&b<=127||
+   a===169&&b===254||
+   a===172&&b>=16&&b<=31||
+   a===192&&(b===168||b===0&&(c===0||c===2)||b===88&&c===99)||
+   a===198&&(b===18||b===19||b===51&&c===100)||
+   a===203&&b===0&&c===113
+  );
+ }
+ if(net.isIP(address)===6){
+  let a;try{a=new URL(`https://[${address}]`).hostname.slice(1,-1);}catch{return false;}
+  return /^[23][0-9a-f]{3}:/.test(a)&&!a.startsWith('2001:db8:')&&!a.startsWith('2002:')&&!a.startsWith('2001:0:')&&!a.startsWith('2001::')&&!a.startsWith('2001:2:0:')&&!a.startsWith('2001:2::');
+ }
+ return false;
 }
 const fakeAddress=address=>net.isIP(address)===4&&/^198\.(?:18|19)\./.test(address);
 const name=value=>typeof value==='string'?value.toLowerCase().replace(/\.$/,''):'';
@@ -32,6 +48,7 @@ function dnsJSON(endpoint,host,{request,signal,timeout}){
     if(res.statusCode!==200){finish(Error('公共 DNS 服务未返回数据'));return;}
     res.on('data',chunk=>{bytes+=chunk.length;if(bytes>MAX_RESPONSE)finish(badResponse('公共 DNS 响应过大'));else parts.push(chunk);});
     res.on('end',()=>{try{finish(null,JSON.parse(Buffer.concat(parts).toString('utf8')));}catch{finish(badResponse('公共 DNS 响应无效'));}});
+    res.on('close',()=>finish(Error('公共 DNS 响应中断')));
    });
    req.on('error',error=>finish(error));timer=setTimeout(()=>finish(Object.assign(Error('公共 DNS 请求超时'),{code:'ETIMEDOUT'})),timeout);timer.unref?.();req.end();
   }catch(error){finish(error);}

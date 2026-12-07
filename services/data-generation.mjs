@@ -1,7 +1,7 @@
 import {createPublicKey,verify} from 'node:crypto';
 import {gzipSync} from 'node:zlib';
 import {DATA_FEED_KEYS,DATA_FEED_NAMES,DATA_FEED_MAX_PACKED,DATA_FEED_MAX_RAW,feedHash,validFeedPatch,decodeFeedFile,validateFeedBundle} from './data-feed.mjs';
-import {validSnapshot} from './data.mjs';
+import {readValidatedSnapshot,validSnapshot} from './data.mjs';
 import {hasCurrentCombatStats} from './champion-stats.mjs';
 import {mechanicSourceInput} from '../src/core/mechanic-source.mjs';
 import {validReference,validReferenceForUse,validHexReference,BUILD_PARSER_VERSION} from '../src/core/builds.mjs';
@@ -20,6 +20,14 @@ export const pureGameSnapshot=game=>structuredClone(Object.fromEntries([...baseF
 // Source observations and transport checks do not order two different manual
 // and automatic snapshots. Compare their actual base content separately from
 // the raw local-file token identifying an explicit manual update.
+export async function readManualBase(root,{includeData=false}={}){
+ try{
+  const snapshot=await readValidatedSnapshot(root);
+  if(!snapshot)return null;
+  const {bytes,data:game}=snapshot;
+  return {token:feedHash(bytes),version:game.version,baseHash:generationBaseIdentity(game),...(includeData?{data:game}:{})};
+ }catch{return null;}
+}
 export function generationBaseIdentity(game){
  const base=Object.fromEntries([...baseFields].filter(key=>Object.hasOwn(game,key)&&!['fetchedAt','checkedAt','contentCheckedAt','patchNotes'].includes(key)).map(key=>[key,game[key]]));
  base.champions=base.champions.map(champion=>{const value={...champion};if(value.mechanicSource){value.mechanicSource={...value.mechanicSource};delete value.mechanicSource.observedAt;}return value;});
