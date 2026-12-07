@@ -343,7 +343,36 @@ export function fingerprint(value) {
 // A caller-owned WeakMap can reuse an expensive calculation over plain game
 // data. Compare every observed value, including edits inside existing arrays.
 // Hooks, sparse arrays and custom objects use the caller's original calculation.
+// Store snapshots in a single exact-sized flat preorder tape with zero-alloc
+// length-bucketed key interning and V8 EnumCache for..in matching in sameData.
 const uncacheable = Symbol();
+const TAG_ARR = Symbol();
+const TAG_OBJ = Symbol();
+const EMPTY_KEYS = Object.freeze([]);
+const shapeBuckets = Array.from({length: 33}, () => []);
+let scratchTape = new Array(32768);
+let scratchLen = 0;
+let scratchBusy = false;
+
+function internKeys(keys) {
+  const len = keys.length;
+  if (len === 0) return EMPTY_KEYS;
+  if (len > 32) return keys;
+  const bucket = shapeBuckets[len];
+  const first = keys[0], last = keys[len - 1];
+  for (let b = 0; b < bucket.length; b++) {
+    const cand = bucket[b];
+    if (cand[0] !== first || cand[len - 1] !== last) continue;
+    let match = true;
+    for (let i = 1; i < len - 1; i++) {
+      if (cand[i] !== keys[i]) { match = false; break; }
+    }
+    if (match) return cand;
+  }
+  if (bucket.length < 24) bucket.push(keys);
+  return keys;
+}
+
 function ordinaryDataArray(value) {
   return Array.isArray(value) && Object.getPrototypeOf(value) === Array.prototype &&
     Reflect.ownKeys(value).length === value.length + 1;
@@ -354,93 +383,196 @@ function jsonDataArray(value) {
   return Array.isArray(value) && Object.getPrototypeOf(value) === Array.prototype &&
     !Object.hasOwn(value, 'toJSON') && !Object.hasOwn(value, 'map') && !Object.hasOwn(value, 'constructor');
 }
-function captureData(value, depth, arrayCheck) {
+
+function pushScratch(item) {
+  if (scratchLen === scratchTape.length) scratchTape.length = scratchLen * 2;
+  scratchTape[scratchLen++] = item;
+}
+
+function captureNodeToScratch(value, depth, arrayCheck) {
   if (value === null || typeof value !== 'object') {
     const t = typeof value;
-    return t === 'function' || t === 'symbol' || t === 'bigint' ? uncacheable : value;
+    if (t === 'function' || t === 'symbol' || t === 'bigint') return false;
+    pushScratch(value);
+    return true;
   }
-  if (depth > 64) return uncacheable;
+  if (depth > 64) return false;
   if (Array.isArray(value)) {
-    if (!arrayCheck(value)) return uncacheable;
+    if (!arrayCheck(value)) return false;
     const length = value.length;
-    const parts = new Array(length);
-    let scalar = true;
+    pushScratch(TAG_ARR);
+    pushScratch(length);
     for (let i = 0; i < length; i++) {
-      if (!Object.hasOwn(value, i) || lookupGetter.call(value, i)) return uncacheable;
+      if (!Object.hasOwn(value, i) || lookupGetter.call(value, i)) return false;
       const child = value[i];
       if (child === null || typeof child !== 'object') {
         const t = typeof child;
-        if (t === 'function' || t === 'symbol' || t === 'bigint') return uncacheable;
-        parts[i] = child;
-      } else {
-        scalar = false;
-        const part = captureData(child, depth + 1, arrayCheck);
-        if (part === uncacheable) return uncacheable;
-        parts[i] = part;
+        if (t === 'function' || t === 'symbol' || t === 'bigint') return false;
+        pushScratch(child);
+      } else if (!captureNodeToScratch(child, depth + 1, arrayCheck)) {
+        return false;
       }
     }
-    return {keys: null, parts, scalar};
+    return true;
   }
-  if (Object.getPrototypeOf(value) !== Object.prototype || Object.hasOwn(value, 'toJSON')) return uncacheable;
-  const keys = Object.keys(value);
+  if (Object.getPrototypeOf(value) !== Object.prototype || Object.hasOwn(value, 'toJSON')) return false;
+  const keys = internKeys(Object.keys(value));
   const length = keys.length;
-  const parts = new Array(length);
-  let scalar = true;
+  pushScratch(TAG_OBJ);
+  pushScratch(keys);
   for (let i = 0; i < length; i++) {
     const key = keys[i];
-    if (lookupGetter.call(value, key)) return uncacheable;
+    if (lookupGetter.call(value, key)) return false;
     const child = value[key];
     if (child === null || typeof child !== 'object') {
       const t = typeof child;
-      if (t === 'function' || t === 'symbol' || t === 'bigint') return uncacheable;
-      parts[i] = child;
-    } else {
-      scalar = false;
-      const part = captureData(child, depth + 1, arrayCheck);
-      if (part === uncacheable) return uncacheable;
-      parts[i] = part;
+      if (t === 'function' || t === 'symbol' || t === 'bigint') return false;
+      pushScratch(child);
+    } else if (!captureNodeToScratch(child, depth + 1, arrayCheck)) {
+      return false;
     }
-  }
-  return {keys, parts, scalar};
-}
-function sameData(value, snapshot, arrayCheck) {
-  if (snapshot === null || typeof snapshot !== 'object') return Object.is(value, snapshot);
-  const {keys, parts, scalar} = snapshot;
-  if (keys === null) {
-    if (!arrayCheck(value) || value.length !== parts.length) return false;
-    if (scalar) {
-      for (let i = 0; i < parts.length; i++) {
-        if (!Object.hasOwn(value, i) || lookupGetter.call(value, i) || !Object.is(value[i], parts[i])) return false;
-      }
-      return true;
-    }
-    for (let i = 0; i < parts.length; i++) {
-      if (!Object.hasOwn(value, i) || lookupGetter.call(value, i) || !sameData(value[i], parts[i], arrayCheck)) return false;
-    }
-    return true;
-  }
-  if (value === null || typeof value !== 'object' || Object.getPrototypeOf(value) !== Object.prototype || Object.hasOwn(value, 'toJSON')) return false;
-  const current = Object.keys(value);
-  if (current.length !== keys.length) return false;
-  if (scalar) {
-    for (let i = 0; i < keys.length; i++) {
-      const key = keys[i];
-      if (current[i] !== key || lookupGetter.call(value, key) || !Object.is(value[key], parts[i])) return false;
-    }
-    return true;
-  }
-  for (let i = 0; i < keys.length; i++) {
-    const key = keys[i];
-    if (current[i] !== key || lookupGetter.call(value, key) || !sameData(value[key], parts[i], arrayCheck)) return false;
   }
   return true;
 }
+
+function captureNodeToFallback(value, depth, arrayCheck, tape) {
+  if (value === null || typeof value !== 'object') {
+    const t = typeof value;
+    if (t === 'function' || t === 'symbol' || t === 'bigint') return false;
+    tape.push(value);
+    return true;
+  }
+  if (depth > 64) return false;
+  if (Array.isArray(value)) {
+    if (!arrayCheck(value)) return false;
+    const length = value.length;
+    tape.push(TAG_ARR, length);
+    for (let i = 0; i < length; i++) {
+      if (!Object.hasOwn(value, i) || lookupGetter.call(value, i)) return false;
+      const child = value[i];
+      if (child === null || typeof child !== 'object') {
+        const t = typeof child;
+        if (t === 'function' || t === 'symbol' || t === 'bigint') return false;
+        tape.push(child);
+      } else if (!captureNodeToFallback(child, depth + 1, arrayCheck, tape)) {
+        return false;
+      }
+    }
+    return true;
+  }
+  if (Object.getPrototypeOf(value) !== Object.prototype || Object.hasOwn(value, 'toJSON')) return false;
+  const keys = internKeys(Object.keys(value));
+  const length = keys.length;
+  tape.push(TAG_OBJ, keys);
+  for (let i = 0; i < length; i++) {
+    const key = keys[i];
+    if (lookupGetter.call(value, key)) return false;
+    const child = value[key];
+    if (child === null || typeof child !== 'object') {
+      const t = typeof child;
+      if (t === 'function' || t === 'symbol' || t === 'bigint') return false;
+      tape.push(child);
+    } else if (!captureNodeToFallback(child, depth + 1, arrayCheck, tape)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function captureData(value, arrayCheck) {
+  if (scratchBusy) {
+    const tape = [];
+    return captureNodeToFallback(value, 0, arrayCheck, tape) ? tape : uncacheable;
+  }
+  scratchBusy = true;
+  scratchLen = 0;
+  try {
+    if (!captureNodeToScratch(value, 0, arrayCheck)) return uncacheable;
+    return scratchTape.slice(0, scratchLen);
+  } finally {
+    scratchTape.fill(null, 0, scratchLen);
+    if (scratchTape.length > 262144) scratchTape = new Array(65536);
+    scratchLen = 0;
+    scratchBusy = false;
+  }
+}
+
+let tapeCursor = 0;
+let canUseForIn = false;
+
+function matchTapeNode(value, tape, arrayCheck) {
+  const tag = tape[tapeCursor++];
+  if (tag === TAG_ARR) {
+    const len = tape[tapeCursor++];
+    if (!arrayCheck(value) || value.length !== len) return false;
+    for (let i = 0; i < len; i++) {
+      if (!Object.hasOwn(value, i) || lookupGetter.call(value, i)) return false;
+      const next = tape[tapeCursor];
+      if (next === TAG_ARR || next === TAG_OBJ) {
+        if (!matchTapeNode(value[i], tape, arrayCheck)) return false;
+      } else {
+        tapeCursor++;
+        if (!Object.is(value[i], next)) return false;
+      }
+    }
+    return true;
+  }
+  if (tag === TAG_OBJ) {
+    const keys = tape[tapeCursor++];
+    if (value === null || typeof value !== 'object' || Object.getPrototypeOf(value) !== Object.prototype || Object.hasOwn(value, 'toJSON')) return false;
+    const kLen = keys.length;
+    if (canUseForIn) {
+      let idx = 0;
+      for (const currentKey in value) {
+        if (idx >= kLen || currentKey !== keys[idx] || lookupGetter.call(value, currentKey)) return false;
+        const next = tape[tapeCursor];
+        if (next === TAG_ARR || next === TAG_OBJ) {
+          if (!matchTapeNode(value[currentKey], tape, arrayCheck)) return false;
+        } else {
+          tapeCursor++;
+          if (!Object.is(value[currentKey], next)) return false;
+        }
+        idx++;
+      }
+      return idx === kLen;
+    }
+    const current = Object.keys(value);
+    if (current.length !== kLen) return false;
+    for (let i = 0; i < kLen; i++) {
+      const key = keys[i];
+      if (current[i] !== key || lookupGetter.call(value, key)) return false;
+      const next = tape[tapeCursor];
+      if (next === TAG_ARR || next === TAG_OBJ) {
+        if (!matchTapeNode(value[key], tape, arrayCheck)) return false;
+      } else {
+        tapeCursor++;
+        if (!Object.is(value[key], next)) return false;
+      }
+    }
+    return true;
+  }
+  return Object.is(value, tag);
+}
+
+function sameData(value, tape, arrayCheck) {
+  const prevCursor = tapeCursor;
+  const prevForIn = canUseForIn;
+  tapeCursor = 0;
+  canUseForIn = Object.getPrototypeOf(Object.prototype) === null && Object.keys(Object.prototype).length === 0;
+  try {
+    return matchTapeNode(value, tape, arrayCheck);
+  } finally {
+    tapeCursor = prevCursor;
+    canUseForIn = prevForIn;
+  }
+}
+
 function reuseData(cache, owner, data, calculate, uncacheableResult, arrayCheck) {
   if (!owner || typeof owner !== 'object' || 'toJSON' in Array.prototype || Array.prototype.map !== arrayMap ||
       Array.prototype.constructor !== Array || Object.getOwnPropertyDescriptor(Array, Symbol.species)?.get !== arraySpecies) return uncacheableResult();
   const saved = cache.get(owner);
   if (saved && sameData(data, saved.snapshot, arrayCheck)) return saved.result;
-  const snapshot = captureData(data, 0, arrayCheck);
+  const snapshot = captureData(data, arrayCheck);
   if (snapshot === uncacheable) return uncacheableResult();
   const result = calculate();
   cache.set(owner, {snapshot, result});

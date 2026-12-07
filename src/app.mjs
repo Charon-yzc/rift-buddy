@@ -144,7 +144,7 @@ import {ongoingGameView} from './ongoing-game-view.mjs';
 import {captureScroll,restoreScroll} from './scroll-state.mjs';
 import {ongoingGameAnalysisView} from './ongoing-game-analysis-view.mjs';
 import {analyzeAkariHistory,analyzeAkariTeam,compactAkariTimeline,inferHistoricalGroups} from './core/akari/bridge.mjs';
-import {matchHistoryToolsView,privateHistoryState,privateHistoryFilterTab} from './match-history-tools-view.mjs';
+import {matchHistoryToolsView,privateHistoryState,privateHistoryTab,privateHistoryGame,privateHistoryFilterTab} from './match-history-tools-view.mjs';
 import {parseHistoryFilterTree} from './core/match-history/filters.mjs';
 import {historyNavigationView} from './match-history-navigation-view.mjs';
 import {bindHistoryTooltips} from './match-history-hover.mjs';
@@ -231,13 +231,15 @@ async function changeWindowBuildSource(source){
 }
 const historyRequest=(operation,payload)=>api.matchHistory?api.matchHistory(operation,payload):Promise.reject(Error('请在桌面版连接客户端后查询战绩'));
 function currentHistoryCards(){
- const shown=privateHistoryState(history.state),tab=shown.tabs.find(t=>t.id===shown.current);
- return historyCardsView({...shown,tabs:tab?.page?[{...tab,page:{...tab.page,fullAnalysis:tab.analysis}}]:shown.tabs},data);
+ const tab=privateHistoryTab(history.state);
+ if(tab?.page)return historyCardsView({current:history.state.current,tabs:[{...tab,page:{...tab.page,fullAnalysis:tab.analysis}}]},data);
+ const shown=privateHistoryState(history.state);
+ return historyCardsView(shown,data);
 }
 function refreshHistoryAnalysis(){
- const tab=privateHistoryState(history.state).tabs.find(t=>t.id===history.state.current);if(!tab?.page)return;
+ const tab=privateHistoryTab(history.state);if(!tab?.page)return;
  const focus=disclosureState.captureFocus(app);disclosureState.capture(renderedDisclosureScope,app);
- const summary=app.querySelector('.history-summary');if(summary){const holder=document.createElement('template');const visible=history.visible().map(game=>tab.page.games.find(row=>row.id===game.id)||game);holder.innerHTML=historySummaryView(data,visible,{...tab.page,fullAnalysis:tab.analysis});summary.replaceWith(holder.content);}
+ const summary=app.querySelector('.history-summary');if(summary){const holder=document.createElement('template');const byId=new Map(tab.page.games.map(row=>[row.id,row]));const visible=history.visible().map(game=>byId.get(game.id)||game);holder.innerHTML=historySummaryView(data,visible,{...tab.page,fullAnalysis:tab.analysis});summary.replaceWith(holder.content);}
  const analysis=app.querySelector('.history-full-analysis');if(analysis){const body=analysis.querySelector('[data-history-analysis-body]');if(body)body.innerHTML=ongoingGameAnalysisView(tab.analysis,data,{streamer:history.state.streamer});}
  disclosureState.restore(renderedDisclosureScope,app);disclosureState.restoreFocus(focus,app);
 }
@@ -275,8 +277,8 @@ function acceptChampionUsage(value){
  if(route==='history'&&data){if(!patchChampionUsage(app,value,data,{mass:saved.preferences.familiarityMass}))render();history.autoLoadOwn(client,value).catch(error=>toast(error.message,true));}
 }
 const historyTooltips=bindHistoryTooltips({document,getData:()=>data,getGame:element=>{
- const tab=privateHistoryState(history.state).tabs.find(value=>value.id===history.state.current),id=Number(element.dataset.tipGame??element.closest('[data-history-match]')?.dataset.historyMatch);
- return tab?.details[id]?.game||tab?.page?.games.find(game=>game.id===id);
+ const id=Number(element.dataset.tipGame??element.closest('[data-history-match]')?.dataset.historyMatch);
+ return privateHistoryGame(history.state,id);
 }});
 // Loading ten players emits a change per page, rank and sample batch, and each
 // one repaints the whole page. Paint at most every 150 ms; the last change still paints.
@@ -733,13 +735,14 @@ function acceptSavedState(accepted,revision,base=savedBase){
  if(globalThis.localStorage)migrateBpPrivateSlots(savedBase?.draft?.slots,accepted.draft?.slots,true);
  const recommendationBefore=recommendationKey(recommendationInput());
  const previousPlanId=activeCreativePlan?.id;
- const previousChoice=JSON.stringify(saved.draft?.catalogChoice||null);
- const previous=JSON.stringify(saved),draftBefore=saved.draft,sourceBefore=JSON.stringify(saved.preferences.buildSource),guideBefore=JSON.stringify(saved.guide?.selection);
+ const prevChoice=saved.draft?.catalogChoice||null;
+ const previous=JSON.stringify(saved),draftBefore=saved.draft,prevSource=saved.preferences.buildSource,prevGuide=saved.guide?.selection;
  saved=rebaseWindowState(base,saved,accepted);savedBase=structuredClone(accepted);stateRevision=Math.max(stateRevision,revision);
  preparations.restore(saved.preparations);slots=saved.draft?.slots||initialSlots();scope=saved.draft?.scope||'party';soloRole=saved.draft?.soloRole||'';style=saved.draft?.style||saved.preferences.style||'fun';activeCreativePlan=saved.draft?.creativePlan||null;
  if(draftBefore?.clientGameId&&draftBefore.clientGameId!==saved.draft?.clientGameId||validPartyCount(draftBefore?.partyCount)&&!validPartyCount(saved.draft?.partyCount))clearSelectionUi();
  if(previousPlanId!==activeCreativePlan?.id&&(activeCreativePlan||lastTaskSelection?.comboId===previousPlanId))lastTaskSelection=null;
- if(previousChoice!==JSON.stringify(saved.draft?.catalogChoice||null)){
+ const nextChoice=saved.draft?.catalogChoice||null;
+ if(prevChoice!==nextChoice&&JSON.stringify(prevChoice)!==JSON.stringify(nextChoice)){
   lastTaskSelection=null;pendingIntentPreparation=null;pendingIntentPlanId='';
   // An open drawer belongs to the old explicit choice. Do not let a later
   // render or click apply it after another window selects a different group.
@@ -748,14 +751,14 @@ function acceptSavedState(accepted,revision,base=savedBase){
  // Configuration edits are already included in saved.preparations. Hydrate
  // open views before rendering; rendering an old drawer must not save its
  // stale defaults over a change accepted from the other window.
- if(viewed&&buildView&&!buildView.snapshotPreview){const currentGuide=saved.guide?.selection,guideChanged=!guideSyncPending&&guideBefore!==JSON.stringify(currentGuide)&&['id','role','mode'].every(field=>currentGuide?.[field]===viewed[field]);const next=guideChanged?currentGuide:saved.preparations.find(value=>preparationIdentity(value)===preparationIdentity(viewed));for(const field of [...CONFIGURATION_FIELDS,'augmentIds','compareIds','ownedAugmentIds'])delete buildView[field];Object.assign(buildView,{conditions:[],coreIndex:0},next||{id:viewed.id,role:viewed.role,mode:viewed.mode,...(viewed.comboId?{comboId:viewed.comboId,creativePlan:viewed.creativePlan}:{})});}
+ if(viewed&&buildView&&!buildView.snapshotPreview){const currentGuide=saved.guide?.selection,guideChanged=!guideSyncPending&&prevGuide!==currentGuide&&JSON.stringify(prevGuide)!==JSON.stringify(currentGuide)&&['id','role','mode'].every(field=>currentGuide?.[field]===viewed[field]);const next=guideChanged?currentGuide:saved.preparations.find(value=>preparationIdentity(value)===preparationIdentity(viewed));for(const field of [...CONFIGURATION_FIELDS,'augmentIds','compareIds','ownedAugmentIds'])delete buildView[field];Object.assign(buildView,{conditions:[],coreIndex:0},next||{id:viewed.id,role:viewed.role,mode:viewed.mode,...(viewed.comboId?{comboId:viewed.comboId,creativePlan:viewed.creativePlan}:{})});}
  if(companionPreview&&!companionPreview.readOnly&&!companionPreview.localReference){
   const next=saved.preparations.find(value=>preparationIdentity(value)===preparationIdentity(companionPreview));
   if(next)companionPreview={...structuredClone(next),readOnly:false};
  }
  if(pendingIntentPreparation){if(pendingIntentPlanId!==(activeCreativePlan?.id||'')){pendingIntentPreparation=null;pendingIntentPlanId='';}else pendingIntentPreparation=preparations.recall(pendingIntentPreparation);}
  if(!guideSyncPending){guideSelection=saved.guide?.selection||null;guideSyncBase=guideSelection;lastGuideSyncKey=guideSelection?buildChoiceKey(guideSelection):'';}
- if(sourceBefore!==JSON.stringify(saved.preferences.buildSource))dataState.selectSource();
+ if(prevSource!==saved.preferences.buildSource&&JSON.stringify(prevSource)!==JSON.stringify(saved.preferences.buildSource))dataState.selectSource();
  if(draftBefore?.clientGameId!==saved.draft?.clientGameId||recommendationBefore!==recommendationKey(recommendationInput())){markResultStale();cancelRecommendation();results=[];offset=0;queueCompanionRecommendation();}
  if(previousStreamer!==(saved.preferences.ongoing?.streamer===true))syncStreamerPreference();
  if(previous!==JSON.stringify(saved)){render();if(buildView)renderBuild();}

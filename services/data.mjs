@@ -56,8 +56,8 @@ export async function collectSnapshot(progress = () => {}, previous = null, {rea
   if (!version) throw new Error('官方版本号不可用');
   let itemSources;
   const readItemSources=patch=>itemSources??=Promise.all([readJSON(`https://raw.communitydragon.org/${patch}/game/items.cdtb.bin.json`,35000),readJSON(`https://raw.communitydragon.org/${patch}/game/zh_cn/data/menu/en_us/lol.stringtable.json`,35000)]);
-  const completeItemModes=(items,patch)=>Object.values(items).some(i=>i.tooltip?.patch===patch)&&Object.values(items).every(i=>hasItemModeTooltip(i,patch));
-  const completeItemDescriptions=(items,patch)=>Object.values(items).some(i=>i.tooltip?.patch===patch)&&Object.values(items).every(i=>hasCurrentItemDescription(i,patch));
+  const completeItemModes=(items,patch)=>{const list=Object.values(items);return list.some(i=>i.tooltip?.patch===patch)&&list.every(i=>hasItemModeTooltip(i,patch));};
+  const completeItemDescriptions=(items,patch)=>{const list=Object.values(items);return list.some(i=>i.tooltip?.patch===patch)&&list.every(i=>hasCurrentItemDescription(i,patch));};
   const checkAge=clock()-Date.parse(previous?.contentCheckedAt||previous?.fetchedAt),recentCheck=Number.isFinite(checkAge)&&checkAge>=0&&checkAge<86400000;
   if(!recheckVersion&&recentCheck&&previous?.version===version&&previous.itemTooltipRevision===1&&previous.contentRevision>=8&&previous.mechanicSourceRevision===1&&previous.champions?.every(c=>hasCurrentCombatStats(c,previous.patch)&&mechanicSourceInput(c,previous.patch)?.version===version)&&previous.augments?.length&&previous.augments.every(a=>a.description)&&previous.sources?.augmentDescriptions){
     // Tencent's names can catch up after Data Dragon has already shipped this
@@ -214,13 +214,30 @@ export function atomicJSON(filename, value, {space=0,mode}={}) {
   pending.finally(()=>{if(writeQueues.get(key)===pending)writeQueues.delete(key);}).catch(()=>{});
   return pending;
 }
+const SNAP_VER_RE=/^\d+\.\d+\.\d+$/;
+const SNAP_HERO_ID_RE=/^[A-Za-z][A-Za-z0-9]+$/;
 export function validSnapshot(d){
- return !!(d&&d.schema===1&&/^\d+\.\d+\.\d+$/.test(d.version)&&d.patch===d.version.split('.').slice(0,2).join('.')&&
-  Array.isArray(d.champions)&&d.champions.length>=150&&new Set(d.champions.map(c=>c.id)).size===d.champions.length&&
-  d.champions.every(c=>/^[A-Za-z][A-Za-z0-9]+$/.test(c.id)&&Number.isInteger(c.key)&&typeof c.name==='string'&&Array.isArray(c.tags))&&
-  (d.contentRevision<8||d.contentRevision===undefined||d.mechanicSourceRevision===1&&d.champions.every(c=>mechanicSourceInput(c,d.patch)?.version===d.version))&&
-  d.items&&typeof d.items==='object'&&Object.keys(d.items).length>=100&&Object.values(d.items).every(i=>Number.isInteger(i.id)&&typeof i.name==='string'&&i.gold&&i.maps&&Array.isArray(i.tags))&&
-  Array.isArray(d.runes)&&d.runes.length===5&&d.runes.every(t=>Number.isInteger(t.id)&&Array.isArray(t.slots)&&t.slots.length===4&&t.slots.every(s=>Array.isArray(s.runes)&&s.runes.length&&s.runes.every(r=>Number.isInteger(r.id)&&typeof r.name==='string')))&&
+ if(!d||d.schema!==1||!SNAP_VER_RE.test(d.version)||d.patch!==d.version.slice(0,d.version.lastIndexOf('.')))return false;
+ const champions=d.champions;
+ if(!Array.isArray(champions)||champions.length<150)return false;
+ const checkMechanics=!(d.contentRevision<8||d.contentRevision===undefined);
+ if(checkMechanics&&d.mechanicSourceRevision!==1)return false;
+ const seenIds=new Set();
+ for(let i=0;i<champions.length;i++){
+  const c=champions[i];
+  if(!c||!SNAP_HERO_ID_RE.test(c.id)||seenIds.has(c.id)||!Number.isInteger(c.key)||typeof c.name!=='string'||!Array.isArray(c.tags))return false;
+  seenIds.add(c.id);
+  if(checkMechanics&&mechanicSourceInput(c,d.patch)?.version!==d.version)return false;
+ }
+ const items=d.items;
+ if(!items||typeof items!=='object')return false;
+ const itemKeys=Object.keys(items);
+ if(itemKeys.length<100)return false;
+ for(let i=0;i<itemKeys.length;i++){
+  const it=items[itemKeys[i]];
+  if(!it||!Number.isInteger(it.id)||typeof it.name!=='string'||!it.gold||!it.maps||!Array.isArray(it.tags))return false;
+ }
+ return !!(Array.isArray(d.runes)&&d.runes.length===5&&d.runes.every(t=>Number.isInteger(t.id)&&Array.isArray(t.slots)&&t.slots.length===4&&t.slots.every(s=>Array.isArray(s.runes)&&s.runes.length&&s.runes.every(r=>Number.isInteger(r.id)&&typeof r.name==='string')))&&
   d.spells?.SummonerFlash?.image?.full&&Array.isArray(d.augments)&&d.augments.every(a=>Number.isInteger(a.id)&&typeof a.name==='string')&&d.sources);
 }
 export async function readValidatedSnapshot(root){

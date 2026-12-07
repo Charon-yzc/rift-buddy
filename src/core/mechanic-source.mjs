@@ -1,6 +1,7 @@
 import {fingerprint,reuseUnchangedJSON} from './content-fingerprint.mjs';
 const hash=/^[a-f0-9]{64}$/,legacyHash=/^[a-f0-9]{16}$/,patchPattern=/^\d+\.\d+$/,heroPattern=/^[A-Za-z][A-Za-z0-9]+$/,versionPattern=/^\d+\.\d+\.\d+$/,twoPartPatchPattern=/^\d{2}\.\d{1,2}$/;
 const arraySome=Array.prototype.some;
+const lookupGetter=Object.prototype.__lookupGetter__;
 const payloadCache=new WeakMap();
 const charUrlCache=new Map();
 const ddragonUrlCache=new Map();
@@ -56,9 +57,42 @@ function versionMatchesPatch(version,patch){
 function validInput(input){
  return !!(input?.schema===1&&input.normalizer===1&&heroPattern.test(input.champion||'')&&patchPattern.test(input.patch||'')&&versionMatchesPatch(input.version,input.patch)&&input.locale==='zh_CN'&&input.character?.algorithm==='canonical-json-sha256-v1'&&hash.test(input.character.sha256||'')&&input.character.url===characterSourceURL(input.patch,input.champion)&&input.dataDragon?.url===dataDragonMechanicURL(input.version)&&legacyHash.test(input.dataDragon.fingerprint||''));
 }
+// Conservative upper bound on JSON.stringify(value).length (each UTF-16 unit
+// expands to at most 6 bytes as \uXXXX). Falls back to Infinity if uncertain.
+function jsonLengthUpperBound(value,depth){
+ if(value===null)return 4;
+ const t=typeof value;
+ if(t==='string')return value.length*6+2;
+ if(t==='number'||t==='boolean')return 32;
+ if(t==='undefined'||t==='function'||t==='symbol')return 4;
+ if(t!=='object'||depth>16)return Infinity;
+ if(Array.isArray(value)){
+  if(Object.getPrototypeOf(value)!==Array.prototype||Object.hasOwn(value,'toJSON'))return Infinity;
+  const len=value.length;
+  let total=2+(len>1?len-1:0);
+  for(let i=0;i<len;i++){
+   if(lookupGetter.call(value,i))return Infinity;
+   total+=jsonLengthUpperBound(value[i],depth+1);
+   if(total>262144)return Infinity;
+  }
+  return total;
+ }
+ if(Object.getPrototypeOf(value)!==Object.prototype||Object.hasOwn(value,'toJSON'))return Infinity;
+ const keys=Object.keys(value),kLen=keys.length;
+ let total=2+(kLen>1?kLen-1:0);
+ for(let i=0;i<kLen;i++){
+  const key=keys[i];
+  if(lookupGetter.call(value,key))return Infinity;
+  total+=key.length*6+3+jsonLengthUpperBound(value[key],depth+1);
+  if(total>262144)return Infinity;
+ }
+ return total;
+}
 function evaluatePayload(payload){
- const json=JSON.stringify(payload);
- if(!json||json.length>262144)return null;
+ if('toJSON' in Array.prototype||jsonLengthUpperBound(payload,0)>262144){
+  const json=JSON.stringify(payload);
+  if(!json||json.length>262144)return null;
+ }
  return fingerprint(payload);
 }
 // Transport/check timestamps are intentionally outside this input. Do not

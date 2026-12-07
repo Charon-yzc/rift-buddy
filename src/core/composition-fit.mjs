@@ -13,7 +13,7 @@ const BUDGETS={
 const MINORITY_DIVISOR={2:.14,3:.2,4:.23,5:.25};
 const clamp=(value,min=0,max=1)=>Math.max(min,Math.min(max,value));
 const round=value=>Math.round(value*10)/10;
-const memberKey=m=>`${m.role}:${m.champion}`;
+const memberKey=m=>m.coopKey||`${m.role}:${m.champion}`;
 const roleSort={bottom:0,jungle:1,mid:2,support:3,top:4};
 const memberOrder=(a,b)=>a.role!==b.role&&a.role in roleSort&&b.role in roleSort?roleSort[a.role]-roleSort[b.role]:memberKey(a).localeCompare(memberKey(b));
 const isTank=p=>p.build==='tank'||p.build==='supportTank';
@@ -82,7 +82,15 @@ function relationship(a,b,graph,details,key=null){
 const mstBestScratch=new Float64Array(8);
 const mstMatrixScratch=new Float64Array(64);
 const mstJoinedScratch=new Int32Array(8);
-const relKeysScratch=new Array(8);
+const relIdsScratch=new Int32Array(8);
+const fallbackRelKeyIds=new WeakMap();
+
+function getRelKeyIds(graph){
+ if(graph.relKeyIds)return graph.relKeyIds;
+ let map=fallbackRelKeyIds.get(graph.fitCache);
+ if(!map){map=new Map();fallbackRelKeyIds.set(graph.fitCache,map);}
+ return map;
+}
 
 function connectionQuality(members,graph,details){
  const n=members.length;
@@ -93,17 +101,40 @@ function connectionQuality(members,graph,details){
  for(let i=0,total=n*n;i<total;i++)matrix[i]=0;
  const pairs=details?[]:null,mechanisms=[];let control=0;
  const useKeys=!details&&Boolean(graph?.fitCache);
- const keys=useKeys?(n<=8?relKeysScratch:new Array(n)):null;
- if(useKeys)for(let i=0;i<n;i++)keys[i]=relationshipKey(members[i]);
- for(let i=0;i<n;i++)for(let j=i+1;j<n;j++){
-  const link=relationship(members[i],members[j],graph,details,useKeys?keys[i]+'|'+keys[j]:null);
-  const q=link.quality;
-  matrix[i*n+j]=q;matrix[j*n+i]=q;
-  if(q>best[i])best[i]=q;
-  if(q>best[j])best[j]=q;
-  if(link.control>control)control=link.control;
-  if(link.mechanism)mechanisms.push(link.mechanism);
-  if(details&&q)pairs.push(link);
+ if(useKeys){
+  const idMap=getRelKeyIds(graph);
+  const ids=n<=8?relIdsScratch:new Int32Array(n);
+  for(let i=0;i<n;i++){
+   const rk=relationshipKey(members[i]);
+   let id=idMap.get(rk);
+   if(id===undefined){id=idMap.size;idMap.set(rk,id);}
+   ids[i]=id;
+  }
+  for(let i=0;i<n;i++){
+   const idA=ids[i],mA=members[i];
+   for(let j=i+1;j<n;j++){
+    const idB=ids[j];
+    const pairKey=idA<16384&&idB<16384?((idA<<14)|idB):(idA*65536+idB);
+    const link=relationship(mA,members[j],graph,false,pairKey);
+    const q=link.quality;
+    matrix[i*n+j]=q;matrix[j*n+i]=q;
+    if(q>best[i])best[i]=q;
+    if(q>best[j])best[j]=q;
+    if(link.control>control)control=link.control;
+    if(link.mechanism)mechanisms.push(link.mechanism);
+   }
+  }
+ }else{
+  for(let i=0;i<n;i++)for(let j=i+1;j<n;j++){
+   const link=relationship(members[i],members[j],graph,details,null);
+   const q=link.quality;
+   matrix[i*n+j]=q;matrix[j*n+i]=q;
+   if(q>best[i])best[i]=q;
+   if(q>best[j])best[j]=q;
+   if(link.control>control)control=link.control;
+   if(link.mechanism)mechanisms.push(link.mechanism);
+   if(details&&q)pairs.push(link);
+  }
  }
  // A maximum spanning tree asks whether everyone can join the partnership.
  // Counting every pair would give a five-person group ten opportunities to

@@ -139,7 +139,7 @@ export function teamAnalysis(slots,champions,context,scoreOnly,catalogMatches,co
    singleProfileBox.cur=p;
    const conv=Boolean(c&&conventionalRole(c,s.role,singleProfileBox));
    singleProfileBox.cur=null;
-   member={champion:s.champion,role:s.role,c,p,roleWeightKey:key,relKey:computeRelationshipKey(s.role,s.champion,p,c),conv};
+   member={champion:s.champion,role:s.role,c,p,roleWeightKey:key,coopKey:s.role+':'+s.champion,relKey:computeRelationshipKey(s.role,s.champion,p,c),conv};
   }else{
    member={...s,c,p,catalogLoadoutId:loadoutId};
   }

@@ -18,7 +18,7 @@ function fullRouteScrollRegion(rect,bounds,scale,expandable){
 
 module.exports=function createHexMicroWindows({root,getState,setState,getPayload,getArea,getGameBounds,getScale,isActive,isQuitting,onHide,onChange,diagnostic,getPreferences=()=>({}),tooltipIdleReleaseMs=15000}){
  const {BrowserWindow,ipcMain,screen}=require('electron'),entries=Object.fromEntries(HEX_WINDOWS.map(kind=>[kind,{win:null,requested:false,ready:false,adjusting:false,expectedBounds:null,last:'',timer:null,payload:null,layout:'full',view:0,regions:[],lastIgnore:true,lastPointer:null}]));
- let everShown=false,suspended=true,placementWrites=Promise.resolve(),placementEpoch=0,resetting=0,tooltip=null,tooltipLoaded=null,tooltipReleaseTimer=null,hoverSerial=0,tipKey='',tipKind=null,pointerTimer=null;
+ let everShown=false,suspended=true,placementWrites=Promise.resolve(),placementEpoch=0,resetting=0,tooltip=null,tooltipLoaded=null,tooltipPaint=Promise.resolve(false),tooltipReleaseTimer=null,hoverSerial=0,tipKey='',tipKind=null,pointerTimer=null;
  let routeSession=null,expanded=false,pinned=[],tipContent=null;
  const active=()=>isActive();
  const enabled=kind=>kind==='economy'?getPreferences().guideEconomy!==false:getPreferences().guideHexRoutes!==false&&getState()?.selection?.mode==='hex';
@@ -32,10 +32,10 @@ module.exports=function createHexMicroWindows({root,getState,setState,getPayload
   const idle=tooltip;
   tooltipReleaseTimer=setTimeout(()=>{
    tooltipReleaseTimer=null;
-   if(tipKind===null&&tooltip===idle){
-    tooltip=null;tooltipLoaded=null;
-    if(!idle.isDestroyed())idle.destroy();
-   }
+   if(tipKind!==null||tooltip!==idle)return;
+   if(active()&&visible()){scheduleTooltipRelease();return;}
+   tooltip=null;tooltipLoaded=null;
+   if(!idle.isDestroyed())idle.destroy();
   },tooltipIdleReleaseMs);
   tooltipReleaseTimer.unref?.();
  }
@@ -58,7 +58,7 @@ module.exports=function createHexMicroWindows({root,getState,setState,getPayload
   if(content.pending)return content.pending;
   const {kind,title,text,source,pointer,serial}=content,e=entries[kind];
   const current=()=>serial===hoverSerial&&tooltip===win&&!win.isDestroyed()&&active()&&enabled(kind)&&!!e?.requested&&!!e?.payload&&windowVisible(e);
-  content.pending=(async()=>{
+  const task=tooltipPaint.catch(()=>false).then(async()=>{
    await tooltipLoaded;
    for(let attempt=0;attempt<3&&current();attempt++){
     const presentation=e.payload.presentation;
@@ -92,15 +92,17 @@ module.exports=function createHexMicroWindows({root,getState,setState,getPayload
    }
    if(serial===hoverSerial)hideTooltip();
    return false;
-  })().catch(()=>{if(serial===hoverSerial)hideTooltip();return false;}).finally(()=>{content.pending=null;});
-  return content.pending;
+  }).catch(()=>{if(serial===hoverSerial)hideTooltip();return false;}).finally(()=>{content.pending=null;});
+  content.pending=task;
+  tooltipPaint=task;
+  return task;
  }
  function resetPointer(e){
   if(!e.lastIgnore&&e.win&&!e.win.isDestroyed())e.win.setIgnoreMouseEvents(true,{forward:true});
   e.lastIgnore=true;e.lastPointer=null;
  }
  function hideWindow(e){if(windowVisible(e))e.win.hide();resetPointer(e);}
- function fit(kind,keepTooltip=false){const e=entries[kind];if(!e.win||e.win.isDestroyed()||e.timer)return;const b=hexMicroPlacement(kind,getState()?.hexWindows?.[kind],getArea(),getGameBounds(),getScale(),e.payload?.routes,e.payload?.expanded,e.layout),old=e.win.getBounds();e.expectedBounds=b;if(['x','y','width','height'].some(k=>Math.abs(old[k]-b[k])>2)){if(tipKind===kind&&!keepTooltip)hideTooltip();const resized=old.width!==b.width||old.height!==b.height;if(resized)e.regions=[];e.adjusting=true;e.win.setBounds(b);e.adjusting=false;if(resized)e.win.webContents.send('hex-micro-measure');}}
+ function fit(kind,keepTooltip=false){const e=entries[kind];if(!e.win||e.win.isDestroyed()||e.timer)return;const b=hexMicroPlacement(kind,getState()?.hexWindows?.[kind],getArea(),getGameBounds(),getScale(),e.payload?.routes,e.payload?.expanded,e.layout),old=e.win.getBounds();e.expectedBounds=b;if(['x','y','width','height'].some(k=>Math.abs(old[k]-b[k])>2)){if(tipKind===kind&&!keepTooltip){hideTooltip();e.lastPointer=null;}const resized=old.width!==b.width||old.height!==b.height;if(resized)e.regions=[];e.adjusting=true;e.win.setBounds(b);e.adjusting=false;if(resized)e.win.webContents.send('hex-micro-measure');}}
  function remember(kind){const e=entries[kind];clearTimeout(e.timer);e.timer=null;if(resetting||!e.win||e.win.isDestroyed()||!getState())return;const epoch=placementEpoch,offset=hexMicroOffset(e.win.getBounds(),getArea(),getGameBounds());
   e.expectedBounds=e.win.getBounds();
   placementWrites=placementWrites.then(async()=>{if(epoch!==placementEpoch)return;const state=getState();if(!state)return;await setState({...state,hexWindows:{...state.hexWindows,[kind]:offset}},state);onChange();}).catch(error=>diagnostic('hex micro placement not saved '+error.message));return placementWrites;
@@ -145,7 +147,7 @@ module.exports=function createHexMicroWindows({root,getState,setState,getPayload
   const url=pathToFileURL(path.join(root,'src/hex-micro.html')).href;win.webContents.on('will-navigate',(event,next)=>{if(next!==url)event.preventDefault();});
   win.once('ready-to-show',()=>{if(e.win!==win||win.isDestroyed())return;e.ready=true;if(!suspended&&active()&&enabled(kind)&&e.payload?.active&&e.requested&&!e.peek.active())win.showInactive();publish();win.webContents.send('hex-micro-measure');});
   win.on('show',syncPointerTimer);
-  win.on('hide',()=>{if(e.win===win){resetPointer(e);syncPointerTimer();}});
+  win.on('hide',()=>{if(e.win===win){resetPointer(e);syncPointerTimer();if(!visible())scheduleTooltipRelease();}});
   win.on('move',()=>{if(e.adjusting||resetting||!e.ready)return;const bounds=win.getBounds();if(e.expectedBounds&&['x','y'].every(key=>Math.abs(bounds[key]-e.expectedBounds[key])<=2))return;if(tipKind===kind)hideTooltip();clearTimeout(e.timer);e.timer=setTimeout(()=>remember(kind),350);});
   win.on('close',event=>{if(!isQuitting()){event.preventDefault();close(kind);}});
   win.on('closed',()=>{clearTimeout(e.timer);e.timer=null;e.peek.unfold();e.win=null;e.ready=false;e.last='';e.regions=[];resetPointer(e);hideTooltip();syncPointerTimer();});win.loadFile(path.join(root,'src/hex-micro.html'));
@@ -214,8 +216,13 @@ module.exports=function createHexMicroWindows({root,getState,setState,getPayload
   }
   const r=input.rect,b=e.win.getBounds();if(!r||!['x','y','width','height'].every(k=>Number.isFinite(r[k]))||r.x<0||r.y<0||r.width<1||r.height<1||r.x+r.width>b.width+1||r.y+r.height>b.height+1)return false;
   const identity=JSON.stringify([kind,p.context,input.kind,input.route,input.side,input.index,input.id]);
-  const key=JSON.stringify([identity,name,brief,r]);if(key===tipKey)return true;
-  if(tipContent?.identity===identity)hoverSerial++;else hideTooltip();
+  const key=JSON.stringify([identity,name,brief,r]);
+  if(key===tipKey){
+   if(tipContent?.pending)return await tipContent.pending;
+   if(tooltip&&!tooltip.isDestroyed()&&tooltip.isVisible())return true;
+  }
+  if(tipKind&&tipKind!==kind)hideTooltip();
+  else hoverSerial++;
   cancelTooltipRelease();tipKey=key;tipKind=kind;
   try{
    const win=tooltip&&!tooltip.isDestroyed()?tooltip:createTooltip();

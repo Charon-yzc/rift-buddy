@@ -1,6 +1,7 @@
 import {escape as e,button,portrait,formatNumber} from './ui.mjs';
 import {RANK_TIER_SHORT} from './core/rank-display.mjs';
 import {championIndex} from './core/client-dictionary.mjs';
+import {reuseUnchangedData} from './core/content-fingerprint.mjs';
 
 export function matchHistoryToolsView(tab,{streamer=false,note='',data=null,masteryQuery=tab.masteryQuery||''}={}){
  if(streamer){tab=privateHistoryToolbarTab(tab);masteryQuery='';}
@@ -93,8 +94,82 @@ const NON_PRIMARY_PLAYER_NAMES=new Set(['summonerName','riotId','gameName','tagL
 const ERROR_KEY_RE=/error$/i;
 const NOTICE_KEY_RE=/notice$/i;
 
-function createHistoryPrivacyCleaner(state){
- const identities=new Map(),labels=new Map();let index=0;
+function isErrorKey(key){
+ const len=key.length;
+ return len>=5&&(key.charCodeAt(len-1)|32)===114&&ERROR_KEY_RE.test(key);
+}
+function isNoticeKey(key){
+ const len=key.length;
+ return len>=6&&(key.charCodeAt(len-1)|32)===101&&NOTICE_KEY_RE.test(key);
+}
+
+let lastSession=null;
+
+function verifySameSpine(state,prev){
+ const {playerSnap,ruleSnap}=prev;
+ const pLen=playerSnap.length,rLen=ruleSnap.length;
+ let pPos=0,rPos=0;
+ const checkPlayer=v=>{
+  if(!v)return true;
+  if(pPos>=pLen||v.puuid!==playerSnap[pPos]||v.name!==playerSnap[pPos+1]||v.summonerName!==playerSnap[pPos+2]||v.riotId!==playerSnap[pPos+3]||v.gameName!==playerSnap[pPos+4]||v.tagLine!==playerSnap[pPos+5])return false;
+  pPos+=6;
+  return true;
+ };
+ const checkGame=g=>{
+  if(!g)return true;
+  if(!checkPlayer(g.self))return false;
+  const parts=g.participants;
+  if(parts)for(let i=0;i<parts.length;i++)if(!checkPlayer(parts[i]))return false;
+  return true;
+ };
+ const sr=state.searchResults;
+ if(sr)for(let i=0;i<sr.length;i++)if(!checkPlayer(sr[i]))return false;
+ const tabs=state.tabs;
+ if(tabs){
+  for(let ti=0;ti<tabs.length;ti++){
+   const tab=tabs[ti];
+   if(!checkPlayer(tab.page?.player))return false;
+   const games=tab.page?.games;
+   if(games)for(let gi=0;gi<games.length;gi++)if(!checkGame(games[gi]))return false;
+   const details=tab.details;
+   if(details){
+    const dKeys=Object.keys(details);
+    for(let di=0;di<dKeys.length;di++)if(!checkGame(details[dKeys[di]]?.game))return false;
+   }
+  }
+  if(pPos!==pLen)return false;
+  let visited=null;
+  const checkFilter=node=>{
+   if(!node||typeof node!=='object')return true;
+   if(visited?.has(node))return true;
+   (visited??=new WeakSet()).add(node);
+   if(typeof node.player==='string'){if(rPos>=rLen||ruleSnap[rPos++]!==node.player)return false;}
+   if(node.field==='player'&&typeof node.value==='string'){if(rPos>=rLen||ruleSnap[rPos++]!==node.value)return false;}
+   if(Array.isArray(node.children))for(let i=0;i<node.children.length;i++)if(!checkFilter(node.children[i]))return false;
+   if(node.child&&!checkFilter(node.child))return false;
+   return true;
+  };
+  for(let ti=0;ti<tabs.length;ti++){
+   const tab=tabs[ti];
+   const rules=tab.filter?.advanced?.rules;
+   if(rules)for(let i=0;i<rules.length;i++)if(!checkFilter(rules[i]))return false;
+   if(tab.filter?.advanced?.tree&&!checkFilter(tab.filter.advanced.tree))return false;
+   const presets=tab.filterPresets;
+   if(presets){
+    for(let pi=0;pi<presets.length;pi++){
+     const pRules=presets[pi].filter?.advanced?.rules;
+     if(pRules)for(let ri=0;ri<pRules.length;ri++)if(!checkFilter(pRules[ri]))return false;
+     if(presets[pi].filter?.advanced?.tree&&!checkFilter(presets[pi].filter.advanced.tree))return false;
+    }
+   }
+  }
+ }
+ return pPos===pLen&&rPos===rLen;
+}
+
+function getHistoryPrivacySession(state){
+ if(lastSession&&verifySameSpine(state,lastSession))return lastSession;
+ const identities=new Map(),labels=new Map(),playerSnap=[],ruleSnap=[];let index=0;
  const identity=(id,name)=>{
   const label=identities.get(id)||identities.get(name)||'玩家 '+(++index);
   if(id)identities.set(id,label);
@@ -109,6 +184,7 @@ function createHistoryPrivacyCleaner(state){
  };
  const player=value=>{
   if(!value)return;
+  playerSnap.push(value.puuid,value.name,value.summonerName,value.riotId,value.gameName,value.tagLine);
   let first='',hasAny=false;
   for(let i=0;i<playerNames.length;i++){
    const n=value[playerNames[i]];
@@ -152,8 +228,8 @@ function createHistoryPrivacyCleaner(state){
  const prepareFilter=node=>{
   if(!node||typeof node!=='object'||visited.has(node))return;
   visited.add(node);
-  if(typeof node.player==='string')identity(node.player,'');
-  if(node.field==='player'&&typeof node.value==='string')identity(node.value,'');
+  if(typeof node.player==='string'){ruleSnap.push(node.player);identity(node.player,'');}
+  if(node.field==='player'&&typeof node.value==='string'){ruleSnap.push(node.value);identity(node.value,'');}
   if(Array.isArray(node.children))for(let i=0;i<node.children.length;i++)prepareFilter(node.children[i]);
   if(node.child)prepareFilter(node.child);
  };
@@ -173,8 +249,8 @@ function createHistoryPrivacyCleaner(state){
    }
   }
  }
- const replacements=[...labels].sort((a,b)=>b[0].length-a[0].length),repLen=replacements.length,cache=new WeakMap();
- // 8 KB 2-gram prefix bitset + single-char set to reject strings that cannot contain any player label in O(|s|) with zero false negatives.
+
+ const replacements=[...labels].sort((a,b)=>b[0].length-a[0].length),repLen=replacements.length;
  const bigramBits=repLen>0?new Uint32Array(2048):null;
  let singleCharSet=null;
  for(let i=0;i<repLen;i++){
@@ -214,94 +290,151 @@ function createHistoryPrivacyCleaner(state){
   if(genericStringCache.size<4096)genericStringCache.set(raw,out);
   return out;
  }
- function clean(value,key='',parent=null){
-  if(typeof value==='string'){
-   if(CLEAR_KEYS.has(key))return '';
-   if(ENUM_SAFE_KEYS.has(key)||(key==='value'&&ENUM_SAFE_KEYS.has(parent?.field)))return value;
-   if(key==='name'){
-    if(parent?.filter)return '筛选预设';
-    const mapped=identities.get(value);
-    if(mapped!==undefined)return mapped;
-   }else if(NON_PRIMARY_PLAYER_NAMES.has(key)){
-    return value?(identities.get(parent?.puuid)||identities.get(value)||'玩家'):'';
-   }else if(key==='player'||(key==='value'&&parent?.field==='player')){
-    return identities.get(value)||'玩家';
-   }else if(ERROR_KEY_RE.test(key)){
-    return value?'读取失败，请检查连接后重试':'';
-   }else if(NOTICE_KEY_RE.test(key)){
-    return value?'部分资料读取受限，请以实际返回数据为准':'';
+
+ function createRunCleaner(){
+  const cache=new WeakMap();
+  function clean(value,key='',parent=null){
+   if(typeof value==='string'){
+    if(!value)return '';
+    if(CLEAR_KEYS.has(key))return '';
+    if(ENUM_SAFE_KEYS.has(key)||(key==='value'&&ENUM_SAFE_KEYS.has(parent?.field)))return value;
+    if(key==='name'){
+     if(parent?.filter)return '筛选预设';
+     const mapped=identities.get(value);
+     if(mapped!==undefined)return mapped;
+    }else if(NON_PRIMARY_PLAYER_NAMES.has(key)){
+     return identities.get(parent?.puuid)||identities.get(value)||'玩家';
+    }else if(key==='player'||(key==='value'&&parent?.field==='player')){
+     return identities.get(value)||'玩家';
+    }else if(isErrorKey(key)){
+     return '读取失败，请检查连接后重试';
+    }else if(isNoticeKey(key)){
+     return '部分资料读取受限，请以实际返回数据为准';
+    }
+    return replaceLabels(value);
    }
-   return replaceLabels(value);
-  }
-  if(!value||typeof value!=='object')return value;
-  const cached=cache.get(value);
-  if(cached!==undefined)return cached;
-  if(Array.isArray(value)){
-   const len=value.length;
-   if(!len){cache.set(value,value);return value;}
-   // Fast pre-scan: scalar number/boolean/null arrays (e.g. items, spells, runes, augments) never contain strings or sub-objects.
+   if(!value||typeof value!=='object')return value;
+   const cached=cache.get(value);
+   if(cached!==undefined)return cached;
+   if(Array.isArray(value)){
+    const len=value.length;
+    if(!len){cache.set(value,value);return value;}
+    let allNonStringPrimitives=true;
+    for(let i=0;i<len;i++){
+     const item=value[i];
+     if(item!==null&&(typeof item==='string'||typeof item==='object')){allNonStringPrimitives=false;break;}
+    }
+    if(allNonStringPrimitives){cache.set(value,value);return value;}
+    const copy=new Array(len);
+    cache.set(value,copy);
+    let changed=false;
+    for(let i=0;i<len;i++){
+     const child=value[i],cleaned=typeof child==='string'?replaceLabels(child):clean(child,'',value);
+     copy[i]=cleaned;
+     if(cleaned!==child)changed=true;
+    }
+    if(!changed){cache.set(value,value);return value;}
+    return copy;
+   }
+   const proto=Object.getPrototypeOf(value);
+   if(proto!==Object.prototype&&proto!==null)return value;
+   const keys=Object.keys(value),kLen=keys.length;
+   if(!kLen){cache.set(value,value);return value;}
    let allNonStringPrimitives=true;
-   for(let i=0;i<len;i++){
-    const item=value[i];
-    if(item!==null&&(typeof item==='string'||typeof item==='object')){allNonStringPrimitives=false;break;}
+   for(let i=0;i<kLen;i++){
+    const child=value[keys[i]];
+    if(child!==null&&(typeof child==='string'||typeof child==='object')){allNonStringPrimitives=false;break;}
    }
    if(allNonStringPrimitives){cache.set(value,value);return value;}
-   const copy=new Array(len);
+   const copy=proto===null?Object.assign(Object.create(null),value):{...value};
    cache.set(value,copy);
    let changed=false;
-   for(let i=0;i<len;i++){
-    const child=value[i],cleaned=typeof child==='string'?replaceLabels(child):clean(child,'',value);
-    copy[i]=cleaned;
-    if(cleaned!==child)changed=true;
+   for(let i=0;i<kLen;i++){
+    const childKey=keys[i],child=value[childKey];
+    if(child===null||(typeof child!=='string'&&typeof child!=='object'))continue;
+    const cleaned=clean(child,childKey,value);
+    if(cleaned!==child){
+     copy[childKey]=cleaned;
+     changed=true;
+    }
    }
    if(!changed){cache.set(value,value);return value;}
    return copy;
   }
-  const proto=Object.getPrototypeOf(value);
-  if(proto!==Object.prototype&&proto!==null)return value;
-  // Pure numeric/boolean/null dictionaries (such as publicStats with 195 scalar stats) contain zero strings/objects.
-  const keys=Object.keys(value),kLen=keys.length;
-  if(!kLen){cache.set(value,value);return value;}
-  let allNonStringPrimitives=true;
-  for(let i=0;i<kLen;i++){
-   const child=value[keys[i]];
-   if(child!==null&&(typeof child==='string'||typeof child==='object')){allNonStringPrimitives=false;break;}
-  }
-  if(allNonStringPrimitives){cache.set(value,value);return value;}
-  const copy={};
-  cache.set(value,copy);
-  let changed=false;
-  for(let i=0;i<kLen;i++){
-   const childKey=keys[i],child=value[childKey],cleaned=clean(child,childKey,value);
-   copy[childKey]=cleaned;
-   if(cleaned!==child)changed=true;
-  }
-  if(!changed){cache.set(value,value);return value;}
-  return copy;
+  return clean;
  }
- return clean;
+
+ const session={
+  playerSnap,
+  ruleSnap,
+  createRunCleaner,
+  subtreeCache:new WeakMap(),
+  cleanSubtree(node){
+   if(!node||typeof node!=='object')return node;
+   return reuseUnchangedData(session.subtreeCache,node,node,()=>createRunCleaner()(node));
+  },
+ };
+ lastSession=session;
+ return session;
+}
+
+function cleanTabWithSession(tab,session,runClean){
+ if(!tab||typeof tab!=='object')return tab;
+ const hasCachedSubtree=Boolean(tab.profile||tab.challenges);
+ if(!hasCachedSubtree)return runClean(tab);
+ const profile=tab.profile?session.cleanSubtree(tab.profile):tab.profile;
+ const challenges=tab.challenges?session.cleanSubtree(tab.challenges):tab.challenges;
+ const stripped={...tab,profile:null,challenges:null};
+ const cleaned=runClean(stripped);
+ if(Object.hasOwn(tab,'profile'))cleaned.profile=profile;else delete cleaned.profile;
+ if(Object.hasOwn(tab,'challenges'))cleaned.challenges=challenges;else delete cleaned.challenges;
+ return cleaned;
 }
 
 function privateHistoryToolbarTab(tab){
- // Collect exact player identities/labels across the tab so replacement aliases remain 100% identical,
- // then clean only the toolbar-consumed fields without cloning hundreds of loaded games and details.
- const clean=createHistoryPrivacyCleaner({streamer:true,tabs:[tab]});
+ const session=getHistoryPrivacySession({streamer:true,tabs:[tab]});
+ const runClean=session.createRunCleaner();
  const toolbarSlice={
   filter:tab.filter,
   loading:tab.loading,
   analysisLoading:tab.analysisLoading,
   analysisError:tab.analysisError,
   page:tab.page?{player:tab.page.player?{privacy:tab.page.player.privacy}:null}:null,
-  profile:tab.profile,
+  profile:tab.profile?session.cleanSubtree(tab.profile):tab.profile,
   challengesLoading:tab.challengesLoading,
   challengesError:tab.challengesError,
-  challenges:tab.challenges,
+  challenges:tab.challenges?session.cleanSubtree(tab.challenges):tab.challenges,
  };
- return clean(toolbarSlice);
+ const cleaned=runClean({...toolbarSlice,profile:null,challenges:null});
+ cleaned.profile=toolbarSlice.profile;
+ cleaned.challenges=toolbarSlice.challenges;
+ return cleaned;
+}
+
+export function privateHistoryTab(state,tabId=state?.current??state?.activeId){
+ const rawTab=state?.tabs?.find(t=>t.id===tabId);
+ if(!rawTab||!state?.streamer)return rawTab;
+ const session=getHistoryPrivacySession(state);
+ return cleanTabWithSession(rawTab,session,session.createRunCleaner());
+}
+
+export function privateHistoryGame(state,id,tabId=state?.current??state?.activeId){
+ const rawTab=state?.tabs?.find(t=>t.id===tabId)||state?.tabs?.[0];
+ if(!rawTab)return undefined;
+ const key=String(id??''),num=Number(id);
+ const rawGame=rawTab.details?.[id]?.game??rawTab.details?.[key]?.game??rawTab.page?.games?.find(g=>g?.id===num||String(g?.id??'')===key);
+ if(!rawGame||!state?.streamer)return rawGame;
+ const session=getHistoryPrivacySession(state);
+ return session.createRunCleaner()(rawGame);
 }
 
 export function privateHistoryState(state){
  if(!state.streamer)return state;
- const clean=createHistoryPrivacyCleaner(state);
- return clean(state);
+ const session=getHistoryPrivacySession(state);
+ const runClean=session.createRunCleaner();
+ if(!Array.isArray(state.tabs)||!state.tabs.length)return runClean(state);
+ const cleanedTabs=state.tabs.map(tab=>cleanTabWithSession(tab,session,runClean));
+ const cleanedRoot=runClean({...state,tabs:null});
+ cleanedRoot.tabs=cleanedTabs;
+ return cleanedRoot;
 }

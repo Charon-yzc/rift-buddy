@@ -458,7 +458,7 @@ function createOrderedRecommendationStream({slots,champions,style='fun',excluded
  // has been withdrawn. Such text cannot return through recommendation hints.
  const currentPatch=patch||champions[0]?.combatStatsSource?.patch;
  const catalogLinks=linkReviewContext?.baseKind==='installed'&&currentPatch===RULES_PATCH?CROSS_SYNERGIES:reviewedCatalogLinks(RULE_CATALOG,{...linkReviewContext,patch:currentPatch});
- if(!deferred&&scoreSource.snapshot===undefined&&scoreSource.owner===champions&&publicScoreSnapshots.has(champions)&&draftTargets(slots,scope).length>=2){
+ if(!deferred&&scoreSource.snapshot===undefined&&scoreSource.owner===champions&&(publicScoreSnapshots.has(champions)||champions.length>=30&&(!heroPool?.length||poolMode==='prefer'||heroPool.length>=16))&&draftTargets(slots,scope).length>=2){
   scoreSource.snapshot=publicScoreSnapshot(champions,null);
  }
  const directVerified=Boolean(!deferred&&scoreSource.snapshot&&scoreSource.owner===champions);

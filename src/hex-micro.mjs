@@ -14,8 +14,9 @@ function render(value){state=value;if(value?.presentation)applyPresentation(valu
  const keepHover=value?.kind==='economy'&&sameContext&&painted?.equipment?.available&&value.equipment?.available;
  const resizedHover=value?.presentation&&painted?.presentation?.textScale!==value.presentation.textScale&&
   painted?.active&&value.active&&sameSession&&sameLayout&&painted.context===value.context;
+ let resetHover=false;
  if(!keepHover&&!resizedHover&&(!sameContext||painted?.view!==value?.view||painted?.equipment?.available!==value?.equipment?.available)){
-  hoverKey='';api.hover(null).catch(()=>{});
+  hoverKey='';resetHover=true;api.hover(null).catch(()=>{});
  }
  painted=value;
  if(!value?.active){if(!sameContext)root.innerHTML='';return;}
@@ -26,7 +27,7 @@ function render(value){state=value;if(value?.presentation)applyPresentation(valu
   const line=document.querySelector('[data-action="line"]');line.textContent=collapsed?'▣':'▁';line.title=value.kind==='routes'?(collapsed?'展开配置':'只显示首套配置'):(collapsed?'恢复完整小窗':'收成一行');line.setAttribute('aria-label',line.title);line.setAttribute('aria-pressed',String(collapsed));
  }
  const markup=collapsed?hexMicroLineView(value,image):value.kind==='economy'?hexEconomyView(value.equipment,image):value.routes?.length?hexMicroRoutesView(value.routes,image,{expanded:value.expanded}):`<div class="hex-micro-pending hud-surface" data-micro-pending="true" aria-label="${e(value.pending)}">${image('champion',value.hero?.id,value.hero?.name)}<span aria-hidden="true">—</span></div>`;
- if(sameContext&&markup===lastMarkup){if(value.view!==lastReportedView)scheduleRegions();return;}
+ if(sameContext&&markup===lastMarkup){if(value.view!==lastReportedView||(resetHover&&pointer))scheduleRegions();return;}
  const previous=sameSession&&sameLayout?root.querySelector('.hex-micro-route-list,.hex-micro-recipe'):null,scroll={top:previous?.scrollTop||0,left:previous?.scrollLeft||0};
  root.innerHTML=markup;lastMarkup=markup;
  const list=root.querySelector('.hex-micro-route-list,.hex-micro-recipe');if(list){list.scrollTop=scroll.top;list.scrollLeft=scroll.left;}scheduleRegions();
@@ -70,8 +71,9 @@ document.addEventListener('click',event=>{const control=event.target.closest('[d
  if(control.dataset.action==='pin'){const list=root.querySelector('.hex-micro-route-list');if(list){list.scrollTop=0;list.scrollLeft=0;}}api.control(control.dataset.action,{context:state?.context,view:state?.view,id:control.dataset.id}).catch(()=>{});
 });
 document.addEventListener('keydown',event=>{if(event.key==='Escape'){pointer=null;api.control('tooltip-hide').catch(()=>{});}});
+const HOVER_SELECTOR='[data-micro-id],[data-micro-hint],[data-micro-pending],.hex-route-caption';
 function updateHover(point,allowRetry=true){
- const target=point?document.elementFromPoint(point.x,point.y)?.closest('[data-micro-id],[data-micro-hint],[data-micro-pending],.hex-route-caption'):null;
+ const target=point?document.elementFromPoint(point.x,point.y)?.closest(HOVER_SELECTOR):null;
  let input=null,price;
  if(target&&state?.active){
   if(state.kind==='economy'){
@@ -87,6 +89,11 @@ function updateHover(point,allowRetry=true){
   const x=Math.max(r.left,viewport?.left??0,0),y=Math.max(r.top,viewport?.top??0,0);
   const width=Math.min(r.right,viewport?.right??innerWidth,innerWidth)-x,height=Math.min(r.bottom,viewport?.bottom??innerHeight,innerHeight)-y;
   input=input&&width>=1&&height>=1?{...input,context:state.context,rect:{x,y,width,height}}:null;
+ }
+ if(!input&&point&&state?.active&&allowRetry){
+  requestAnimationFrame(()=>{
+   if(pointer===point&&document.elementFromPoint(pointer.x,pointer.y)?.closest(HOVER_SELECTOR)){hoverKey='';updateHover(pointer,false);}
+  });
  }
  const key=JSON.stringify([input,price]);
  if(key===hoverKey)return;

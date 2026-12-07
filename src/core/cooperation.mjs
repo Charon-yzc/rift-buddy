@@ -13,7 +13,7 @@ export const COOPERATION_PATCH='16.20';
 export const COOPERATION_REVIEWED_AT='2026-10-09';
 export const COOPERATION_PAIR_CHAMPIONS=new Set(COOPERATION_PAIRS.flatMap(row=>[row[0],row[1]]));
 const pairKey=(a,b)=>a<b?a+':'+b:b+':'+a;
-const key=m=>m.role+':'+m.champion;
+const key=m=>m.coopKey||(m.role+':'+m.champion);
 const roleOrder={top:0,jungle:1,mid:2,bottom:3,support:4};
 const slowSetup={Ashe:'普攻或 W 的减速',Trundle:'E 柱子附近的减速',Karma:'Q 的减速',Lux:'Q 的禁锢',Morgana:'Q 的禁锢',Zyra:'E 的禁锢'};
 const CONCUSSIVE_BUILDS=new Set(['crit','onhit','meleeCrit','fighter','jhin','ezreal','senna']);
@@ -66,10 +66,11 @@ export function createCooperationGraph(champions,{links=CROSS_SYNERGIES,patch=RU
   const pk=pairKey(a,b);
   legacy.set(pk,{id:'catalog:'+pk,family:'catalog',name:'已整理两两联动',a,b,step:text,condition:'双方实际具备对应技能与接近条件后再衔接。',failure:'原说明没有确认当前技能可用或对手站位；关键技能落空就停止强接。',patch,reviewedAt,current:false,tempo:'teamfight',sourceUrls:[]});
  }
- const reviews=new Map(),isCurrent=id=>{if(!reviews.has(id))reviews.set(id,mechanicReview(byId.get(id),currentPatch));return reviews.get(id)==='current';};
- const prof=m=>{const k=m.roleWeightKey?`${m.role}:${m.champion}`:key(m);let p=profiles.get(k);if(p===undefined){const value=profile(byId.get(m.champion),m.role);p={...value,reviewed:value.reviewed&&isCurrent(m.champion),reviewState:reviews.get(m.champion)};profiles.set(k,p);}return p;};
+ const reviews=new Map(),isCurrent=id=>{let r=reviews.get(id);if(r===undefined){r=mechanicReview(byId.get(id),currentPatch);reviews.set(id,r);}return r==='current';};
+ const prof=m=>{const k=key(m);let p=profiles.get(k);if(p===undefined){const value=profile(byId.get(m.champion),m.role);p={...value,reviewed:value.reviewed&&isCurrent(m.champion),reviewState:reviews.get(m.champion)};profiles.set(k,p);}return p;};
  const edge=(a,b)=>{
-  const ak=key(a),bk=key(b),known=cache.get(ak);if(known!==undefined&&known.has(bk))return known.get(bk);
+  const ak=key(a),bk=key(b),known=cache.get(ak);
+  if(known!==undefined){const hit=known.get(bk);if(hit!==undefined)return hit;}
   if(a.champion===b.champion||!byId.has(a.champion)||!byId.has(b.champion))return null;
   // An undirected lookup must not let its first caller choose the saved
   // family/third-member anchor. Authored a->b skill direction stays intact.
@@ -103,8 +104,8 @@ export function createCooperationGraph(champions,{links=CROSS_SYNERGIES,patch=RU
   let mapB=cache.get(bk);if(!mapB){mapB=new Map();cache.set(bk,mapB);}
   mapA.set(bk,found);mapB.set(ak,found);cachedPairs++;return found;
  };
- const skills=createSkillCooperation(byId,{isCurrent,cacheLimit}),fitCache=new Map(),mechanics=createCompositionMechanics(byId,currentPatch);
- return {edge,profile:prof,byId,currentPatch,skills,mechanics,fitCache,clearCaches(){cache.clear();cachedPairs=0;profiles.clear();reviews.clear();skills.clearCache();mechanics.clear();fitCache.clear();}};
+ const skills=createSkillCooperation(byId,{isCurrent,cacheLimit}),fitCache=new Map(),relKeyIds=new Map(),mechanics=createCompositionMechanics(byId,currentPatch);
+ return {edge,profile:prof,byId,currentPatch,skills,mechanics,fitCache,relKeyIds,clearCaches(){cache.clear();cachedPairs=0;profiles.clear();reviews.clear();skills.clearCache();mechanics.clear();fitCache.clear();relKeyIds.clear();}};
 }
 
 function connectedEdges(members,graph,pairs=null){
