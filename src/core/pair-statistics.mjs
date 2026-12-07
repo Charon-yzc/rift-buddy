@@ -92,10 +92,10 @@ export function createPairStatisticsIndex(snapshot,champions,{source=DEFAULT_BUI
     const identity=nodeA<nodeB?nodeA*stride+nodeB:nodeB*stride+nodeA;
     const prior=records.get(identity);
     if(prior){
-     const cmp=prior.patch===valuePatch?0:patchOrder(valuePatch,prior.patch);
      // Opposite directions overlap. Keep one observation; never add their games.
-     if(cmp<0)continue;
-     if(cmp===0){
+     if(prior.patch!==valuePatch){
+      if(patchOrder(valuePatch,prior.patch)<=0)continue;
+     }else{
       const priorGames=prior.pair.games;
       if(pair.games<priorGames)continue;
       if(pair.games===priorGames){

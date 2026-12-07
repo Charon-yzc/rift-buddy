@@ -277,10 +277,33 @@ test('relay/node-server allows immediate same-nick reconnect when prior socket i
  assert.equal(aliceNew.closedWith, null, 'Replacement socket must not be rejected with 4003');
  assert.equal(JSON.parse(aliceNew.sent[0]).kind, 'welcome');
 
- // Late close of aliceOld must NOT broadcast a bogus leave for Alice
+ // Late close of aliceOld must NOT broadcast a bogus leave for Alice,
+ // while the valid reconnect emits leave(old) before join(new) matching Worker parity.
+ const events = observer.sent.map(msg => JSON.parse(msg));
+ assert.deepEqual(events.map(e => [e.kind, e.from || e.nick]), [['leave', 'Alice'], ['join', 'Alice']]);
  observer.sent.length = 0;
  aliceOld.emit('close');
  assert.equal(observer.sent.some(msg => JSON.parse(msg).kind === 'leave'), false);
+
+ // 2b. Wrong PIN must never clear pinHash or evict a sole CLOSING member
+ const pinRoom = '/room/888111';
+ const wrongPinHash = 'b'.repeat(64);
+ const helloRoom = (room, pin, nick) => Buffer.from(JSON.stringify({
+  kind: 'hello', v: ROOM_PROTOCOL, room, pinHash: pin, nick, packedStates: PACKED_STATES_VERSION,
+ }));
+ const sole = connect(pinRoom);
+ sole.emit('message', helloRoom('888111', pinHash, 'Sole'), false);
+ sole.readyState = 2;
+ const attacker1 = connect(pinRoom);
+ attacker1.emit('message', helloRoom('888111', wrongPinHash, 'Eve'), false);
+ assert.equal(attacker1.closedWith?.code, 4002, 'Wrong PIN must be rejected while sole member is CLOSING');
+ const attacker2 = connect(pinRoom);
+ attacker2.emit('message', helloRoom('888111', wrongPinHash, 'Eve2'), false);
+ assert.equal(attacker2.closedWith?.code, 4002, 'Rejected handshake must not clear room pinHash');
+ const legitimateReturn = connect(pinRoom);
+ legitimateReturn.emit('message', helloRoom('888111', pinHash, 'Sole'), false);
+ assert.equal(legitimateReturn.closedWith, null);
+ assert.equal(JSON.parse(legitimateReturn.sent[0]).kind, 'welcome');
 
  // 3. Silent unhandshaken sockets are evicted when MAX_SOCKETS is reached
  const silentRoom = '/room/999000';
@@ -468,11 +491,15 @@ test('Wave 2A: bgraToGray8 fixed-point luminance, C# 5.0 native OCR worker invar
   assert.deepEqual(matchAugmentByText(q, augments, 4), refMatch(q, augments, 4), `Mismatch for query: ${q}`);
  }
 
- // Live mutation of an augment array invalidates WeakMap cache immediately
+ // Live mutation of an augment array invalidates WeakMap cache immediately (both name and id)
  const mutableAugs = augments.slice(0, 12).map(a => ({...a}));
  matchAugmentByText(mutableAugs[0].name, mutableAugs, 3);
  mutableAugs[0].name = '全新自定义海克斯棱彩';
  assert.equal(matchAugmentByText('全新自定义海克斯棱彩', mutableAugs, 1)[0]?.id, mutableAugs[0].id);
+ mutableAugs[0].id = 999999;
+ assert.equal(matchAugmentByText('全新自定义海克斯棱彩', mutableAugs, 1)[0]?.id, 999999);
+ // bgraToGray8 must reject oversized/padded BGRA buffers rather than silently producing skewed output
+ assert.equal(bgraToGray8(Buffer.alloc(5 * 1 * 4 + 4), 5, 1), null);
 
  // 3-card OCR line frame detection & fuseCardRecognition smoke
  const sample3 = augments.filter(a => norm(a.name).length >= 3).slice(0, 3);
@@ -538,7 +565,7 @@ test('Wave 2B & 2C: helper bundle closure pruning, 64MB solid LZMA installer dir
  assert.deepEqual(rebuilt, targetBuf);
  assert.ok(patch.reusedBytes >= 262144, `Expected reusedBytes >= 262144, got ${patch.reusedBytes}`);
 
- // 4. Recommendation engine exact top candidate score parity
+ // 4. Recommendation engine exact top candidate score parity (cold + warm + mutation invalidation)
  const data = JSON.parse(await fs.readFile(new URL('../data/game.json', import.meta.url), 'utf8'));
  data.builds = JSON.parse(await fs.readFile(new URL('../data/builds.json', import.meta.url), 'utf8')).entries;
  const pairStatistics = JSON.parse(await fs.readFile(new URL('../data/pair-statistics.json', import.meta.url), 'utf8'));
@@ -548,4 +575,48 @@ test('Wave 2B & 2C: helper bundle closure pruning, 64MB solid LZMA installer dir
  assert.equal(top3[0].id, 'top:-|jungle:-|mid:Vex|bottom:Ashe|support:Seraphine');
  assert.equal(top3[0].compositionFit.score, 90);
  assert.ok(Math.abs(top3[0].score - 99.06300279660918) < 1e-12);
+ // Warm second call reuses publicScoreSnapshot and matches bit-for-bit
+ const top3Warm = recommend({slots: slots3, champions: data.champions, builds: data.builds, sourceRoles, pairStatistics, patch: data.patch, scope: 'party', style: 'fun', limit: 3});
+ assert.equal(top3Warm[0].id, top3[0].id);
+ assert.equal(top3Warm[0].score, top3[0].score);
+ // In-place mutation of champions invalidates populated profiles/graphs & composition caches immediately
+ const mutableChamps = structuredClone(data.champions);
+ const beforeMut = recommend({slots: slots3, champions: mutableChamps, builds: data.builds, sourceRoles, pairStatistics, patch: data.patch, scope: 'party', style: 'fun', limit: 3});
+ const beforeMutWarm = recommend({slots: slots3, champions: mutableChamps, builds: data.builds, sourceRoles, pairStatistics, patch: data.patch, scope: 'party', style: 'fun', limit: 3});
+ assert.equal(beforeMutWarm[0].score, beforeMut[0].score);
+ const vex = mutableChamps.find(c => c.id === 'Vex');
+ vex.info = {...vex.info, difficulty: 10};
+ const afterMut = recommend({slots: slots3, champions: mutableChamps, builds: data.builds, sourceRoles, pairStatistics, patch: data.patch, scope: 'party', style: 'fun', limit: 3});
+ assert.notEqual(afterMut.find(r => r.id === beforeMut[0].id)?.score, beforeMut[0].score);
+});
+
+test('downloadCatalog preserves size-limit and timeout errors even if res emits close during req.destroy', async () => {
+ const {CATALOG_LIMIT} = await import('../src/core/catalog.mjs');
+ for (const mode of ['size', 'timeout']) {
+  const mockRequest = (_url, _opts, cb) => {
+   const req = new EventEmitter();
+   let res;
+   req.destroy = err => {
+    res?.emit('close');
+    if (err) queueMicrotask(() => req.emit('error', err));
+   };
+   req.end = () => queueMicrotask(() => {
+    res = new EventEmitter();
+    res.statusCode = 200;
+    res.resume = () => {};
+    res.destroy = () => res.emit('close');
+    cb(res);
+    if (mode === 'size') res.emit('data', Buffer.alloc(CATALOG_LIMIT + 1));
+   });
+   return req;
+  };
+  await assert.rejects(
+   downloadCatalog('https://example.com/catalog.json', {
+    lookup: async () => [{address: '8.8.8.8', family: 4}],
+    request: mockRequest,
+    timeout: mode === 'timeout' ? 15 : 5000,
+   }),
+   mode === 'size' ? /组合库数据超过/ : /组合库下载超时/,
+  );
+ }
 });

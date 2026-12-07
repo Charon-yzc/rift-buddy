@@ -85,7 +85,10 @@ export default {
   dataVersion() { return this.data?.version || ''; },
   augmentById() {
    const map=new Map();
-   for(const a of this.data?.augments||[])map.set(Number(a.id),a);
+   for(const a of this.data?.augments||[]){
+    const id=Number(a?.id);
+    if(Number.isSafeInteger(id)&&id>0&&!map.has(id))map.set(id,a);
+   }
    return map;
   },
   rows() {
@@ -117,7 +120,7 @@ export default {
   heroIds(f) { return (f.type==='team'?(f.slots||[]).filter(s=>s.party).map(s=>s.champion):[f.champion]).filter(Boolean).slice(0,5); },
   hero(id) { return clientChampion(this.data,id); },
   roleName(id) { return ROLE_NAMES.get(id)||''; },
-  augmentText(f) { return (f.augments||[]).map(id=>this.augmentById.get(Number(id))?.name||'旧版强化').join(' · '); },
+  augmentText(f) { return (f.augments||[]).map(id=>{const n=Number(id);return (Number.isSafeInteger(n)&&n>0?this.augmentById.get(n)?.name:null)||'旧版强化';}).join(' · '); },
   dateLabel(v) { return dateLabel(v); },
  },
 };

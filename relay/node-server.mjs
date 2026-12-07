@@ -29,7 +29,7 @@ export function createRelayServer(){
    const leave=relayLeave(peer.nick,peer.memberId);
    if(leave)for(const other of active)send(other,JSON.stringify(leave));
   }
-  if(!active.length)peer.state.pinHash=undefined;
+  if(peer.nick&&!active.length)peer.state.pinHash=undefined;
   if(!peer.state.peers.size)rooms.delete(peer.room);
  };
  const close=(peer,code,reason)=>{
@@ -54,7 +54,6 @@ export function createRelayServer(){
   if(!peer.nick){
    const hello=validateRelayHello(frame,{room:peer.room});
    if(!hello){close(peer,4001,'Invalid hello');return;}
-   for(const stale of [...peer.state.peers])if(stale!==peer&&stale.nick&&!isOpen(stale))remove(stale);
    const active=joined(peer.state,peer);
    if(peer.state.pinHash!==undefined&&peer.state.pinHash!==hello.pinHash){close(peer,4002,'Wrong PIN');return;}
    if(active.some(other=>other.nick===hello.nick||(hello.memberId&&other.memberId===hello.memberId))){close(peer,4003,'Duplicate nickname');return;}
@@ -62,7 +61,20 @@ export function createRelayServer(){
    if(hello.packedStates!==PACKED_STATES_VERSION&&active.some(other=>other.large)){close(peer,4010,'Update required for complete plans');return;}
    peer.state.pinHash=hello.pinHash;peer.nick=hello.nick;peer.memberId=hello.memberId||null;clearTimeout(peer.timer);peer.packedStates=hello.packedStates===PACKED_STATES_VERSION?PACKED_STATES_VERSION:0;peer.large=false;
    send(peer,JSON.stringify(relayWelcome(peer.room,active.map(other=>({nick:other.nick,memberId:other.memberId,packedStates:other.packedStates})))));
-   fanout(peer.state,peer,JSON.stringify(relayJoin(peer.nick,peer.packedStates,peer.memberId)));return;
+   // Mirror Worker parity: retire closing attachments only after hello passes
+   // PIN/room validation, emitting leave to open peers before the new join.
+   const handledNicks=new Set(active.map(other=>other.nick));
+   for(const stale of [...peer.state.peers]){
+    if(stale===peer||!stale.nick||isOpen(stale)||stale.removed)continue;
+    stale.removed=true;stale.closed=true;clearTimeout(stale.timer);peer.state.peers.delete(stale);
+    if(handledNicks.has(stale.nick))continue;
+    handledNicks.add(stale.nick);
+    const leave=relayLeave(stale.nick,stale.memberId);
+    if(leave)for(const other of active)send(other,JSON.stringify(leave));
+   }
+   const join=JSON.stringify(relayJoin(peer.nick,peer.packedStates,peer.memberId));
+   for(const other of active)send(other,join);
+   return;
   }
   if(frame?.kind==='state'){
    const clean=sanitizeRelayStateFrame(frame,peer.nick,peer.memberId);
@@ -81,7 +93,7 @@ export function createRelayServer(){
   if(!match){reject('404 Not Found');return;}
   const room=match[1];let existing=rooms.get(room);
   if((existing?.peers.size||0)>=MAX_SOCKETS){
-   const silent=[...existing.peers].find(p=>!p.nick&&!p.closed);
+   const silent=[...existing.peers].find(p=>!p.nick&&isOpen(p))||[...existing.peers].find(p=>!p.nick&&!p.closed);
    if(silent)close(silent,4005,'Evicted silent connection');
    existing=rooms.get(room);
   }

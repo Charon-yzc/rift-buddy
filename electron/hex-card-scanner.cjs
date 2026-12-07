@@ -500,7 +500,7 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getL
      const gray=ocr.bgraToGray8(resized.toBitmap(),rSize.width,rSize.height);
      if(gray){
       const frame=await ocrWorker.recognizeGray8(gray,rSize.width,rSize.height);
-      if(frame.status!=='unavailable'){
+      if(frame.status!=='unavailable'&&frame.status!=='decode_error'){
        rawLines=frame.rows;ocrStatus=frame.status;usedGray8=true;
       }
      }

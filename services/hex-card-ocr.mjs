@@ -17,7 +17,7 @@ export function bgraToGray8(bgraBuffer,width,height){
  if(!Buffer.isBuffer(bgraBuffer)&&!(bgraBuffer instanceof Uint8Array))return null;
  if(!Number.isInteger(width)||!Number.isInteger(height)||width<=0||height<=0)return null;
  const pixels=width*height;
- if(pixels<=0||pixels>MAX_OCR_PIXELS||bgraBuffer.length<pixels*4)return null;
+ if(pixels<=0||pixels>MAX_OCR_PIXELS||bgraBuffer.length!==pixels*4)return null;
  const gray=Buffer.allocUnsafe(pixels);
  for(let i=0,p=0;i<pixels;i++,p+=4){
   gray[i]=(bgraBuffer[p]*29+bgraBuffer[p+1]*150+bgraBuffer[p+2]*77+128)>>8;
@@ -415,7 +415,7 @@ export function createPersistentOcrWorker({root=null,executable=null,preferNativ
    }
    const ok=await ensureStarted();
    if(!ok||gen!==generation||!proc||proc.killed)return {status:lastOcrStatus,rows:[]};
-   if(engineMeta.engine===false)return {status:'no_language_pack',rows:[]};
+   if(engineMeta.engine===false){lastOcrStatus='no_language_pack';return {status:lastOcrStatus,rows:[]};}
    const child=proc;
    let payloadLine;
    if(nativeMode){
@@ -444,7 +444,7 @@ export function createPersistentOcrWorker({root=null,executable=null,preferNativ
    }
    const ok=await ensureStarted();
    if(!ok||gen!==generation||!proc||proc.killed)return {status:lastOcrStatus,rows:[]};
-   if(engineMeta.engine===false)return {status:'no_language_pack',rows:[]};
+   if(engineMeta.engine===false){lastOcrStatus='no_language_pack';return {status:lastOcrStatus,rows:[]};}
    if(!nativeMode||!engineMeta.gray8)return {status:'unavailable',rows:[]};
    return dispatchPayloadLine(proc,`GRAY8:${width}:${height}:${grayBuffer.toString('base64')}\n`,timeoutMs);
   };

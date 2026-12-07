@@ -299,14 +299,15 @@ function getGlobalComboIndex(hexBuilds,patch){
 
 function lookupAugmentComboStat({data,hero,offerId,ownedIds,catalog}){
  const normalizedOwned=normalizeAugmentIds(ownedIds);
- if(!normalizedOwned.length||!offerId||!data?.hexBuilds)return null;
+ const offer=Number(offerId);
+ if(!normalizedOwned.length||!Number.isSafeInteger(offer)||offer<=0||!data?.hexBuilds)return null;
  const ref=data.hexBuilds[hero];
  const heroStats=ref&&ref.patch===data.patch?validHexAugmentStats(ref.augmentStats,hero,data.patch):null;
  const heroCombos=heroStats?.combos||[];
  const heroMatches=[];
  for(const ownId of normalizedOwned){
-  if(ownId===offerId)continue;
-  const a=Math.min(ownId,offerId),b=Math.max(ownId,offerId);
+  if(ownId===offer)continue;
+  const a=Math.min(ownId,offer),b=Math.max(ownId,offer);
   const hit=heroCombos.find(c=>c.a===a&&c.b===b);
   if(hit)heroMatches.push({
    partnerId:ownId,partnerName:catalog.get(ownId)?.name||`#${ownId}`,
@@ -321,8 +322,8 @@ function lookupAugmentComboStat({data,hero,offerId,ownedIds,catalog}){
  const globalTable=getGlobalComboIndex(data.hexBuilds,data.patch);
  const globalMatches=[];
  for(const ownId of normalizedOwned){
-  if(ownId===offerId)continue;
-  const a=Math.min(ownId,offerId),b=Math.max(ownId,offerId);
+  if(ownId===offer)continue;
+  const a=Math.min(ownId,offer),b=Math.max(ownId,offer);
   const agg=globalTable.get(`${a}:${b}`);
   if(agg&&(agg.count>=2||agg.wSum>=0.8)){
    globalMatches.push({

@@ -713,14 +713,14 @@ function getAugmentTextIndex(augments){
   let valid=true;
   for(let i=0;i<augments.length;i++){
    const aug=augments[i];
-   if(cached.refs[i]!==aug||cached.rawNames[i]!==aug?.name){valid=false;break;}
+   if(cached.refs[i]!==aug||cached.rawIds[i]!==aug?.id||cached.rawNames[i]!==aug?.name){valid=false;break;}
   }
   if(valid)return cached;
  }
- const entries=[],byId=new Map(),targetLengths=new Map(),refs=new Array(augments.length),rawNames=new Array(augments.length);
+ const entries=[],byId=new Map(),targetLengths=new Map(),refs=new Array(augments.length),rawIds=new Array(augments.length),rawNames=new Array(augments.length);
  for(let i=0;i<augments.length;i++){
   const aug=augments[i];
-  refs[i]=aug;rawNames[i]=aug?.name;
+  refs[i]=aug;rawIds[i]=aug?.id;rawNames[i]=aug?.name;
   if(aug?.id!==undefined&&aug?.id!==null&&!byId.has(aug.id))byId.set(aug.id,aug);
   if(!aug?.name)continue;
   const clean=normalizeName(aug.name);
@@ -728,7 +728,7 @@ function getAugmentTextIndex(augments){
   targetLengths.set(aug.name,clean.length);
   entries.push({id:aug.id,name:aug.name,clean,len:clean.length,bigrams:encodeBigrams(clean)});
  }
- cached={length:augments.length,refs,rawNames,entries,byId,targetLengths};
+ cached={length:augments.length,refs,rawIds,rawNames,entries,byId,targetLengths};
  augmentTextIndexes.set(augments,cached);
  return cached;
 }

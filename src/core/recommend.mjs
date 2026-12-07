@@ -86,22 +86,15 @@ function projectChampions(champions,snapshot){
  return saved;
 }
 function newPublicScoreSnapshot(champions,workerOwned=false){
- return {champions,workerOwned,captured:new Set(),profileTables:new WeakMap(),scoringGraphs:new WeakMap(),fitGraphs:new WeakMap(),directProfiles:new Map(),directScoringGraphs:new Map()};
+ return {champions,workerOwned,captured:new Set(),profileTables:new WeakMap(),scoringGraphs:new WeakMap(),fitGraphs:new WeakMap()};
 }
 function publicScoreSnapshot(owner,projection){
  return reuseUnchangedData(publicScoreSnapshots,owner,owner,()=>newPublicScoreSnapshot(projection),()=>null);
 }
-function publicProfiles(champions,snapshot,directVerified=false){
- if(!snapshot)return new Map();
- if(directVerified)return reuseUnchangedData(snapshot.profileTables,ROLES,ROLES,()=>snapshot.directProfiles);
- return reuseUnchangedData(snapshot.profileTables,champions,ROLES,()=>new Map());
+function publicProfiles(champions,snapshot){
+ return snapshot?reuseUnchangedData(snapshot.profileTables,champions,ROLES,()=>new Map()):new Map();
 }
-function publicCooperationGraph(champions,links,currentPatch,cache,directSnapshot=null){
- if(directSnapshot){
-  const spec={links,currentPatch,rulesPatch:RULES_PATCH,rulesVersion:RULES_VERSION,roles:ROLES};
-  return reuseUnchangedData(directSnapshot.scoringGraphs,ROLES,spec,
-   ()=>createCooperationGraph(champions,{links,currentPatch,cacheLimit:16384}));
- }
+function publicCooperationGraph(champions,links,currentPatch,cache){
  if(!cache)return createCooperationGraph(champions,{links,currentPatch});
  // A retained graph contains public roles, relationships and spell proofs.
  // Separate fit and scoring contexts can use different reviewed link sets.
@@ -114,11 +107,12 @@ function scalarCompositionScore(analysis,context){
  const scores=context.compositionScores;
  let key='';
  if(scores){
-  const memberIds=context.compositionMemberIds;
+  const scoreTable=context.compositionScoreTable;
+  const memberIds=scoreTable?.memberIds||null;
   const members=analysis.members;
   for(let i=0;i<members.length;i++){
    const member=members[i];
-   if(member.compositionKey===undefined){
+   if(member.compositionKey===undefined||(scoreTable&&member.compositionKeyEpoch!==scoreTable.memberEpoch)){
     const {ad,ap}=member.p.damageWeights;
     if(typeof member.champion!=='string'||typeof member.role!=='string'||!Number.isFinite(ad)||!Number.isFinite(ap)){
      return compositionFit(analysis,context.cooperationGraph,{details:false}).rawScore;
@@ -128,11 +122,12 @@ function scalarCompositionScore(analysis,context){
     if(memberIds){
      let code=memberIds.get(rawKey);
      if(code===undefined){
-      if(memberIds.size>=8192){memberIds.clear();scores.clear();}
-      code=(memberIds.size+1).toString(36)+',';
+      if(memberIds.size>=8192){memberIds.clear();scores.clear();scoreTable.memberEpoch++;}
+      code=(++scoreTable.nextMemberId).toString(36)+',';
       memberIds.set(rawKey,code);
      }
      member.compositionKey=code;
+     member.compositionKeyEpoch=scoreTable.memberEpoch;
     }else{
      member.compositionKey=rawKey;
     }
@@ -352,12 +347,12 @@ function createOrderedRecommendationStream({slots,champions,style='fun',excluded
  // Profiles are constant for one calculation; reuse them across the search beam.
  // Visibility affects fit in every draft; `enemy` separately controls which
  // heroes cannot be selected. Keep the legacy argument as the default.
- const context={byId:new Map(champions.map(c=>[c.id,c])),mandatoryOwn:lockedOwnSlot(slots,clientSession),publicAllies,profiles:publicProfiles(champions,publicSnapshot,directVerified),pool:new Set(heroPool),poolMode,scope,play,rolePools,catalogStatus,catalogLinks,linkByChamp,enemyTraits:summarizeEnemyTraits(visibleEnemies,champions),comboCache:new Map(),scoreCache:new Map(),comboLoadouts:new Map()};
+ const context={byId:new Map(champions.map(c=>[c.id,c])),mandatoryOwn:lockedOwnSlot(slots,clientSession),publicAllies,profiles:publicProfiles(champions,publicSnapshot),pool:new Set(heroPool),poolMode,scope,play,rolePools,catalogStatus,catalogLinks,linkByChamp,enemyTraits:summarizeEnemyTraits(visibleEnemies,champions),comboCache:new Map(),scoreCache:new Map(),comboLoadouts:new Map()};
  context.baseMembers=new Map();context.averageDifficulty=style==='balanced';context.tempoRequested=play.tempo&&play.tempo!=='any';
- context.compositionScores=null;context.compositionMemberIds=null;context.publicGrades=null;
+ context.compositionScores=null;context.compositionScoreTable=null;context.publicGrades=null;
  if(deferred){context.comboIndex=comboIndex();context.loadouts=LOADOUTS;}
  context.rankedMatchup=rankedDraft?.ranked?createRankedMatchupIndex(rankedDraft.enemies,builds,{patch,source:buildSource}):null;
- context.patch=currentPatch;context.cooperationGraph=publicCooperationGraph(champions,catalogLinks,currentPatch,publicSnapshot?.scoringGraphs,directVerified?publicSnapshot:null);
+ context.patch=currentPatch;context.cooperationGraph=publicCooperationGraph(champions,catalogLinks,currentPatch,publicSnapshot?.scoringGraphs);
  context.pairStatistics=createPairStatisticsIndex(pairStatistics,champions,{source:buildSource,patch});
  context.hasPairStatistics=!!pairStatistics;
  // Catalog identities and plans do not affect scalar fit. Only a reviewed
@@ -479,10 +474,10 @@ function createOrderedRecommendationStream({slots,champions,style='fun',excluded
   if(snapshot){
    const scores=reuseUnchangedData(compositionScoreTables,snapshot,
     {catalogLinks,currentPatch,rulesPatch:RULES_PATCH,rulesVersion:RULES_VERSION,roles:ROLES},
-    ()=>({composition:new Map(),publicGrades:new Map(),memberIds:new Map()}),()=>null);
+    ()=>({composition:new Map(),publicGrades:new Map(),memberIds:new Map(),nextMemberId:0,memberEpoch:1}),()=>null);
    if(scores){
     context.compositionScores=scores.composition;
-    context.compositionMemberIds=scores.memberIds;
+    context.compositionScoreTable=scores;
     // Cache the exact operation sequence when only public lane and style
     // rules apply. Other drafts reuse just the mechanism score.
     if(['fun','balanced','wild'].includes(style)&&!context.mandatoryOwn&&!publicAllies.length&&!context.enemyTraits.count&&

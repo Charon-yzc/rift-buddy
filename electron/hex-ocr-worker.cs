@@ -312,6 +312,10 @@ internal static class Program
             {
                 result = AwaitOp(engine.RecognizeAsync(grayBmp));
             }
+            catch (TimeoutException)
+            {
+                throw;
+            }
             catch
             {
                 using (var bgraBmp = SoftwareBitmap.Convert(grayBmp, BitmapPixelFormat.Bgra8, BitmapAlphaMode.Premultiplied))
