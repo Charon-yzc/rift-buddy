@@ -1,13 +1,13 @@
 import https from 'node:https';
 import fs from 'node:fs/promises';
-import {randomUUID} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import {FEEDBACK_LIMITS as L,FEEDBACK_URL,feedbackText} from '../src/core/feedback.mjs';
 import {validateFeedbackPng} from './feedback-images.mjs';
 
 export function createFeedbackClient({chooseFiles,encodeImage,version,request=https.request,now=Date.now}){
- let pending=new Map(),busy=false,last=-Infinity,picking=false,epoch=0,expiry;
+ let pending=new Map(),busy=false,last=-Infinity,picking=false,epoch=0,expiry,draft;
  const status=()=>({retryAfterMs:Math.max(0,Math.min(30000,30000-(now()-last)))});
- const clear=()=>{epoch++;clearTimeout(expiry);pending.clear();};
+ const clear=()=>{epoch++;clearTimeout(expiry);pending.clear();draft=null;};
  async function choose(){
   if(busy||picking)throw Error('请等待当前操作完成');picking=true;const generation=++epoch;
   try{
@@ -30,16 +30,28 @@ export function createFeedbackClient({chooseFiles,encodeImage,version,request=ht
   if(input?.consent!==true||!Array.isArray(ids)||ids.length>L.images||new Set(ids).size!==ids.length||ids.some(id=>!pending.has(id)))throw Error('请确认反馈内容和图片');
   if(!text&&!ids.length)throw Error('请填写问题或添加截图');
   const body=Buffer.from(JSON.stringify({version:1,appVersion:version,text,images:ids.map(id=>({type:'image/png',data:pending.get(id).toString('base64')}))}));
-  if(body.length>L.bodyBytes)throw Error('反馈过大');busy=true;last=now();
+  if(body.length>L.bodyBytes)throw Error('反馈过大');
+  const contentHash=createHash('sha256').update(body).digest('hex');
+  if(draft?.contentHash!==contentHash)draft={contentHash,key:randomUUID()};
+  const {key}=draft,unconfirmed='提交结果尚未确认，直接重试不会重复提交';
+  busy=true;
   try{
    const result=await new Promise((resolve,reject)=>{
     let req,timer,settled=false;const finish=(error,value)=>{if(settled)return;settled=true;clearTimeout(timer);if(error)reject(Error(error));else resolve(value);};const fail=message=>{finish(message);req?.destroy();};
-    try{req=request(new URL(FEEDBACK_URL),{method:'POST',headers:{'Content-Type':'application/json','Content-Length':body.length},agent:false},res=>{
-     const chunks=[];let size=0;res.on('data',b=>{size+=b.length;if(size>4096){res.destroy();fail('反馈响应无效');}else chunks.push(b);});res.on('error',()=>fail('发送未完成，请稍后重试'));res.on('end',()=>{
-      if(res.statusCode!==201){finish(res.statusCode===429?'发送太频繁，请稍后再试':res.statusCode===503?'反馈暂满，请稍后再试':'发送未完成，请稍后重试');return;}
-      try{const out=JSON.parse(Buffer.concat(chunks));if(!/^[0-9a-f-]{36}$/.test(out.id))throw Error();finish(null,{id:out.id});}catch{finish('反馈响应无效');}
+    try{req=request(new URL(FEEDBACK_URL),{method:'POST',headers:{'Content-Type':'application/json','Content-Length':body.length,'X-Feedback-Idempotency-Key':key},agent:false},res=>{
+     if(settled){res.resume?.();return;}
+     if([201,429,503].includes(res.statusCode))last=now();
+     const chunks=[];let size=0;res.on('data',b=>{size+=b.length;if(size>4096){res.destroy();fail('反馈响应无效');}else chunks.push(b);});res.on('error',()=>fail(unconfirmed));res.on('end',()=>{
+      if(settled)return;
+      let out;try{out=JSON.parse(Buffer.concat(chunks));}catch{/* Some error responses have no JSON body. */}
+      if(res.statusCode===408||res.statusCode===503&&out?.uncertain===true){finish(unconfirmed);return;}
+      if(res.statusCode!==201){
+       finish(res.statusCode===429?'发送太频繁，请稍后再试':res.statusCode===503?'反馈暂满，请稍后再试':'发送未完成，请稍后重试');return;
+      }
+      if(typeof out?.id!=='string'||!/^[0-9a-f-]{36}$/.test(out.id)){finish('反馈响应无效');return;}
+      finish(null,{id:out.id});
      });
-    });req.on('error',()=>finish('发送未完成，请稍后重试'));timer=setTimeout(()=>fail('发送超时，请稍后重试'),20000);timer.unref?.();req.end(body);}catch{finish('发送未完成，请稍后重试');}
+    });req.on('error',()=>finish('发送未完成，请稍后重试'));timer=setTimeout(()=>fail(unconfirmed),20000);timer.unref?.();req.end(body);}catch{finish('发送未完成，请稍后重试');}
    });clear();return result;
   }finally{busy=false;}
  }

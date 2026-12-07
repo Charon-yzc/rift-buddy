@@ -1,6 +1,11 @@
 import bundledCatalog from "./catalog-data.json" with {type:"json"};
 import {championWindow,SUSTAIN_CONDITIONS} from './champion-windows.mjs';
-export let COMBINATION_SOURCE=bundledCatalog.source;
+export let COMBINATION_SOURCE = Object.freeze({
+ ...(bundledCatalog.source || {}),
+ date: bundledCatalog.reviewedAt,
+ patch: bundledCatalog.patch,
+ label: bundledCatalog.name,
+});
 export const ROLES = [
  {id:'top',name:'上路',short:'上',hint:'抗压 · 边线'}, {id:'jungle',name:'打野',short:'野',hint:'节奏 · 支援'},
  {id:'mid',name:'中路',short:'中',hint:'支援 · 输出'}, {id:'bottom',name:'下路',short:'下',hint:'发育 · 持续输出'},
@@ -109,8 +114,65 @@ export function profile(c, role) {
   difficulty:c.info?.difficulty??5,window:championWindow(c.id),sustainCondition:SUSTAIN_CONDITIONS[c.id]||null,...Object.fromEntries(Object.entries(sets).filter(([k])=>k!=='ap').map(([k,v])=>[k,v.has(c.id)]))};
 }
 
-export let DUOS=bundledCatalog.duos, CROSS_SYNERGIES=bundledCatalog.links, TRIOS=bundledCatalog.trios, RULE_CATALOG=bundledCatalog;
-export function configureRuleCatalog(catalog){RULE_CATALOG=catalog;DUOS=catalog.duos;CROSS_SYNERGIES=catalog.links;TRIOS=catalog.trios;RULES_PATCH=catalog.patch;RULES_VERSION=catalog.reviewedAt;COMBINATION_SOURCE={...catalog.source,date:catalog.reviewedAt,patch:catalog.patch,label:catalog.name};}
+export function createRuleContext(catalog = bundledCatalog) {
+ const source = Object.freeze({
+  ...(catalog.source || {}),
+  date: catalog.reviewedAt,
+  patch: catalog.patch,
+  label: catalog.name,
+ });
+ return Object.freeze({
+  catalog,
+  duos: catalog.duos,
+  links: catalog.links,
+  trios: catalog.trios,
+  patch: catalog.patch,
+  reviewedAt: catalog.reviewedAt,
+  source,
+ });
+}
+export const DEFAULT_RULE_CONTEXT = createRuleContext(bundledCatalog);
+let activeRuleContext = DEFAULT_RULE_CONTEXT;
+export let DUOS = activeRuleContext.duos, CROSS_SYNERGIES = activeRuleContext.links, TRIOS = activeRuleContext.trios, RULE_CATALOG = activeRuleContext.catalog;
+export function getActiveRuleContext() { return activeRuleContext; }
+export function resolveRuleContext(input) {
+ if (!input) return activeRuleContext;
+ if (input.catalog && Array.isArray(input.duos) && Array.isArray(input.trios)) return input;
+ if (input.catalog && Array.isArray(input.catalog.duos)) return createRuleContext(input.catalog);
+ if (Array.isArray(input.duos) && Array.isArray(input.trios)) return createRuleContext(input);
+ return activeRuleContext;
+}
+function applyRuleContext(context) {
+ activeRuleContext = context;
+ RULE_CATALOG = context.catalog;
+ DUOS = context.duos;
+ CROSS_SYNERGIES = context.links;
+ TRIOS = context.trios;
+ RULES_PATCH = context.patch;
+ RULES_VERSION = context.reviewedAt;
+ COMBINATION_SOURCE = context.source;
+ return context;
+}
+export function configureRuleCatalog(catalog) {
+ return applyRuleContext(createRuleContext(catalog));
+}
+export function withRuleContext(catalogOrContext, fn) {
+ if (typeof fn !== 'function' || fn.constructor?.name === 'AsyncFunction') {
+  throw new TypeError('withRuleContext only supports synchronous callbacks');
+ }
+ const previous = activeRuleContext;
+ const next = resolveRuleContext(catalogOrContext);
+ applyRuleContext(next);
+ try {
+  const result = fn(next);
+  if (result && typeof result.then === 'function') {
+   throw new TypeError('withRuleContext callback must be synchronous');
+  }
+  return result;
+ } finally {
+  applyRuleContext(previous);
+ }
+}
 
 export const SEARCH_ALIASES={
  MissFortune:'女枪 好运姐 mf nvqiang',Malphite:'石头人 石头 st str shitouren',MonkeyKing:'猴子 孙悟空 悟空 houzi wukong',

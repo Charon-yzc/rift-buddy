@@ -68,7 +68,7 @@ async function compile(c,bundle,kind='',base=null){
  if(baseline&&kind){assert.ok(script.includes('  IfErrors 0 +5'));script=script.replace('  IfErrors 0 +5','  SetErrors\n  IfErrors 0 +5');}
  await fs.writeFile(name+'.nsi',script);await run(compiler,['/NOCONFIG','/INPUTCHARSET','UTF8',name+'.nsi']);return {output,log:name+'.log'};
 }
-const install=async(pkg,target)=>run(pkg.output,['/S','/D='+target],{windowsVerbatimArguments:true});
+const install=async(pkg,target)=>run(pkg.output,['/S','/NOFAILUREUI','/D='+target],{windowsVerbatimArguments:true});
 async function createCase(name){const folder=path.join(root,name);await fs.mkdir(folder);const c={name,root:folder,id:'RiftBuddy-Fixture-'+crypto.randomBytes(5).toString('hex'),a:path.join(folder,'old app'),b:path.join(folder,'new app')};cases.push(c);return c;}
 async function checkPayload(target,bundle){for(const row of bundle.manifest.files)assert.equal(hash(await fs.readFile(path.join(target,row.name))),row.sha256);}
 async function noNewPayload(target){for(const name of [...next.manifest.files.map(row=>row.name),INSTALL_MANIFEST,'卸载开黑搭子.exe'])assert.equal(await exists(path.join(target,name)),false,'Failed installation retained '+name);}

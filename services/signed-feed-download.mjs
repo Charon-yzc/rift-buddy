@@ -4,7 +4,7 @@ import {DATA_FEED_ORIGIN} from './data-feed.mjs';
 // A domain-specific network failure may use the other fixed name; returned
 // bytes are still authenticated by the owning cache, without signature retries.
 export const SIGNED_FEED_ORIGINS=Object.freeze([DATA_FEED_ORIGIN,'https://rift-buddy-data.3-27-57-181.sslip.io']);
-const allowed=/^\/(?:v2\/(?:latest\.json|assets\/[a-f0-9]{64}\.json\.gz)|v1\/(?:patches\/[1-9]\d{0,2}\.[1-9]\d{0,2}\/latest\.json|assets\/[a-f0-9]{64}\.json\.gz)|community\/v1\/(?:latest\.json|assets\/[a-f0-9]{64}\.json\.gz)|national\/v1\/latest\.json)$/;
+const allowed=/^\/(?:v[23]\/(?:latest\.json|assets\/[a-f0-9]{64}\.json\.gz)|v1\/(?:patches\/[1-9]\d{0,2}\.[1-9]\d{0,2}\/latest\.json|assets\/[a-f0-9]{64}\.json\.gz)|community\/v1\/(?:latest\.json|assets\/[a-f0-9]{64}\.json\.gz)|national\/v1\/latest\.json|hex-rankings\/v1\/latest\.json|(?:hex-items|pairs|abilities|community-radar)\/v1\/(?:latest\.json|assets\/[a-f0-9]{64}\.json\.gz)|builds-extra\/v[12]\/(?:latest\.json|assets\/[a-f0-9]{64}\.json\.gz))$/;
 let preferred=null;
 const timeoutError=()=>Object.assign(Error('资料下载超时，继续使用本地资料'),{name:'TimeoutError'});
 const cancelBody=body=>{try{body?.cancel().catch(()=>{});}catch{}};
@@ -35,7 +35,14 @@ export async function downloadSignedFeed(relative,{limit,fetcher=fetch,signal,la
     if(overall.signal.aborted)throw overall.signal.reason;
     response=await abortable(()=>fetcher(origin+relative,{redirect:'error',credentials:'omit',signal:attempt.signal,headers:{Accept:'application/json, application/octet-stream'}}),attempt.signal,value=>cancelBody(value?.body));
     clearTimeout(headersTimer);
-    if(!response.ok){const error=Object.assign(Error(label+'服务暂不可用'),{status:response.status});if(replacedCode&&relative.includes('/assets/')&&[404,410].includes(response.status)){error.code=replacedCode;retryable=false;}throw error;}
+    if(!response.ok){
+     const error=Object.assign(Error(label+'服务暂不可用'),{status:response.status});
+     if([404,410].includes(response.status)){
+      if(relative==='/v3/latest.json'||relative==='/builds-extra/v2/latest.json')retryable=false;
+      else if(replacedCode&&relative.includes('/assets/')){error.code=replacedCode;retryable=false;}
+     }
+     throw error;
+    }
     if(Number(response.headers.get('content-length'))>limit){retryable=false;throw Error(label+'响应过大');}
     reader=response.body?.getReader();if(!reader){retryable=false;throw Error(label+'响应为空');}
     const parts=[];let bytes=0;

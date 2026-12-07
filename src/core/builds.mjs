@@ -18,7 +18,7 @@ import {creativeMemberCombo,validateCreativePlan} from './creative-plan.mjs';
 import {catalogEntryRevision,catalogPlanGroups,catalogPlanCurrent} from './catalog-choice.mjs';
 import {fallbackMemberPlay} from './plan-stages.mjs';
 import {validateRunePage,validateCustomRunePage} from './rune-page.mjs';
-import {validHexPoolRecord} from './hex-pool-evidence.mjs';
+import {validHexPoolRecord,validHexAugmentStats} from './hex-pool-evidence.mjs';
 import {isCurrentHexData,isReadableHexData,HEX_DATA_PENDING} from './hex-data-current.mjs';
 export {validateRunePage} from './rune-page.mjs';
 
@@ -115,7 +115,8 @@ export function validHexReference(ref,champion,data){
  return !!(ref&&ref.schema===1&&ref.mode==='hex'&&ref.champion===champion.id&&ref.patch===data.patch&&ref.region==='global'&&ref.tier==='all'&&
   Array.isArray(ref.core)&&ref.core.length&&ref.core.every(c=>Array.isArray(c.items)&&c.items.length===3&&c.items.every(id=>Number.isSafeInteger(id)&&id>0&&data.items[id]?.maps?.['12']))&&
   validSourceMetadata(ref,data,false)&&validSourceRows(ref.core,data,'12',false)&&validSourceRows(ref.boots,data,'12',false)&&validSourceRows(ref.start,data,'12',false)&&Array.isArray(ref.later)&&ref.later.every(rows=>validSourceRows(rows,data,'12',false))&&Array.isArray(ref.augmentIds)&&ref.augmentIds.every(Number.isInteger)&&
-  (ref.poolEvidence===undefined||validHexPoolRecord(ref.poolEvidence,champion.id,ref.patch)));
+  (ref.poolEvidence===undefined||validHexPoolRecord(ref.poolEvidence,champion.id,ref.patch))&&
+  (ref.augmentStats===undefined||validHexAugmentStats(ref.augmentStats,champion.id,ref.patch)));
 }
 // A current statistical reference is distinct from the legacy global rule review.
 export function validCurrentHexReference(ref,champion,data){
@@ -326,12 +327,25 @@ export function getBuild(champion,role,data,{mode='rift',variant='default',condi
   if(['aftershock','glacial'].includes(id)&&['DrMundo'].includes(champion.id))continue;
   const plan=runePlans[id];if(plan)addRune({id:`curated-${id}`,name:plan.name,when:runeText(plan.when),source:'机制整理',samples:null,page:plan.page});}
  };
- const addSource=()=>{for(const option of standardRef?.runeOptions|| (standardRef?[{id:`source-${standardRef.runePage.selectedPerkIds.join('-')}`,samples:standardRef.runeSamples||0,page:standardRef.runePage}]:[])){
-  const keystone=data.runes.flatMap(tree=>tree.slots[0].runes).find(r=>r.id===option.page.selectedPerkIds[0]);
-  const secondary=data.runes.find(tree=>tree.id===option.page.subStyleId);
-  const explanation=Object.values(runePlans).find(p=>p.page.selectedPerkIds[0]===option.page.selectedPerkIds[0])?.when;
-  addRune({...option,patch:standardRef.patch,name:`${keystone?.name||'来源符文'} · ${secondary?.name||''}`,when:(explanation?runeText(explanation)+' ':'')+(config?`${referenceLabel(standardRef)}同英雄同位置参考，未验证适合这套娱乐组合。`:`${referenceLabel(standardRef)}完整方案；按对线与打法选择。`),source:'OP.GG'});
- }};
+ const addSource=()=>{
+  if(!standardRef)return;
+  const options=standardRef.runeOptions||[{id:`source-${standardRef.runePage.selectedPerkIds.join('-')}`,samples:standardRef.runeSamples||0,page:standardRef.runePage}];
+  if(!options.length)return;
+  const keystones=data.runes.flatMap(tree=>tree.slots[0].runes),plans=Object.values(runePlans);
+  const descriptions=new Map(),label=referenceLabel(standardRef);
+  for(const option of options){
+   const id=option.page.selectedPerkIds[0];
+   let description=descriptions.get(id);
+   if(!description){
+    const name=keystones.find(r=>r.id===id)?.name||'来源符文';
+    const explanation=plans.find(plan=>plan.page.selectedPerkIds[0]===id)?.when;
+    description={name,when:(explanation?runeText(explanation)+' ':'')+(config?`${label}同英雄同位置参考，未验证适合这套娱乐组合。`:`${label}完整方案；按对线与打法选择。`)};
+    descriptions.set(id,description);
+   }
+   const secondary=data.runes.find(tree=>tree.id===option.page.subStyleId);
+   addRune({...option,patch:standardRef.patch,name:`${description.name} · ${secondary?.name||''}`,when:description.when,source:'OP.GG'});
+  }
+ };
  if(mode==='rift'){if(config){addMechanisms();addSource();}else{addSource();addMechanisms();}if(!runeOptions.length)addRune({id:'curated-base',name:'机制基础方案',when:t.tips,source:'机制整理',samples:null,page:t.runes});}
  let customRune=null;
  if(mode==='rift'&&customRunePage){

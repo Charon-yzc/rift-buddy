@@ -91,6 +91,30 @@ test('display-only settings reuse loaded data and never restart all player queri
  let calls=0;const c=createOngoingGameController({request:async(op)=>{calls++;return op==='roster'?roster():op==='page'?page:{};},analyze:()=>null,teamAnalyze:()=>null,infer:()=>[]});
  await c.refresh();const before=calls,entry=c.state.players[member.key];await c.configure({sort:'kda',streamer:true});assert.equal(calls,before);assert.equal(c.state.players[member.key],entry);
 });
+test('premade inference follows visibility and team changes on the same roster object',async()=>{
+ const players=[{...member},{...member,key:'mock-peer',puuid:'mock-peer',self:false}];
+ const current={...roster(),players,teams:{LOBBY:players.map(p=>p.key)}};
+ let inferences=0;
+ const c=createOngoingGameController({request:async op=>op==='roster'?current:op==='page'?page:{},
+  analyze:()=>null,infer:(_games,visible)=>{inferences++;return visible.length?[{players:visible}]:[];}});
+ await c.refresh();
+ const visibleGroups=()=>c.state.groups.map(group=>group.players);
+ assert.deepEqual(visibleGroups(),[[member.puuid,'mock-peer']]);
+ const initialInferences=inferences;
+ await c.configure({sort:'kda'});
+ assert.equal(inferences,initialInferences);
+ players[1].hidden=true;
+ await c.configure({sort:'default'});
+ assert.deepEqual(visibleGroups(),[[member.puuid]]);
+ players[1].hidden=false;
+ await c.configure({sort:'kda'});
+ assert.deepEqual(visibleGroups(),[[member.puuid,'mock-peer']]);
+ current.teams.LOBBY.pop();
+ current.teams.OTHER=['mock-peer'];
+ await c.configure({sort:'default'});
+ assert.deepEqual(visibleGroups(),[[member.puuid],['mock-peer']]);
+ assert.equal(c.state.roster,current);
+});
 test('switching games cannot leave a refresh failure spinner or mix history from the old game',async()=>{
  let reads=0;const c=createOngoingGameController({request:async(op)=>{if(op==='roster')return roster('new-game');if(op==='page'){reads++;throw Error('history offline');}return {};},analyze:()=>null,teamAnalyze:()=>null,infer:()=>[]});
  await c.refresh();assert.equal(c.state.loading,false);assert.equal(c.state.players[member.key].loading,false);assert.match(c.state.players[member.key].error,/offline/);assert.equal(reads,1);

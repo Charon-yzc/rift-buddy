@@ -36,13 +36,13 @@ export function verifyFeedEnvelope(envelope,{keys=DATA_FEED_KEYS}={}){
  if(key.asymmetricKeyType!=='ed25519'||!verify(null,payload,key,signature))throw Error('资料签名校验失败');
  return validateFeedManifest(JSON.parse(payload));
 }
-export async function decodeFeedFile(bytes,file){
- if(!Buffer.isBuffer(bytes)||bytes.length!==file.bytes||bytes.length>DATA_FEED_MAX_PACKED||feedHash(bytes)!==file.sha256)throw Error('资料下载校验失败');
- const raw=await unzip(bytes,{maxOutputLength:Math.min(file.rawBytes,DATA_FEED_MAX_RAW)});
+export async function decodeFeedFile(bytes,file,{maxRawBytes=DATA_FEED_MAX_RAW,maxPackedBytes=DATA_FEED_MAX_PACKED}={}){
+ if(!Buffer.isBuffer(bytes)||bytes.length!==file.bytes||bytes.length>maxPackedBytes||feedHash(bytes)!==file.sha256)throw Error('资料下载校验失败');
+ const raw=await unzip(bytes,{maxOutputLength:Math.min(file.rawBytes,maxRawBytes)});
  if(raw.length!==file.rawBytes||feedHash(raw)!==file.rawSha256)throw Error('资料解压校验失败');
  return JSON.parse(raw);
 }
-export function validateFeedBundle(bundle,game,{allowInvalidEquipment=false}={}){
+export function validateFeedBundle(bundle,game,{allowInvalidEquipment=false,requireAllRankings=true}={}){
  const heroes=new Map(game.champions.map(c=>[c.id,c]));
  for(const name of DATA_FEED_NAMES){
   const entries=bundle[name]?.entries;
@@ -58,13 +58,13 @@ export function validateFeedBundle(bundle,game,{allowInvalidEquipment=false}={})
    if(!valid||Object.hasOwn(ref,'serverCheckedAt'))throw Error('资料与当前游戏版本不兼容');
   }
  }
- for(const region of BUILD_REGIONS)for(const tier of BUILD_TIERS)if(!bundle.rankings.entries[rankingKey(game.patch,{region:region.id,tier:tier.id})])throw Error('资料缺少来源榜单');
+ if(requireAllRankings)for(const region of BUILD_REGIONS)for(const tier of BUILD_TIERS)if(!bundle.rankings.entries[rankingKey(game.patch,{region:region.id,tier:tier.id})])throw Error('资料缺少来源榜单');
  return bundle;
 }
 // Mutates only reference collections. Saved drafts, accepted loadouts and LCU
 // state are deliberately outside this operation.
 export function applyFeedBundle(data,bundle,manifest=null){
- validateFeedBundle(bundle,data,{allowInvalidEquipment:true});
+ validateFeedBundle(bundle,data,{allowInvalidEquipment:true,requireAllRankings:manifest?.schema!==3});
  const rankings={...data.rankings},builds={...data.buildSources},hex={...data.hexBuilds};
  for(const [key,ref] of Object.entries(bundle.rankings.entries))if(newerRanking(ref,rankings[key]))rankings[key]=ref;
  for(const [key,ref] of Object.entries(bundle.builds.entries))if(preferBuildReference(ref,builds[key]))builds[key]=ref;
@@ -85,12 +85,16 @@ export function applyFeedBundle(data,bundle,manifest=null){
  }
  data.rankings=rankings;data.buildSources=builds;data.hexBuilds=hex;selectBuildSource(data,data.buildSource);
 }
-export function createDataFeedActivationGate({requireIdleConfirmation=false}={}){
- let busy=requireIdleConfirmation;
- return client=>{
-  // A transient disconnect cannot clear an observed draft/game. Unknown
-  // connected phases are held until the client reports an idle phase.
-  if(client?.connected)busy=!['None','Lobby','EndOfGame','PreEndOfGame'].includes(client.phase);
-  return !busy;
+export function createDataFeedActivationGate({requireIdleConfirmation=false,maxAgeMs=Infinity,clock=Date.now}={}){
+ let idle=!requireIdleConfirmation,observedAt=null;
+ const current=()=>idle&&(observedAt===null||clock()-observedAt>=0&&clock()-observedAt<=maxAgeMs);
+ const invalidate=()=>{idle=false;observedAt=null;};
+ const observe=client=>{
+  if(client?.connected){
+   observedAt=clock();
+   idle=['None','Lobby','EndOfGame','PreEndOfGame'].includes(client.phase);
+  }else if(requireIdleConfirmation||observedAt!==null)invalidate();
+  return current();
  };
+ return Object.assign(observe,{current,invalidate});
 }

@@ -7,18 +7,25 @@ import {generateKeyPairSync,sign} from 'node:crypto';
 import {gzipSync} from 'node:zlib';
 import {renameSync} from 'node:fs';
 import {parseArgs} from 'node:util';
-import {loadServerSeed,serverBuildJobs} from '../services/server-data-collector.mjs';
-import {feedHash,verifyFeedEnvelope,validateFeedBundle} from '../services/data-feed.mjs';
+import {collectServerData,loadServerSeed,serverBuildJobs} from '../services/server-data-collector.mjs';
+import {DATA_FEED_KEYS,feedHash,verifyFeedEnvelope,validateFeedBundle} from '../services/data-feed.mjs';
 import {defaultBuildJobs} from '../src/core/default-build-jobs.mjs';
-import {BUILD_REGIONS,BUILD_TIERS} from '../src/core/build-source.mjs';
+import {BUILD_REGIONS,BUILD_TIERS,DEFAULT_BUILD_SOURCE,buildSourceKey} from '../src/core/build-source.mjs';
 import {rankingKey} from '../src/core/rankings.mjs';
-import {stageServerData} from '../services/server-data-store.mjs';
+import {loadServerData,stageServerData} from '../services/server-data-store.mjs';
 import {publishServerData} from '../services/server-data-publish.mjs';
 import {GENERATION_NAMES,validateGenerationGame,createGenerationRecipe,projectGenerationBundle,validateGenerationBundle,packGenerationBundle,generationRelease,validateGenerationManifest,verifyGenerationEnvelope,decodeGenerationAssets,generationBaseIdentity} from '../services/data-generation.mjs';
 
-const seed=await loadServerSeed('tests/fixtures/snapshot-16.21'),recipe=createGenerationRecipe(seed,serverBuildJobs(seed)),bundle=projectGenerationBundle(seed,recipe),packed=packGenerationBundle(bundle,recipe);
+const seed=await loadServerSeed('data');delete seed.game.patchNotes;
+const recipe=createGenerationRecipe(seed,serverBuildJobs(seed)),bundle=projectGenerationBundle(seed,recipe),packed=packGenerationBundle(bundle,recipe);
 const pair=generateKeyPairSync('ed25519'),keys={test:pair.publicKey.export({type:'spki',format:'pem'})};
-const base={schema:2,version:seed.game.version,patch:seed.game.patch,sequence:1,publishedAt:'2026-10-19T00:00:00Z',checkedAt:'2026-10-18T22:00:00Z',files:packed.files,recipe};
+const base={schema:2,version:seed.game.version,patch:seed.game.patch,sequence:1,publishedAt:'2026-12-03T00:00:00Z',checkedAt:'2026-12-02T22:00:00Z',files:packed.files,recipe};
+const shiftPatch=(value,from,to)=>{
+ const out=structuredClone(value);
+ delete out.game.patchNotes;
+ for(const name of ['game','rankings','builds','hex-builds'])out[name]=JSON.parse(JSON.stringify(out[name]).replaceAll(from,to));
+ return out;
+};
 const manifest=value=>{const next=structuredClone(value);next.release=generationRelease(next);return next;};
 const envelope=value=>{const payload=Buffer.from(JSON.stringify(value));return {keyId:'test',payload:payload.toString('base64'),signature:sign(null,payload,pair.privateKey).toString('base64')};};
 // Protocol-only examples make no claim to contain an activatable game snapshot.
@@ -36,13 +43,13 @@ test('signed global generation round-trips all four assets independently of the 
 });
 test('official notes travel inside the signed game asset without changing the mechanism identity',async()=>{
  const candidate=structuredClone(bundle),notes=JSON.parse(await fs.readFile('data/patch-notes.json'));
- notes.patches=notes.patches.filter(patch=>patch.patch!=='16.22');candidate.game.patchNotes=notes;
+ candidate.game.patchNotes=notes;
  assert.equal(generationBaseIdentity(candidate.game),generationBaseIdentity(bundle.game));
  const expected=createGenerationRecipe(candidate,serverBuildJobs(seed)),assets=packGenerationBundle(candidate,expected),value=manifest({...base,files:assets.files,recipe:expected});
  const verified=verifyGenerationEnvelope(envelope(value),{keys}),decoded=await decodeGenerationAssets(verified,assets.assets);assert.deepEqual(decoded.game.patchNotes,notes);assert.notEqual(expected.baseSha256,recipe.baseSha256);
  const bad=structuredClone(candidate.game);bad.patchNotes.patches[0].sourceURL='https://untrusted.example/';assert.throws(()=>validateGenerationGame(bad),/版本改动/);
  const stale=structuredClone(candidate.game);stale.patchNotes.patches.shift();stale.patchNotes.unavailable=true;assert.doesNotThrow(()=>validateGenerationGame(stale));
- const future=structuredClone(candidate.game);future.patchNotes.patches.unshift(JSON.parse(await fs.readFile('data/patch-notes.json')).patches[0]);assert.throws(()=>validateGenerationGame(future),/版本改动/);
+ const future=structuredClone(candidate.game);future.patchNotes.patches.unshift({...notes.patches[0],patch:'99.1',officialPatch:'99.1',sourceURL:notes.patches[0].sourceURL.replace(/patch-\d+-\d+/,'patch-99-1')});assert.throws(()=>validateGenerationGame(future),/版本改动/);
 });
 test('signature verification rejects tampering, unknown keys, ambiguous fields and noncanonical encoding',()=>{
  const value=manifest(protocolBase());assert.equal(validateGenerationManifest(value),value);const original=envelope(value);
@@ -94,19 +101,47 @@ async function publication(t){
   await fs.writeFile(path.join(root,'status.json'),JSON.stringify(status));return status;
  }
  const publish=(options={})=>publishServerData({root,publicRoot,keyFile,keyId:'test',clock:()=>clock,generations:true,...options});
- return {root,publicRoot,candidate,publish,advance:()=>clock+=2000,latest:()=>fs.readFile(path.join(publicRoot,'v2/latest.json'),'utf8'),legacy:patch=>fs.readFile(path.join(publicRoot,'v1/patches',patch,'latest.json'),'utf8')};
+ return {root,publicRoot,candidate,publish,advance:()=>clock+=2000,latest:()=>fs.readFile(path.join(publicRoot,'v2/latest.json'),'utf8'),latestV3:()=>fs.readFile(path.join(publicRoot,'v3/latest.json'),'utf8'),legacy:patch=>fs.readFile(path.join(publicRoot,'v1/patches',patch,'latest.json'),'utf8')};
 }
-test('publisher makes both signed channels complete, then rechecks without changing content identities',async t=>{
+test('publisher makes all three signed channels complete, then rechecks without changing content identities',async t=>{
  const f=await publication(t);await f.candidate(seed);const first=await f.publish();assert.ok(first.generation.changed);
  const v2=verifyGenerationEnvelope(JSON.parse(await f.latest()),{keys}),v1=verifyFeedEnvelope(JSON.parse(await f.legacy(seed.game.patch)),{keys});assert.equal(v1.schema,1);assert.equal(v2.schema,2);
+ const v3=verifyGenerationEnvelope(JSON.parse(await f.latestV3()),{keys});assert.equal(v3.schema,3);assert.ok(v3.sequence>v2.sequence);assert.ok(Object.values(v3.coverage).filter(row=>typeof row==='object').every(row=>row.expected===row.collected));
  const assets={};for(const file of Object.values(v2.files))assets[file.sha256]=await fs.readFile(path.join(f.publicRoot,'v2/assets',file.file));assert.deepEqual(await decodeGenerationAssets(v2,assets),bundle);
  const marker=path.join(f.publicRoot,'v2/assets/maintenance.txt');await fs.writeFile(marker,'preserve');f.advance();await f.candidate(seed);const second=await f.publish();
  assert.equal(second.generation.changed,false);assert.equal(second.generation.refreshed,true);assert.equal(second.generation.manifest.release,v2.release);assert.ok(second.generation.manifest.sequence>v2.sequence);assert.equal(second.generation.manifest.publishedAt,v2.publishedAt);
  assert.equal(await fs.readFile(marker,'utf8'),'preserve');assert.equal((await fs.readdir(path.join(f.publicRoot,'v2/assets'))).length,5);
 });
+
+test('a threshold-qualified collector round publishes only v3 and rejects ineligible rounds before writes',async t=>{
+ const f=await publication(t);await f.candidate(seed);const first=await f.publish(),v1=await f.legacy(seed.game.patch),v2=await f.latest();
+ const missing={rankings:recipe.rankings.find(key=>key.includes(':kr:')),builds:recipe.builds[0],'hex-builds':recipe.hex[0]};
+ const source=(name,key)=>{if(key===missing[name])throw Error('isolated missing source entry');return structuredClone(seed[name].entries[key]);};
+ const now=f.advance(),status=await collectServerData({root:f.root,seedRoot:'data',clock:()=>new Date(now-500).toISOString(),network:{stats:()=>({requests:0,bytes:0,blocked:{}})},providers:{
+  game:async()=>structuredClone(seed.game),patchNotes:async()=>structuredClone(seed.game.patchNotes),
+  rankings:async(game,scope)=>source('rankings',rankingKey(game.patch,scope)),builds:async(hero,role)=>source('builds',buildSourceKey(hero.id,role,DEFAULT_BUILD_SOURCE,seed.game.patch)),hex:async hero=>source('hex-builds',hero.id),
+ }});
+ assert.equal(status.state,'partial');assert.equal(status.publishableV3,true);
+ for(const [name,key] of Object.entries(missing))assert.deepEqual(status.datasets[name].missingKeys,[key]);
+ assert.deepEqual((await loadServerData(f.root)).manifest.generation.coverage,status.generationCoverage);
+ const obsolete='e'.repeat(64)+'.json.gz';
+ for(const channel of ['v1','v2','v3'])await fs.writeFile(path.join(f.publicRoot,channel,'assets',obsolete),'obsolete');
+ await assert.rejects(f.publish({maxBytes:1}),/存储上限/);
+ assert.equal(await f.latestV3(),JSON.stringify(envelope(first.generationV3.manifest)));
+ const published=await f.publish(),v3=await f.latestV3();
+ assert.equal(published.generationV3.manifest.schema,3);assert.deepEqual(published.generationV3.manifest.coverage,status.generationCoverage);
+ assert.deepEqual(await fs.readFile(path.join(f.publicRoot,'v3/assets',published.manifest.files.rankings.file)).then(bytes=>feedHash(bytes)),published.manifest.files.rankings.sha256);
+ assert.ok(published.generationV3.removed.includes('v3/assets/'+obsolete));
+ for(const channel of ['v1','v2'])assert.equal(await fs.readFile(path.join(f.publicRoot,channel,'assets',obsolete),'utf8'),'obsolete');
+ for(const change of [value=>value.limited=true,value=>value.network.blocked.test='paused',value=>value.datasets.game.state='partial',value=>value.generationCoverage.rankings.collected=1]){
+  const rejected=structuredClone(status);change(rejected);await fs.writeFile(path.join(f.root,'status.json'),JSON.stringify(rejected));
+  await assert.rejects(f.publish());assert.equal(await f.latestV3(),v3);
+ }
+ assert.equal(await f.legacy(seed.game.patch),v1);assert.equal(await f.latest(),v2);
+});
 test('lost frozen saved-role coverage prevents publication of either channel',async t=>{
  const f=await publication(t);await f.candidate(seed);await f.publish();const before=await f.latest(),legacy=await f.legacy(seed.game.patch);
- const missing=structuredClone(seed);delete missing.builds.entries[recipe.builds.find(key=>key.startsWith('Brand:jungle:'))];f.advance();await f.candidate(missing,recipe);
+ const missing=structuredClone(seed);delete missing.builds.entries[recipe.builds[0]];f.advance();await f.candidate(missing,recipe);
  await assert.rejects(f.publish(),/完整|范围/);assert.equal(await f.latest(),before);assert.equal(await f.legacy(seed.game.patch),legacy);
 });
 
@@ -127,11 +162,11 @@ test('optional status cannot hide a required failure or allow an unknown dataset
  }
 });
 test('new patch is published globally only with current valid coverage, and replaces only generated old assets',async t=>{
- const previous=await loadServerSeed('tests/fixtures/snapshot-16.20'),f=await publication(t);await f.candidate(previous);const first=await f.publish(),before=await f.latest(),legacy=await f.legacy(previous.game.patch);
- const next=structuredClone(seed),oldHex=structuredClone(next);oldHex['hex-builds'].entries.Ahri=previous['hex-builds'].entries.Ahri;f.advance();
+ const previous=structuredClone(seed),next=shiftPatch(seed,seed.game.patch,'16.24'),f=await publication(t);await f.candidate(previous);const first=await f.publish(),before=await f.latest(),legacy=await f.legacy(previous.game.patch);
+ const oldHex=structuredClone(next);oldHex['hex-builds'].entries.Ahri=previous['hex-builds'].entries.Ahri;f.advance();
  await assert.rejects(f.candidate(oldHex),/hex-builds/);assert.equal(await f.latest(),before);assert.equal(await f.legacy(previous.game.patch),legacy);
- f.advance();await f.candidate(next);const current=await f.publish();assert.equal(current.generation.manifest.patch,'16.21');assert.equal(current.generation.manifest.version,'16.21.1');assert.ok(current.generation.manifest.sequence>first.generation.manifest.sequence);
- assert.equal(verifyGenerationEnvelope(JSON.parse(await f.latest()),{keys}).patch,'16.21');assert.equal(verifyFeedEnvelope(JSON.parse(await f.legacy('16.21')),{keys}).patch,'16.21');
+ f.advance();await f.candidate(next);const current=await f.publish();assert.equal(current.generation.manifest.patch,'16.24');assert.equal(current.generation.manifest.version,'16.24.1');assert.ok(current.generation.manifest.sequence>first.generation.manifest.sequence);
+ assert.equal(verifyGenerationEnvelope(JSON.parse(await f.latest()),{keys}).patch,'16.24');assert.equal(verifyFeedEnvelope(JSON.parse(await f.legacy('16.24')),{keys}).patch,'16.24');
  assert.ok(current.generation.removed.includes('v2/assets/'+first.generation.manifest.files.game.file));assert.equal((await fs.readdir(path.join(f.publicRoot,'v2/assets'))).length,4);
 });
 
@@ -159,10 +194,11 @@ test('failed rollback retains original manifest bytes and every old asset for re
 
 test('production collection entry publishes both protocols by default, with an explicit legacy-only escape hatch',async()=>{
  const source=await fs.readFile('scripts/collect-server-data.mjs','utf8'),unit=await fs.readFile('deploy/data/rift-buddy-data.service','utf8');assert.match(unit,/ExecStart=.*scripts\/collect-server-data\.mjs/);
- const body=source.replace(/^import .*;\r?\n/gm,''),run=new (Object.getPrototypeOf(async function(){}).constructor)('path','parseArgs','collectServerData','publishServerData','process','console',body);
+ const body=source.replace(/^import .*;\r?\n/gm,''),run=new (Object.getPrototypeOf(async function(){}).constructor)('path','parseArgs','collectServerData','publishServerData','process','console','DATA_FEED_KEYS','readServerDataSigningKey',body);
  for(const legacyOnly of [false,true]){
   const calls=[],processState={argv:['node','scripts/collect-server-data.mjs','--root',path.resolve('candidate'),'--seed',path.resolve('seed'),'--public-root',path.resolve('public'),'--key',path.resolve('private.pem'),...(legacyOnly?['--legacy-only']:[])]};
-  await run(path,options=>parseArgs({...options,args:processState.argv.slice(2)}),async()=>({state:'ok',datasets:{},network:{requests:0,bytes:0}}),async options=>{calls.push(options);return {changed:true,manifest:{release:'test',patch:seed.game.patch},generation:{changed:true,manifest:{version:seed.game.version,release:'test'}}};},processState,{log:()=>{}});
+  await run(path,options=>parseArgs({...options,args:processState.argv.slice(2)}),async()=>({state:'ok',datasets:{},network:{requests:0,bytes:0}}),async options=>{calls.push(options);return {changed:true,manifest:{release:'test',patch:seed.game.patch},generation:{changed:true,manifest:{version:seed.game.version,release:'test'}}};},processState,{log:()=>{}},DATA_FEED_KEYS,async()=>{});
   assert.equal(processState.exitCode,0);assert.equal(calls.length,1);assert.equal(calls[0].generations,!legacyOnly);
+  assert.equal(calls[0].expectedPublicKey,DATA_FEED_KEYS[calls[0].keyId]);
  }
 });

@@ -80,9 +80,11 @@ test('postgame-window manages window lifecycle and registers guarded IPC handler
   const createPostgameWindow = require('../electron/postgame-window.cjs');
 
   let openedHistoryGameId = null;
+  let presentation;
   const manager = createPostgameWindow({
     root: process.cwd(),
     electron: mockElectron,
+    getPresentation: () => presentation,
     onOpenHistory: (id) => { openedHistoryGameId = id; }
   });
 
@@ -124,6 +126,16 @@ test('postgame-window manages window lifecycle and registers guarded IPC handler
   assert.equal(manager.isVisible(), true);
   // Bootstrap reflects the newest report
   assert.deepEqual(bootstrapHandler(mockSenderEvent), secondReport);
+
+  presentation = {theme: 'daylight', textScale: 1.25, guideModules: ['purchase']};
+  manager.refreshPresentation();
+  const projectedPresentation = {theme: 'daylight', textScale: 1.25};
+  assert.deepEqual(createdWindow.lastSent, {
+    channel: 'postgame-update',
+    payload: {presentation: projectedPresentation, presentationOnly: true}
+  });
+  assert.deepEqual(bootstrapHandler(mockSenderEvent), {...secondReport, presentation: projectedPresentation});
+  assert.equal(manager.isVisible(), true);
 
   manager.hide();createdWindow.eventListeners.get('ready-to-show')?.();assert.equal(manager.isVisible(),false);
   manager.show(secondReport);

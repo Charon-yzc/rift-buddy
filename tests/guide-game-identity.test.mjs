@@ -3,11 +3,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import {isDeepStrictEqual} from 'node:util';
+import {createRequire} from 'node:module';
 import * as guideCore from '../src/core/guide.mjs';
 import {createHexRoundStore} from '../src/core/hex-round.mjs';
 import {publicClientGameId} from '../src/core/draft.mjs';
 import {mergeConfiguration,upsertPreparation} from '../src/core/preparation.mjs';
 
+const {mergeSavedFields,mergeSavedPreparations}=createRequire(import.meta.url)('../electron/kernel/state-merge.cjs');
 const main=fs.readFileSync(new URL('../electron/main.cjs',import.meta.url),'utf8');
 const slice=(start,end)=>{const a=main.indexOf(start),b=main.indexOf(end,a);assert(a>=0&&b>a,`Production fixture anchors changed: ${start}`);return main.slice(a,b);};
 const own={id:'Nautilus',role:'support',mode:'rift',conditions:[],coreIndex:0,runeId:'source-guardian'};
@@ -15,7 +17,7 @@ const deferred=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {
 function setup({fresh=false,phase='ChampSelect'}={}){
  const handlers=new Map();let queue=Promise.resolve(),writeError=null;
  const selected=guideCore.selectGuide(null,own);selected.match={phase,gameId:'471001'};
- const context=vm.createContext({isDeepStrictEqual,structuredClone,publicClientGameId,mergeConfiguration,upsertPreparation,
+ const context=vm.createContext({isDeepStrictEqual,structuredClone,mergeSavedFields,mergeSavedPreparations,publicClientGameId,mergeConfiguration,upsertPreparation,
   guideCore:{...guideCore,createGuideModel:(_data,guide)=>({completedItems:guide.completedItems})},data:{champions:[]},
   state:{guide:fresh?null:selected,preparations:[],preferences:{autoLive:false}},guideRevision:0,selectionWriteRevision:0,manualGuideReference:null,detachedGuideSelection:false,
   actualGuideSelection:()=>own,guideManualRole:()=>null,
@@ -23,7 +25,7 @@ function setup({fresh=false,phase='ChampSelect'}={}){
   hexRounds:createHexRoundStore(),currentGame:{current:()=>own},guideHexContext:null,currentGuideSelection:()=>own,appWindows:()=>[],guide:{show:()=>({}),publish(){},isVisible:()=>true,needsAutoShow:()=>false},
   liveService:{liveSnapshot:async()=>({available:false})},guard:(name,handler)=>handlers.set(name,handler)});
  context.saveCurrentState=(update,_exclude,onCommitted)=>{const task=queue.catch(()=>{}).then(()=>{if(writeError){const error=writeError;writeError=null;throw error;}context.state=structuredClone(update(structuredClone(context.state)));onCommitted?.();});queue=task;return task;};
- vm.runInContext(slice('function mergeSavedFields(', 'function saveCurrentState(')+slice(' const guideConfirmedSlots=', ' const rememberAppliedGuide=')+slice(' const setGuideState=', ' const publicEnemyIds=')+slice(' const pollLive=', " guard('client-status'")+slice(" guard('open-guide'", " guard('matchup-focus'"),context);
+ vm.runInContext(slice(' const guideConfirmedSlots=', ' const rememberAppliedGuide=')+slice(' const setGuideState=', ' const publicEnemyIds=')+slice(' const pollLive=', " guard('client-status'")+slice(" guard('open-guide'", " guard('matchup-focus'"),context);
  const sync=vm.runInContext('(async()=>{const enemyIds=[];'+slice('   const previousGuide=state.guide,reconcileGame=', '   const readFirstLive=')+'})',context);
  return {context,handlers,sync,prepare:()=>vm.runInContext('prepareCurrentGuide()',context),live:()=>vm.runInContext('pollLive()',context),failNextWrite:error=>{writeError=error;},hold(){const gate=deferred();queue=queue.catch(()=>{}).then(()=>gate.promise);return gate;}};
 }

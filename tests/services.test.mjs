@@ -9,13 +9,13 @@ import {parseLockfile,parseCommandLine,lcuRequest,sanitizeSession,writeRunePage}
 import {createSlots,mergeClientSession,clearClientPicks} from '../src/core/recommend.mjs';
 import {getBuild} from '../src/core/builds.mjs';
 const data=JSON.parse(await fs.readFile(new URL('../data/game.json',import.meta.url),'utf8'));
-test('atomic saves serialize overlapping snapshots and preserve a parseable final file',async()=>{
- const root=await fs.mkdtemp(path.join(os.tmpdir(),'rift-buddy-test-'));const file=path.join(root,'state.json');
+test('atomic saves serialize overlapping snapshots and preserve a parseable final file',async t=>{
+ const root=await fs.mkdtemp(path.join(os.tmpdir(),'rift-buddy-test-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));const file=path.join(root,'state.json');
  await Promise.all(Array.from({length:40},(_,i)=>atomicJSON(file,{i,payload:'x'.repeat(4000)})));
  assert.equal(JSON.parse(await fs.readFile(file,'utf8')).i,39);assert.deepEqual(await fs.readdir(root),['state.json']);
 });
 test('transient destination locks keep old settings intact and preserve queued saves; terminal failures do not poison the queue',async t=>{
- const root=await fs.mkdtemp(path.join(os.tmpdir(),'rift-json-lock-')),file=path.join(root,'settings.json');await atomicJSON(file,{revision:0});
+ const root=await fs.mkdtemp(path.join(os.tmpdir(),'rift-json-lock-')),file=path.join(root,'settings.json');t.after(()=>fs.rm(root,{recursive:true,force:true}));await atomicJSON(file,{revision:0});
  const rename=fs.rename;let calls=0;
  const transient=t.mock.method(fs,'rename',async(from,to)=>{
   if(to===file&&calls++<2){assert.deepEqual(JSON.parse(await fs.readFile(file,'utf8')),{revision:0});throw Object.assign(Error('isolated destination lock'),{code:'EPERM'});}
@@ -26,8 +26,8 @@ test('transient destination locks keep old settings intact and preserve queued s
  await assert.rejects(atomicJSON(file,{revision:99}),{code:'EIO'});assert.deepEqual(JSON.parse(await fs.readFile(file,'utf8')),{revision:2});
  await atomicJSON(file,{revision:3});assert.deepEqual(JSON.parse(await fs.readFile(file,'utf8')),{revision:3});assert.deepEqual(await fs.readdir(root),['settings.json']);
 });
-test('state round trip and strict imported collections',async()=>{
- const root=await fs.mkdtemp(path.join(os.tmpdir(),'rift-buddy-state-'));const state=defaultState();state.draft={slots:createSlots(),style:'fun'};
+test('state round trip and strict imported collections',async t=>{
+ const root=await fs.mkdtemp(path.join(os.tmpdir(),'rift-buddy-state-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));const state=defaultState();state.draft={slots:createSlots(),style:'fun'};
  await saveState(root,state);assert.deepEqual((await readState(root)).draft,{...state.draft,scope:'context'});
  const invalid={...state,favorites:[{id:'bad',title:'bad',type:'team',slots:null}]};assert.throws(()=>validateState(invalid));
  assert.throws(()=>validateState({...state,excluded:[{}]}));
@@ -59,8 +59,8 @@ test('auto room defaults on, explicit opt-out survives and backups cannot change
  assert.equal(mergeState(on,off,data.champions).preferences.roomAuto,true,'the local choice must survive an import');
 });
 
-test('automatic pick ownership survives restart, while loaded favorites stay manual',async()=>{
- const root=await fs.mkdtemp(path.join(os.tmpdir(),'rift-buddy-sync-restart-'));
+test('automatic pick ownership survives restart, while loaded favorites stay manual',async t=>{
+ const root=await fs.mkdtemp(path.join(os.tmpdir(),'rift-buddy-sync-restart-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
  const slots=createSlots();slots[0]={...slots[0],champion:'Garen',locked:true};
  slots[3]={...slots[3],champion:'Ashe',locked:true,clientCellId:2};
  const state={...defaultState(),draft:{slots,style:'fun'},favorites:[{id:'team:test',type:'team',title:'Test lineup',slots,style:'fun'}]};
@@ -70,16 +70,16 @@ test('automatic pick ownership survives restart, while loaded favorites stay man
  assert.equal(updated[3].champion,'Jhin');assert.equal(updated[0].champion,'Garen');
  const cleaned=clearClientPicks(updated);assert.equal(cleaned[3].champion,null);assert.equal(cleaned[0].champion,'Garen');
 });
-test('corrupt game cache falls back to bundled snapshot',async()=>{
- const root=await fs.mkdtemp(path.join(os.tmpdir(),'rift-buddy-data-'));await fs.writeFile(path.join(root,'game.json'),'{}');
+test('corrupt game cache falls back to bundled snapshot',async t=>{
+ const root=await fs.mkdtemp(path.join(os.tmpdir(),'rift-buddy-data-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));await fs.writeFile(path.join(root,'game.json'),'{}');
  const fallback=path.resolve('data');assert.equal((await loadSnapshot(root,fallback)).version,data.version);
  assert.ok(validSnapshot(data));assert.equal(validSnapshot({...data,items:null}),false);
  assert.equal(validSnapshot({...data,spells:{}}),false);
  assert.equal(validSnapshot({...data,runes:data.runes.map(t=>({...t,slots:[]}))}),false);
 });
 
-test('installing a newer bundle never lets an older cache downgrade game data',async()=>{
- const root=await fs.mkdtemp(path.join(os.tmpdir(),'rift-buddy-version-'));
+test('installing a newer bundle never lets an older cache downgrade game data',async t=>{
+ const root=await fs.mkdtemp(path.join(os.tmpdir(),'rift-buddy-version-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
  await atomicJSON(path.join(root,'game.json'),{...data,version:'16.9.1',patch:'16.9'});
  assert.equal((await loadSnapshot(root,path.resolve('data'))).version,data.version);
  await atomicJSON(path.join(root,'game.json'),{...data,contentRevision:0});

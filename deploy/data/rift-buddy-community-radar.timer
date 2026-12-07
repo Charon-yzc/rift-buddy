@@ -1,0 +1,9 @@
+[Unit]
+Description=Twice daily Rift Buddy community radar collection
+
+[Timer]
+OnCalendar=*-*-* 00,12:17:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target

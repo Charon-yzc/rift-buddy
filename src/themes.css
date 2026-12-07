@@ -1,22 +1,60 @@
 /* Shared palette surfaces; layout and gameplay state do not change with color. */
-:root[data-theme] body:not(.guide-mode) {background:var(--rb-bg);color:var(--rb-ink)}
-:root[data-theme] :is(.panel,.modal,.drawer) {background:var(--rb-panel);border-color:var(--rb-line);color:var(--rb-ink)}
-:root[data-theme] :is(.panel-head,.modal-header,.modal-footer) {border-color:var(--rb-line)}
-:root[data-theme] :is(.btn.primary,.recommendation-ui .btn.primary) {color:var(--rb-on-accent)!important}
-:root[data-theme] :is(.select,input:not([type=checkbox]),.search-wrap) {background:var(--rb-bg);border-color:var(--rb-line);color:var(--rb-ink)}
-:root[data-theme] :is(button,input,select,summary,a):focus-visible {outline:2px solid var(--rb-accent);outline-offset:2px}
-.theme-drawer {max-width:560px}
-.theme-settings {padding:14px}
-.theme-settings h4 {font-size:var(--ui-small);color:var(--rb-muted);font-weight:500;margin:0 0 10px}
-.theme-grid {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
-.theme-option {min-width:0;padding:12px 9px;border:1px solid var(--rb-line);border-radius:7px;background:var(--rb-bg);color:var(--rb-ink);text-align:left}
-.theme-option b {display:block;margin-top:7px;font-size:var(--ui-small);font-weight:500;line-height:1.5}
-.theme-option:hover {border-color:var(--rb-accent);background:var(--rb-raised)}
-.theme-option.active {border-color:var(--rb-accent);box-shadow:inset 0 0 0 1px var(--rb-accent);background:var(--rb-tint)}
-.theme-swatches {display:flex;gap:4px;pointer-events:none}
-.theme-swatches i {display:block;width:16px;height:12px;border:1px solid #ffffff28;border-radius:3px}
-.theme-other {margin-top:14px}
-.theme-other>summary {padding:8px 0;color:var(--rb-muted);font-size:var(--ui-small);cursor:pointer}
-@media(max-width:360px){.theme-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.theme-option{padding:10px 8px}}
-@media(prefers-reduced-motion:no-preference){.theme-option{transition:background-color .12s ease,border-color .12s ease}}
-:root[data-theme] .augment-card{background:var(--rb-panel);border-color:var(--rb-line);color:var(--rb-ink)}:root[data-theme] .augment-card:hover{background:var(--rb-raised);border-color:var(--rb-accent)}:root[data-theme] .augment-card.selected{border-color:var(--rb-accent)}:root[data-theme] .augment-card :is(p,.augment-footer){color:var(--rb-muted)}
+@layer themes {
+  :root[data-theme="daylight"] {
+    --rb-ally: #026aa2;
+    --rb-enemy: #c0263f;
+    --rb-caution: #9a5b08;
+    --rb-caution-bg: #fdf2dc;
+    --rb-danger: #b42318;
+    --rb-danger-bg: #fde4e2;
+    --rb-hex-prismatic: #7c3aed;
+    --rb-hex-gold: #a16207;
+    --rb-hex-silver: #475569;
+    --rb-scrollbar-thumb: #617589;
+    --rb-scrollbar-track: #e2e9ef;
+  }
+  :where(:root, body, main, section, aside, article, nav, div, ul, ol, dialog, pre, textarea, select, .hud-scroll) {
+    scrollbar-width: thin;
+    scrollbar-color: var(--rb-scrollbar-thumb) var(--rb-scrollbar-track);
+  }
+  @supports not (scrollbar-color: auto) {
+    :where(:root, body, main, section, aside, article, nav, div, ul, ol, dialog, pre, textarea, select, .hud-scroll) {scrollbar-width: auto}
+    ::-webkit-scrollbar {width: 7px; height: 7px}
+    ::-webkit-scrollbar-thumb {background: var(--rb-scrollbar-thumb); border-radius: 8px}
+    ::-webkit-scrollbar-track {background: var(--rb-scrollbar-track)}
+  }
+  :root[data-theme]:not(.hud-window) body:not(.guide-mode) {background:var(--rb-bg);color:var(--rb-ink)}
+  :root[data-theme]:not(.hud-window) :is(.panel,.modal,.drawer) {background:var(--rb-panel);border-color:var(--rb-line);color:var(--rb-ink)}
+  :root[data-theme]:not(.hud-window) :is(.panel-head,.modal-header,.modal-footer) {border-color:var(--rb-line)}
+  :root[data-theme]:not(.hud-window) :is(.select,input:not([type=checkbox]),.search-wrap) {background:var(--rb-bg);border-color:var(--rb-line);color:var(--rb-ink)}
+  :where(img[src*="/images/rune/"]) {background-color:var(--rb-rune-disc);border-radius:50%}
+  :root[data-theme] :is(button,input,select,summary,a):focus-visible {outline:2px solid var(--rb-accent);outline-offset:2px}
+  .theme-drawer {max-width:560px}
+  .theme-settings {padding:14px}
+  .theme-settings h4 {font-size:var(--ui-small);color:var(--rb-muted);font-weight:500;margin:0 0 10px}
+  .theme-grid {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+  .theme-option {min-width:0;padding:12px 9px;border:1px solid var(--rb-line);border-radius:7px;background:var(--rb-bg);color:var(--rb-ink);text-align:left}
+  .theme-option b {display:block;margin-top:7px;font-size:var(--ui-small);font-weight:500;line-height:1.5}
+  .theme-option:hover:not(:disabled) {border-color:var(--rb-accent);background:var(--rb-raised)}
+  .theme-option.active {border-color:var(--rb-accent);box-shadow:inset 0 0 0 1px var(--rb-accent);background:var(--rb-tint)}
+  .theme-swatches {display:flex;gap:4px;pointer-events:none}
+  .theme-swatches i,.theme-swatches .theme-swatch {display:block;width:16px;height:12px;border:1px solid #ffffff28;border-radius:3px;overflow:hidden}
+  .theme-other {margin-top:14px}
+  .theme-other>summary {padding:8px 0;color:var(--rb-muted);font-size:var(--ui-small);cursor:pointer}
+  @media(max-width:360px){.theme-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.theme-option{padding:10px 8px}}
+  @media(prefers-reduced-motion:no-preference){.theme-option{transition:background-color .12s ease,border-color .12s ease}}
+  :root[data-theme] .augment-card{background:var(--rb-panel);border-color:var(--rb-line);color:var(--rb-ink)}
+  :root[data-theme] .augment-card:hover:not(:disabled){background:var(--rb-raised);border-color:var(--rb-accent)}
+  :root[data-theme] .augment-card.selected{border-color:var(--rb-accent)}
+  :root[data-theme] .augment-card :is(p,.augment-footer){color:var(--rb-muted)}
+}
+
+@layer a11y {
+  :root[data-theme] :is(.btn.primary,.recommendation-ui .btn.primary) {color:var(--rb-on-accent)}
+  @media (forced-colors: active) {
+    :where(:root, body, main, section, aside, article, nav, div, ul, ol, dialog, pre, textarea, select, .hud-scroll) {scrollbar-color:auto}
+    :root[data-theme] :is(.panel,.modal,.drawer,.btn,.theme-option,.augment-card,.room-ballot-row,.companion-candidate) {border:1px solid CanvasText}
+    :root[data-theme] :is(.theme-option.active,.btn.primary,.sidebar-nav-item[aria-current=page],.item-reference-tile.active) {border:2px solid Highlight;forced-color-adjust:auto}
+    :root[data-theme] :is(button,input,select,summary,a):focus-visible {outline:2px solid Highlight;outline-offset:2px}
+  }
+}

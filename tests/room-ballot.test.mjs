@@ -111,7 +111,7 @@ test('explicit adoption is separate from voting and retains its proposal when a 
  assert.equal(roomBallotBoard(room,[],champions)[0].adopters[0].state,'changed-configuration');
  guest.share.ballot.accepted={key,role:'support'};guest.share.pick.champion='Lulu';guest.share.lineup=[{role:'support',champion:'Lulu'}];
  row=roomBallotBoard(room,[],champions)[0];assert.equal(row.voters.length,2);assert.equal(row.adopters.find(m=>m.nick==='乙').state,'changed-pick');
- const html=roomBallotView(room,[],champions);assert.match(html,/已采用 2/);assert.match(html,/2 人已改选或调整配置/);assert.match(html,/投票仅表示意向/);
+ const html=roomBallotView(room,[],champions);assert.match(html,/已采用 2/);assert.match(html,/1 人已改选/);assert.match(html,/甲：出装已换/);assert.match(html,/投票仅表示意向/);
  guest.online=false;assert.equal(roomBallotBoard(room,[],champions)[0].adopters.length,1);
 });
 

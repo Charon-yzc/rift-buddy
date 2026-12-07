@@ -251,10 +251,34 @@ test('target availability, own action, game, mode and turn changes during eligib
   const result=await f.run();assert.equal(result.complete,false,kind);assert.equal(result.steps.hover.status,'failed',kind);assert.equal(result.steps.runes.status,'skipped',kind);assert.equal(f.items,0,kind);assert(!f.calls.some(c=>c.method!=='GET'),kind);
  }
 });
-test('unconfirmed hover or spell readback cannot report complete; failed items retain the successfully written rune page id',async()=>{
+test('unconfirmed hover or spell readback cannot report complete; non-context step failures still finish remaining independent steps',async()=>{
  const f=fixture(),request=f.deps.request;f.deps.request=(auth,route,method,body)=>method==='PATCH'&&route.includes('/actions/')?null:request(auth,route,method,body);const r=await f.run();assert.equal(r.steps.hover.status,'failed');assert.equal(r.steps.runes.status,'skipped');
- const g=fixture(),read=g.deps.request;g.deps.request=(auth,route,method,body)=>method==='PATCH'&&route.endsWith('my-selection')?null:read(auth,route,method,body);const p=await g.run();assert.equal(p.complete,false);assert.equal(p.steps.spells.status,'failed');assert.equal(p.steps.runes.pageId,11);assert.equal(g.items,0);
+ const g=fixture(),read=g.deps.request;g.deps.request=(auth,route,method,body)=>method==='PATCH'&&route.endsWith('my-selection')?null:read(auth,route,method,body);const p=await g.run();assert.equal(p.complete,false);assert.equal(p.steps.spells.status,'failed');assert.equal(p.steps.runes.pageId,11);assert.equal(p.steps.items.status,'done');assert.equal(g.items,1);
  const h=fixture();h.deps.writeItems=async()=>{throw Error('没有目录写入权限');};const s=await h.run();assert.equal(s.steps.items.status,'failed');assert.equal(s.steps.runes.pageId,11);assert.equal(s.steps.spells.status,'done');assert.equal(s.complete,false);
+ const k=fixture();k.deps.writeRunes=async()=>{throw Error('客户端暂不允许替换符文');};const u=await k.run();assert.equal(u.complete,false);assert.equal(u.steps.runes.status,'failed');assert.equal(u.steps.spells.status,'done');assert.equal(u.steps.items.status,'done');assert.equal(k.items,1);
+});
+test('same-hero draft transitions (planning hover -> active pick turn -> lock, and out-of-turn ban phase) still complete runes, spells and items',async()=>{
+ // Planning hover -> active pick turn (unlocked, championId transitions 0 -> 22) during rune write
+ const turn=fixture(),turnRead=turn.deps.request;turn.own.championPickIntent=22;turn.action.championId=22;turn.value.context.championPickIntent=22;
+ turn.deps.request=async(auth,route,...args)=>{
+  const result=await turnRead(auth,route,...args);
+  if(route==='/lol-perks/v1/pages'){turn.own.championId=22;turn.own.championPickIntent=22;turn.action.completed=false;turn.session.timer.phase='BAN_PICK';}
+  return result;
+ };
+ const turnResult=await turn.run();assert.equal(turnResult.complete,true);assert.equal(turn.items,1);
+ // Active pick hover (championId=22, championPickIntent=22) -> locked (championPickIntent cleared to 0) during rune write
+ const lock=fixture(),lockRead=lock.deps.request;lock.own.championId=22;lock.own.championPickIntent=22;lock.action.championId=22;lock.value.context.championId=22;lock.value.context.championPickIntent=22;
+ lock.deps.request=async(auth,route,...args)=>{
+  const result=await lockRead(auth,route,...args);
+  if(route==='/lol-perks/v1/pages'){lock.own.championId=22;lock.own.championPickIntent=0;lock.action.completed=true;}
+  return result;
+ };
+ const lockResult=await lock.run();assert.equal(lockResult.complete,true);assert.equal(lock.items,1);
+ // Planning hover -> BAN_PICK ban phase / teammate turn (action.championId=0, isInProgress=false, championPickIntent=22)
+ const banPhase=fixture();banPhase.own.championPickIntent=22;banPhase.action.championId=0;banPhase.action.isInProgress=false;banPhase.session.timer.phase='BAN_PICK';
+ banPhase.value.context.championPickIntent=22;
+ const banResult=await banPhase.run();assert.equal(banResult.complete,true);assert.equal(banResult.steps.hover.status,'done');assert.equal(banPhase.items,1);
+ assert.ok(!banPhase.calls.some(call=>call.route.includes('/actions/')));
 });
 test('stale intent cannot authorize configuration after another champion is selected or locked',async()=>{
  for(const change of [

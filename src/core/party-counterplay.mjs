@@ -1,12 +1,19 @@
 import {COOPERATION_SKILLS} from './cooperation-skills.mjs';
+import {fingerprint} from './content-fingerprint.mjs';
 
 export const PARTY_COUNTERPLAY_PATCH='16.20',PARTY_COUNTERPLAY_REVIEWED_AT='2026-10-10';
-const source=id=>`https://ddragon.leagueoflegends.com/cdn/16.20.1/data/en_US/champion/${id}.json`;
+const source=(id,patch)=>`https://ddragon.leagueoflegends.com/cdn/${patch}.1/data/en_US/champion/${id}.json`;
+const reviewNote='按当前补丁技能结构核验继续适用';
 // Explicitly reviewed dashes. Vi R is unstoppable and Yasuo R is a blink:
 // neither is included in Poppy W's dash interruption instruction.
 const dash={Gragas:'E',Rakan:'W / E',Yasuo:'E',Vi:'Q',Ornn:'E',Sejuani:'Q',Camille:'E 二段',JarvanIV:'E→Q',Galio:'E',Diana:'E',Rell:'W 跃下'};
 const key=m=>m.role+':'+m.champion;
 const names={Poppy:'波比',Janna:'风女',Morgana:'莫甘娜',Kindred:'千珏'};
+const requiredSlots={Poppy:[1],Janna:[0,3],Morgana:[2],Kindred:[3]};
+const spellKeys='QWER';
+const jannaSpellSlots={HowlingGale:0,SowTheWind:1,EyeOfTheStorm:2,ReapTheWhirlwind:3};
+const mechanicIds=(opponent,members)=>[...new Set([opponent,...members.map(m=>m.champion)])];
+const hasText=value=>typeof value==='string'&&value.trim().length>0;
 const own={
  Kindred:{
   JarvanIV:'若本局仍有千珏，领域内不靠 E→Q/R 连交承诺击杀；留实际可用的控制接保护结束后的同一目标，或接应退出。R 地形挡住队友撤离就及时解除，不把困在领域内当作已经完成收尾。',
@@ -25,7 +32,7 @@ const own={
   Gragas:'若本局仍有波比，W 领域未处理时先留 E；E 被挡就取消这轮击飞，不能催洛 W 补进同一领域。',
   Rakan:'若本局仍有波比，W 领域未处理时不补 W 进场；E 回友军也是突进，退路穿过领域时不能当必能回去。',
   Yasuo:'若本局仍有波比，W 领域未处理时不 E 试探；R 是闪现到实际被击飞的目标，仍须一次 R 可用、落点安全与队友接应。',
-  Vi:'若本局仍有波比，W 领域未处理时先留 Q；R 的不可阻挡突进另行确认实际到达、目标与接应，不把 R 当全队都能跟进的凭证。',
+  Vi:'若本局仍有波比，蔚 R 的不可阻挡突进可以穿过波比 W，Q 仍会被 W 拦截。W 领域未处理时先留 Q；R 的不可阻挡突进另行确认实际到达、目标与接应，不把 R 当全队都能跟进的凭证。',
   Ornn:'若本局仍有波比，W 领域未处理时不按 E 能撞到地形安排击飞；实际停在半途就取消带球与后续控制接力。',
   Sejuani:'若本局仍有波比，W 领域未处理时先留 Q；实际没有到场或击飞就停，不让队友把预定落点当已成立。'
  },
@@ -42,8 +49,48 @@ const own={
  }
 };
 
-export function createPartyCounterplay(members,enemyIds,champions){
- if(!Array.isArray(members)||members.length<2||members.length>5)return null;
+function spellMatchesSlot(spell,opponent,index){
+ if(!spell||typeof spell!=='object'||Array.isArray(spell))return false;
+ const expected=spellKeys[index],slot=spell.slot,markedKey=typeof spell.key==='string'?spell.key.toUpperCase():'';
+ if(slot!=null&&slot!==index&&(typeof slot!=='string'||slot!==String(index)&&slot.toUpperCase()!==expected))return false;
+ if(/^[QWER]$/.test(markedKey)&&markedKey!==expected)return false;
+ const id=spell.id;
+ if(typeof id==='string'){
+  const idKey=id.startsWith(opponent)?id.slice(opponent.length).match(/^([QWER])(?:Wrapper)?$/)?.[1]:undefined;
+  if(idKey&&idKey!==expected||opponent==='Janna'&&Object.hasOwn(jannaSpellSlots,id)&&jannaSpellSlots[id]!==index)return false;
+ }
+ return slot!=null||[id,spell.name,spell.description,spell.tooltip,spell.key].some(hasText);
+}
+
+function poppyDashBlock(spell){
+ const description=[spell.description,spell.tooltip].find(hasText);
+ // Descriptive evidence can override a spell ID retained across a rework.
+ if(!description)return spell.id==='PoppyW';
+ const removedZh=/(?:不再|不能|不会|无法)[^。；]{0,15}(?:拦|阻止|阻挡|中断|打断)[^。；]{0,20}突进|突进[^。；]{0,10}(?:不再|不能|不会|无法)[^。；]{0,10}(?:拦|阻止|阻挡|中断|打断)/u;
+ const removedEn=/\b(?:no longer|cannot|can['’]t|does not|doesn['’]t|without)\b[^.;]{0,15}\b(?:block|stop|interrupt|prevent|cancel)\w*[^.;]{0,40}\bdash|\bdash(?:es|ing)?\b[^.;]{0,25}\b(?:no longer|cannot|can['’]t|are not|aren['’]t)\b[^.;]{0,15}\b(?:block|stop|interrupt|prevent|cancel)/iu;
+ if(removedZh.test(description)||removedEn.test(description))return false;
+ const selfDash=/\b(?:poppy|she)\s+(?:(?:now|can|will|may)\s+){0,2}dash(?:es)?\b|\b(?:gains?|grants?|allows?)\b[^.;]{0,30}\b(?:a|to)\s+dash\b|\bdash(?:es|ing)?\s+(?:forward|towards?|through)\b|(?:波比|自身|自己)(?:可以|能够|会|将|可)?(?:(?:向|朝)[^。；]{0,8})?突进/iu;
+ const blocksDash=/(?:拦|阻止|阻挡|中断|打断)[^。；]{0,25}突进|突进[^。；]{0,15}(?:拦|阻止|阻挡|中断|打断)|\b(?:block|stop|interrupt|prevent|cancel)\w*[^.;]{0,40}\bdash|\bdash(?:es|ing)?\b[^.;]{0,25}\b(?:block|stop|interrupt|prevent|cancel)/iu;
+ return (/\bdash(?:es|ing)?\b|突进|位移/iu.test(description)||/^(?:拦截|阻止|阻挡)$/u.test(description.trim()))
+   &&(!selfDash.test(description)||blocksDash.test(description));
+}
+
+export function verifyCounterplayMechanics(opponent,members,champions){
+ const champion=champions.find(c=>c.id===opponent);
+ if(!champion||!Object.hasOwn(requiredSlots,opponent))return {ok:false,reason:'mechanics-changed'};
+ if(champion.mechanics!=null){
+  const {spells}=champion.mechanics;
+  if(!Array.isArray(spells)||!requiredSlots[opponent].every(slot=>spellMatchesSlot(spells[slot],opponent,slot))
+    ||opponent==='Poppy'&&!poppyDashBlock(spells[1]))return {ok:false,reason:'mechanics-changed'};
+ }
+ const mechanicFingerprints=Object.fromEntries(mechanicIds(opponent,members).map(id=>[id,fingerprint(champions.find(c=>c.id===id)?.mechanics??null)]));
+ return {ok:true,mechanicFingerprints};
+}
+
+export function createPartyCounterplay(members,enemyIds,champions,{patch=PARTY_COUNTERPLAY_PATCH,individual=false}={}){
+ // A draft substitute may need its own cue before any teammate picks are known.
+ if(!Array.isArray(members)||members.length<(individual===true?1:2)||members.length>5)return null;
+ if(typeof patch!=='string'||!/^\d+\.\d+$/.test(patch))return null;
  members=members.map(({role,champion})=>({role,champion}));
  const byId=new Map(champions.map(c=>[c.id,c]));
  const enemies=[...new Set((Array.isArray(enemyIds)?enemyIds:[]).filter(id=>byId.has(id)))].slice(0,5);
@@ -51,6 +98,8 @@ export function createPartyCounterplay(members,enemyIds,champions){
  const rules=[];
  const add=(opponent,title,window,stop,action)=>{
   if(!enemies.includes(opponent))return;
+  const verification=verifyCounterplayMechanics(opponent,members,champions);
+  if(!verification.ok)return;
   const has=id=>members.some(m=>m.champion===id);
   rules.push({opponent,name:names[opponent],title,window,stop,members:members.map(m=>{
    let instruction=own[opponent]?.[m.champion]||action(m,byId.get(m.champion)?.name||m.champion);
@@ -59,7 +108,7 @@ export function createPartyCounterplay(members,enemyIds,champions){
    if(opponent==='Morgana'&&m.champion==='Gragas'&&!has('Yasuo'))instruction=instruction.replace('才报亚索接大','才报后续控制可以接力');
    if(opponent==='Morgana'&&m.champion==='Rakan'&&!has('Yasuo'))instruction=instruction.replace('取消备用接大','取消后续控制接力');
    return {...m,action:instruction};
-  }),sources:[source(opponent),...(opponent==='Poppy'?dashes.map(m=>source(m.champion)):[])]});
+  }),sources:[source(opponent,patch),...(opponent==='Poppy'?dashes.map(m=>source(m.champion,patch)):[])],mechanicFingerprints:verification.mechanicFingerprints});
  };
  if(dashes.length)add('Poppy','先处理 W 领域，再决定主线或备用进场',
   `遇到波比时，${dashes.map(m=>(byId.get(m.champion)?.name||m.champion)+' '+dash[m.champion]).join('、')}先留住；玩家确认路径不经过实际生效的 W 领域，或领域已结束，且目标、接应与退路成立才行动。不从英雄已选推算 W 是否就绪。`,
@@ -78,21 +127,32 @@ export function createPartyCounterplay(members,enemyIds,champions){
   '目标仍受领域保护就取消原计划的必杀收尾，不把领域内残血、聚拢或击飞当作已经击杀；技能已经交出不能再安排第二次。保护实际结束后重新核对治疗后的生命、位置、剩余技能和退路，能共同安全覆盖才接续；跟不上就共同接应退出，不在领域边缘分头追人，也不把仍受保护的中立单位报成可击杀。',
   (m,name)=>`若本局仍有千珏，${name}先报目标与自己的领域内外位置，保留实际可用的输出或控制接保护实际结束后的目标；关键技能已交就报告缺口，不把残血当必杀。队友无法安全覆盖就留接应共同退出。`);
  if(!rules.length)return null;
- return validatePartyCounterplay({schema:1,patch:PARTY_COUNTERPLAY_PATCH,reviewedAt:PARTY_COUNTERPLAY_REVIEWED_AT,enemies,rules},members);
+ return validatePartyCounterplay({schema:1,patch,reviewedAt:PARTY_COUNTERPLAY_REVIEWED_AT,enemies,rules,
+  ...(patch!==PARTY_COUNTERPLAY_PATCH?{reviewNote}:{})},members);
 }
 
 const text=(s,max)=>typeof s==='string'&&s.trim().length>0&&s.length<=max&&!/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(s);
 export function validatePartyCounterplay(value,members){
  if(!value||value.schema!==1||typeof value.patch!=='string'||!/^\d+\.\d+$/.test(value.patch)||typeof value.reviewedAt!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(value.reviewedAt)||!Array.isArray(value.enemies)||value.enemies.length<1||value.enemies.length>5||new Set(value.enemies).size!==value.enemies.length||value.enemies.some(id=>typeof id!=='string'||!/^[A-Za-z][A-Za-z0-9]{0,39}$/.test(id)))throw Error('共同反制条件的公开对手范围不正确');
  if(!Array.isArray(value.rules)||!value.rules.length||value.rules.length>4)throw Error('共同反制条件不完整');
+ if(value.reviewNote!==undefined&&(value.patch===PARTY_COUNTERPLAY_PATCH||value.reviewNote!==reviewNote))throw Error('共同反制复核说明不正确');
  const seen=new Set(),rules=value.rules.map(row=>{
   if(!Object.hasOwn(names,row?.opponent)||!value.enemies.includes(row.opponent)||seen.has(row.opponent)||!text(row.name,80)||!text(row.title,100)||!text(row.window,600)||!text(row.stop,600))throw Error('共同反制行动条件不正确');seen.add(row.opponent);
   if(!Array.isArray(row.members)||row.members.length!==members.length)throw Error('共同反制成员不完整');
   const actions=row.members.map((m,i)=>{if(key(m)!==key(members[i])||!text(m.action,400))throw Error('共同反制行动与成员不一致');return {...members[i],action:m.action};});
-  if(!Array.isArray(row.sources)||!row.sources.length||row.sources.length>7||new Set(row.sources).size!==row.sources.length||row.sources.some(url=>{const id=typeof url==='string'&&url.match(/^https:\/\/ddragon\.leagueoflegends\.com\/cdn\/[0-9.]+\/data\/en_US\/champion\/([A-Za-z][A-Za-z0-9]{0,39})\.json$/)?.[1];return !id||id!==row.opponent&&!members.some(m=>m.champion===id);})||!row.sources.some(url=>url.endsWith('/'+row.opponent+'.json')))throw Error('共同反制技能来源不正确');
-  return {opponent:row.opponent,name:row.name,title:row.title,window:row.window,stop:row.stop,members:actions,sources:[...row.sources]};
+  const ids=mechanicIds(row.opponent,members);
+  if(!Array.isArray(row.sources)||!row.sources.length||row.sources.length>7||new Set(row.sources).size!==row.sources.length||row.sources.some(url=>{const id=typeof url==='string'&&url.match(/^https:\/\/ddragon\.leagueoflegends\.com\/cdn\/[0-9.]+\/data\/en_US\/champion\/([A-Za-z][A-Za-z0-9]{0,39})\.json$/)?.[1];return !id||!ids.includes(id)||url!==source(id,value.patch);})||!row.sources.includes(source(row.opponent,value.patch)))throw Error('共同反制技能来源不正确');
+  const result={opponent:row.opponent,name:row.name,title:row.title,window:row.window,stop:row.stop,members:actions,sources:[...row.sources]};
+  if(value.patch!==PARTY_COUNTERPLAY_PATCH||row.mechanicFingerprints!==undefined){
+   const hashes=row.mechanicFingerprints;
+   if(!hashes||typeof hashes!=='object'||Array.isArray(hashes)||Object.keys(hashes).length!==ids.length
+     ||ids.some(id=>!Object.hasOwn(hashes,id)||typeof hashes[id]!=='string'||!/^[a-f0-9]{16}$/.test(hashes[id])))throw Error('共同反制技能指纹不正确');
+   result.mechanicFingerprints=Object.fromEntries(ids.map(id=>[id,hashes[id]]));
+  }
+  return result;
  });
- return {schema:1,patch:value.patch,reviewedAt:value.reviewedAt,enemies:[...value.enemies],rules};
+ return {schema:1,patch:value.patch,reviewedAt:value.reviewedAt,enemies:[...value.enemies],rules,
+  ...(value.reviewNote!==undefined?{reviewNote:value.reviewNote}:{})};
 }
 
 export const resultCounterplay=result=>result.creativePlan?.counterplay||result.counterplay||null;

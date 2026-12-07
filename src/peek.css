@@ -1,1 +1,51 @@
-:root{color-scheme:dark;font-family:"Microsoft YaHei UI",sans-serif}body{margin:0;background:transparent;overflow:hidden}button{width:100vw;height:100vh;padding:0 0 3px;border:1px solid #74ba9c;border-right:0;border-radius:15px 0 0 15px;background:#183b2ff2;color:#b5f0d2;font-size:29px;cursor:pointer}button:hover,button:focus-visible{background:#285943;color:#effff5;outline:0}body[data-side=left] button{border-right:1px solid #74ba9c;border-left:0;border-radius:0 15px 15px 0}
+html, body {
+  margin: 0;
+  background: transparent;
+}
+
+body { display: flex; justify-content: flex-end; overflow: hidden; }
+body[data-side=left] { justify-content: flex-start; }
+
+#restore {
+  --identity: var(--rb-accent);
+  width: min(28px, 100vw);
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  padding: 2px;
+  border: 1px solid var(--hud-border);
+  border-right: 0;
+  border-left: 3px solid var(--identity);
+  border-radius: 7px 0 0 7px;
+  font: 700 var(--fs-meta)/1.1 var(--rb-font-sans);
+  cursor: pointer;
+}
+
+#restore[data-kind=jungle] { --identity: var(--rb-success); }
+#restore[data-kind=economy] { --identity: var(--rb-ally); }
+#restore[data-kind=sidebar] { --identity: var(--rb-ours); }
+#restore[data-kind=hex] { --identity: var(--rb-hex-prismatic); }
+#restore svg { width: 15px; height: 15px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.peek-label { writing-mode: vertical-rl; text-orientation: upright; }
+
+#restore:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--hud-header), var(--identity) 18%);
+}
+
+#restore:focus-visible {
+  outline: 2px solid var(--rb-ours);
+  outline-offset: -4px;
+}
+
+body[data-side=left] #restore {
+  border-left: 0;
+  border-right: 3px solid var(--identity);
+  border-radius: 0 7px 7px 0;
+}
+@media (forced-colors: active) {
+  #restore { --identity: ButtonText; }
+  #restore:focus-visible { outline-color: Highlight; }
+}

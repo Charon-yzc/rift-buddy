@@ -1,23 +1,20 @@
 // Persistent host for Vue-managed routes inside the legacy renderer.
 //
-// The legacy renderer replaces large shell regions with innerHTML on every
-// state change. A Vue app mounted inside such a region would be destroyed by
-// that replacement. This host avoids rebuilding the app: it parses the new
-// shell off-DOM, moves the live mount container into the new shell's slot,
-// swaps the shells, then updates a shallow reactive state. Vue's keyed diff
-// keeps card DOM nodes (and their disclosure/scroll state) across updates.
-//
-// On navigation to a non-Vue route, unmount before replacing the shell.
+// Most background refreshes change only Vue props. Keep the shell connected
+// so a focused input retains its selection and active IME composition.
 import {createApp, h, shallowRef} from '../generated/vue.runtime.mjs';
 import FavoriteList from '../generated/FavoriteList.mjs';
 import HistoryCards from '../generated/HistoryCards.mjs';
+import ChampionLibrary from '../generated/ChampionLibrary.mjs';
+import PatchNotes from '../generated/PatchNotes.mjs';
 
-const COMPONENTS = {favorites: FavoriteList, history: HistoryCards};
+const COMPONENTS = {favorites: FavoriteList, history: HistoryCards, builds: ChampionLibrary, patches: PatchNotes};
 
 export function createVueRouteHost() {
   let app = null;
   let host = null;
   let current = null;
+  let renderedShell = null;
   const state = shallowRef({});
 
   function ensureHost(route) {
@@ -36,6 +33,7 @@ export function createVueRouteHost() {
       host?.remove();
       host = null;
       current = null;
+      renderedShell = null;
       state.value = {};
     }
   }
@@ -47,6 +45,9 @@ export function createVueRouteHost() {
       root.innerHTML = shell;
       return {mounted: false};
     }
+    if (shell === renderedShell && root.contains(host) && update(route, props)) {
+      return {mounted: true, reusedShell: true};
+    }
     const tpl = document.createElement('template');
     tpl.innerHTML = shell;
     const frag = tpl.content;
@@ -56,13 +57,14 @@ export function createVueRouteHost() {
       // A loading or empty history tab has no card list. Keep the app (and the
       // other tabs' kept-alive cards) detached until a list returns.
       if(current&&current!==route)unmount();
-      host?.remove();root.innerHTML=shell;return {mounted:false};
+      host?.remove();renderedShell=null;root.innerHTML=shell;return {mounted:false};
     }
     if (current && current !== route) unmount();
     const live = ensureHost(route);
     const focused = live.contains(document.activeElement) ? document.activeElement : null;
     slot.replaceWith(live);
     root.replaceChildren(frag);
+    renderedShell = shell;
     state.value = props||{};
     if (!app) {
       current = route;

@@ -66,7 +66,7 @@ test('teams are retained, champ-select labels do not assume actual side, and are
  // team average is invented across allies and opponents.
  arena.roster.players.forEach((p,i)=>{p.group=Math.floor(i/2)+1;});rendered=ongoingGameView(arena,data);
  assert.equal((rendered.match(/data-ongoing-team="CHERRY-\d+"/g)||[]).length,8);assert.equal((rendered.match(/<h2>斗魂小队 \d+/g)||[]).length,8);
- assert.doesNotMatch(rendered,/is-large|队伍历史分析|历史胜率 <b>/);assert.equal((rendered.match(/--ongoing-cards:2/g)||[]).length,8);
+ assert.doesNotMatch(rendered,/is-large|队伍历史分析|历史胜率 <b>/);assert.equal((rendered.match(/data-ongoing-cards="2"/g)||[]).length,8);
  const css=await readFile(new URL('../src/ongoing-game.css',import.meta.url),'utf8');assert.match(css,/\.ongoing-team-scroll\{[^}]*overflow-x:scroll/);assert.match(css,/width:240px;flex:0 0 240px/);assert.doesNotMatch(css,/100vw|position:fixed/);
 });
 
@@ -123,4 +123,56 @@ test('a loading card already has every fixed region, so arriving data never resi
  // A filtered first page can be empty while deeper pages are still loading.
  s.players.p1={detailsLoading:true,page:{games:[]}};const deeper=card(ongoingGameView(s,data));
  assert.match(deeper,/正在读取历史对局/);assert.match(deeper,/样本读取中/);assert.match(deeper,/ongoing-skeleton-tile/);assert.doesNotMatch(deeper,/没有读取到历史对局|暂无样本|没有可分析/);
+});
+
+test('busy player cards reserve two-line previews with all extra ranks and tags in native disclosures',async()=>{
+ const s=state(),p=s.roster.players[0],entry=s.players.p1;
+ const firstRank=entry.profile.ranked[0];
+ entry.profile.ranked=[
+  firstRank,
+  {...firstRank,queue:'RANKED_FLEX_SR',lp:45},
+  {...firstRank,queue:'CHERRY',lp:56},
+  {...firstRank,queue:'ranked-extra',lp:67},
+ ];
+ s.settings.tags=['self','premade','flash','winning','solo','vision'];
+ s.groups=[{players:[p.puuid,'other'],count:8}];
+ entry.analysis.spells.flashOnF=3;
+ entry.analysis.winLoss.all.winningStreak=4;
+ entry.analysis.summary.avgSoloKills=2;
+ entry.analysis.summary.avgVisionScore=22;
+
+ const loaded=card(ongoingGameView(s,data));
+ const rankPreview=loaded.match(/<div class="ongoing-rank-preview"[^>]*>([\s\S]*?)<\/div>/)?.[1];
+ const tagPreview=loaded.match(/<div class="ongoing-tags-preview">([\s\S]*?)<\/div>/)?.[1];
+ const rankMore=loaded.match(/<details class="ongoing-rank-more" data-disclosure-key="ongoing-rank-more"><summary>更多排位 · 3<\/summary>([\s\S]*?)<\/details>/)?.[1];
+ const tagMore=loaded.match(/<details class="ongoing-tags-more" data-disclosure-key="ongoing-tags-more"><summary>更多标签 · 5<\/summary>([\s\S]*?)<\/details>/)?.[1];
+ assert.match(rankPreview,/单 \/ 双排.*34 LP/);
+ assert.equal((rankPreview.match(/<p /g)||[]).length,1);
+ for(const lp of [45,56,67])assert.match(rankMore,new RegExp(lp+' LP'));
+ assert.match(tagPreview,/data-ongoing-tag-id="self"/);
+ for(const id of s.settings.tags.slice(1))assert.ok(tagMore.includes('data-ongoing-tag-id="'+id+'"'));
+ assert.equal((loaded.match(/data-ongoing-tag-id=/g)||[]).length,s.settings.tags.length);
+ assert.match(loaded,/data-scroll-key="ongoing-rank:p1"/);
+ assert.match(loaded,/data-scroll-key="ongoing-tags:p1"/);
+ assert.match(loaded,/data-ongoing-tip="rank" data-tip-player="p1"/);
+
+ entry.loading=true;
+ entry.detailsLoading=true;
+ entry.loadedDetails=3;
+ const loading=card(ongoingGameView(s,data));
+ assert.match(loading,/正在读取详细样本 3 \/ 20/);
+ assert.doesNotMatch(loading,/正在读取玩家资料…/);
+ entry.profile.ranked=entry.profile.ranked.slice(0,2);
+ const twoRanks=card(ongoingGameView(s,data));
+ assert.match(twoRanks,/34 LP/);
+ assert.match(twoRanks,/45 LP/);
+ assert.doesNotMatch(twoRanks,/ongoing-rank-more/);
+ p.hidden=true;
+ const hidden=card(ongoingGameView(s,data));
+ assert.doesNotMatch(hidden,/ongoing-rank-more|ongoing-tags-more|data-ongoing-tip="rank"|34 LP|45 LP/);
+
+ const css=await readFile(new URL('../src/ongoing-game.css',import.meta.url),'utf8');
+ assert.match(css,/\.ongoing-rank-slot\{[^}]*min-height:calc\(2lh \+ 2px\)/);
+ assert.match(css,/\.ongoing-tags\{[^}]*min-height:calc\(2\.7em \+ 16px\)/);
+ assert.deepEqual([...css.matchAll(/(\.[\w-]+)\{[^}]*overflow-y:auto/g)].map(match=>match[1]),['.ongoing-history-list']);
 });

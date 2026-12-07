@@ -1,0 +1,9 @@
+[Unit]
+Description=Twice daily Rift Buddy extra builds collection
+
+[Timer]
+OnCalendar=*-*-* 10,22:17:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target

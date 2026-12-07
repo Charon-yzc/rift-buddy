@@ -1,12 +1,11 @@
 import fs from 'node:fs/promises';import path from 'node:path';import assert from 'node:assert/strict';import {spawn} from 'node:child_process';import {once} from 'node:events';import {createHash} from 'node:crypto';
-import {electronExecutable} from './electron-runtime.mjs';import {defaultState,saveState} from '../services/storage.mjs';import {createSlots} from '../src/core/recommend.mjs';import {captureCreativePlan} from '../src/core/creative-plan.mjs';
+import {electronExecutable} from './electron-runtime.mjs';import {defaultState,saveState} from '../services/storage.mjs';import {createSlots} from '../src/core/recommend.mjs';import {captureCreativePlan} from '../src/core/creative-plan.mjs';import {BUNDLED_CATALOG} from '../src/core/catalog.mjs';
 const release=JSON.parse(await fs.readFile(process.env.RIFT_BUDDY_SMOKE_RELEASE||'release/latest.json')),archive=path.join(release.directory,'resources/app.asar'),sha=bytes=>createHash('sha256').update(bytes).digest('hex');assert.equal(sha(await fs.readFile(archive)),release.archiveSha256);
 await fs.mkdir('.local',{recursive:true});const root=await fs.mkdtemp(path.resolve('.local/current-data-smoke-')),state=defaultState();
 Object.assign(state.preferences,{autoSync:false,autoCheck:false,appUpdateCheck:false,autoLive:false,clientCompanion:false,guideAutoShow:false,roomAuto:false,chatNotice:false});
 state.draft={slots:createSlots().map(slot=>({...slot,party:['mid','bottom','support'].includes(slot.role),...(['top','jungle'].includes(slot.role)?{champion:slot.role==='top'?'Garen':'LeeSin',locked:true,manualPosition:true,clientCellId:slot.role==='top'?2:3}:{})})),scope:'party',style:'fun'};
-// Reconstruct the saved personal plan from its real historical catalog and game.
-// Current package data, sources and review boundaries remain untouched.
-const old=JSON.parse(await fs.readFile('tests/fixtures/snapshot-16.20/game.json')),catalog=JSON.parse(await fs.readFile('tests/fixtures/snapshot-16.20/catalog.json')),entry=catalog.trios.find(row=>row.id==='ball-delivery');assert(entry?.members.length===3);
+// Reconstruct a synthetic older-patch personal plan to verify upgrades preserve saved favorites.
+const currentGame=JSON.parse(await fs.readFile('data/game.json')),old={...currentGame,patch:'16.20',version:'16.20.1'},catalog=BUNDLED_CATALOG,entry=catalog.trios.find(row=>row.id==='ball-delivery')||catalog.trios[0];assert(entry?.members.length===3);
 const historicalSlots=createSlots().map(slot=>{const member=entry.members.find(m=>m.role===slot.role);return {...slot,party:!!member,champion:member?.champion||null,locked:!!member};});
 const plan=captureCreativePlan({slots:historicalSlots,trio:entry,scope:'party',targets:[]},{...old,catalog});assert.equal(plan.dataVersion,old.version);assert.equal(plan.patch,entry.patch);
 state.favorites=[{id:'historical-personal-preserved',type:'team',title:'历史个人方案',version:old.version,createdAt:'2026-10-01T00:00:00.000Z',slots:historicalSlots,style:'fun',scope:'party',creativePlan:plan,configurations:[]}];

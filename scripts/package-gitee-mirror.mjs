@@ -3,6 +3,8 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import {pathToFileURL} from 'node:url';
 import {MIRROR_PART_BYTES,setupFileName,mirrorPartName,mirrorManifestName,parseMirrorManifest,giteeReleaseUrl,releasePageUrl,deltaManifestName,parseDeltaManifest} from '../src/core/app-update.mjs';
+import {signReleaseManifest} from '../services/app-update-signature.mjs';
+import {releaseSigningKey} from './release-manifest-signing.mjs';
 
 const digest=data=>crypto.createHash('sha256').update(data).digest('hex');
 export function mergeCommand(manifest){
@@ -13,7 +15,7 @@ export function mergeCommand(manifest){
  return `@echo off\r\nsetlocal\r\nset "RIFTBUDDY_DOWNLOAD_DIR=%~dp0"\r\npowershell.exe -NoLogo -NoProfile -Command "${command}"\r\nif errorlevel 1 (\r\n  echo Merge failed. Check the message above.\r\n  pause\r\n  exit /b 1\r\n)\r\npause\r\nexit /b 0\r\n`;
 }
 
-export async function packageGiteeMirror({installer,outputDir,partBytes=MIRROR_PART_BYTES}){
+export async function packageGiteeMirror({installer,outputDir,partBytes=MIRROR_PART_BYTES,signingKey=null}){
  if(!/^\d+\.\d+\.\d+$/.test(installer?.version)||!/^([0-9a-f]{64})$/.test(installer.sha256)||!Number.isSafeInteger(installer.bytes)||installer.bytes<=0||installer.bytes>512*1024*1024)throw Error('安装包记录格式不正确');
  if(!Number.isSafeInteger(partBytes)||partBytes<=0||partBytes>MIRROR_PART_BYTES||Math.ceil(installer.bytes/partBytes)>16)throw Error('分卷大小不正确');
  const source=await fs.open(installer.output,'r');
@@ -31,7 +33,8 @@ export async function packageGiteeMirror({installer,outputDir,partBytes=MIRROR_P
    parts.push({name,bytes,sha256:digest(buffer)});offset+=bytes;
   }
   if(splitHash.digest('hex')!==installer.sha256)throw Error('安装包在分卷期间发生变化，请使用新的输出目录重新打包');
-  const manifest={schema:1,version,tag,file:setupFileName(version),bytes:installer.bytes,sha256:installer.sha256,parts};
+  const payload={schema:1,version,tag,file:setupFileName(version),bytes:installer.bytes,sha256:installer.sha256,parts};
+  const manifest=signingKey?signReleaseManifest('mirror',payload,signingKey):payload;
   parseMirrorManifest(JSON.stringify(manifest),manifest);
   const mergeName=`RiftBuddy-${version}-Merge.cmd`,manifestName=mirrorManifestName(version),merge=mergeCommand(manifest),json=JSON.stringify(manifest,null,2)+'\n';
   const deltaName=deltaManifestName(version),deltaPath=path.join(path.dirname(installer.output),deltaName),deltaAssets=[];
@@ -60,5 +63,5 @@ export async function packageGiteeMirror({installer,outputDir,partBytes=MIRROR_P
 if(process.argv[1]&&import.meta.url===pathToFileURL(path.resolve(process.argv[1])).href){
  const record=JSON.parse(await fs.readFile(process.argv[2]||'release/installer-latest.json','utf8'));
  const outputDir=path.resolve(process.argv[3]||`release/gitee-v${record.version}`);
- console.log(JSON.stringify(await packageGiteeMirror({installer:record,outputDir}),null,2));
+ console.log(JSON.stringify(await packageGiteeMirror({installer:record,outputDir,signingKey:await releaseSigningKey()}),null,2));
 }

@@ -20,7 +20,7 @@ import {validPartyCount,markedPartyCount} from '../src/core/party-range.mjs';
 import {validatePregameIntent} from '../src/core/pregame-intent.mjs';
 import {familiarMass,DEFAULT_FAMILIAR_MASS} from '../src/core/champion-usage.mjs';
 import {validateEnemyRoles} from '../src/core/enemy-roles.mjs';
-export const defaultState=()=>({schema:1,favorites:[],excluded:[],preparations:[],preferences:{chatNotice:true,style:'fun',roomAuto:true,autoSync:true,autoCheck:true,familiarityMass:DEFAULT_FAMILIAR_MASS,buildSource:normalizeBuildSource(null),presentation:normalizePresentation(null),installPath:'C:/WeGameApps/英雄联盟'},draft:null,ownedPageId:null,guide:null});
+export const defaultState=()=>({schema:1,favorites:[],excluded:[],preparations:[],preferences:{chatNotice:true,style:'fun',roomAuto:true,autoSync:true,autoCheck:true,guideHexScanPosition:'bottom',familiarityMass:DEFAULT_FAMILIAR_MASS,buildSource:normalizeBuildSource(null),presentation:normalizePresentation(null),installPath:'C:/WeGameApps/英雄联盟'},draft:null,ownedPageId:null,guide:null});
 const roles=['top','jungle','mid','bottom','support'],styles=['balanced','fun','wild'];
 const conditions=['ad','ap','control','heal','burst'];
 // Complete cooperation plans include saved member configurations. Use the
@@ -70,6 +70,8 @@ export function validateState(value) {
  const normalized={schema:1,favorites:value.favorites.map(favorite),excluded:[...new Set(value.excluded)],preparations:validatePreparations(value.preparations),
   preferences:{...(savedWindowBounds(p.mainBounds)?{mainBounds:savedWindowBounds(p.mainBounds)}:{}),...(savedWindowBounds(p.companionBounds)?{companionBounds:savedWindowBounds(p.companionBounds)}:{}),buildSource:normalizeBuildSource(p.buildSource),presentation:normalizePresentation(p.presentation),style:styles.includes(p.style)?p.style:'fun',autoCheck:p.autoCheck!==false,appUpdateCheck:p.appUpdateCheck!==false,updateMirror:mirrorPref(p.updateMirror),autoSync:p.autoSync!==false,chatNotice:p.chatNotice===undefined||p.chatNotice===true,installPath:p.installPath??defaultState().preferences.installPath,launchPath:p.launchPath||'',
    clientCompanion:p.clientCompanion!==false,companionWidth:[400,440,480,520,600].includes(p.companionWidth)?p.companionWidth:440,clickPrepare:p.clickPrepare!==false,heroClickHintDismissed:p.heroClickHintDismissed===true,includePreselected:p.includePreselected===true,flashSlot:['d','f'].includes(p.flashSlot)?p.flashSlot:'current',compactTeam:p.compactTeam!==false,autoArrange:p.autoArrange!==false,autoParty:p.autoParty!==false,partyIds:normalizePartyIds(p.partyIds),guideAutoShow:p.guideAutoShow!==false,guideEconomy:p.guideEconomy!==false,guideEquipment:p.guideEquipment!==false,guideSkills:p.guideSkills!==false,guideJungle:p.guideJungle!==false,postGamePopup:p.postGamePopup!==false,guideAfterGame:['hide','collapse','keep'].includes(p.guideAfterGame)?p.guideAfterGame:'hide',roomNick:sanitizeNick(p.roomNick)||'队友',relayUrl:normalizeRelayUrl(p.relayUrl)||'',roomAuto:p.roomAuto===undefined||p.roomAuto===true,
+   guideHexRoutes:p.guideHexRoutes===true,guideHexScanPosition:p.guideHexScanPosition==='top'?'top':'bottom',
+   ...(typeof p.sidebarCollapsed==='boolean'?{sidebarCollapsed:p.sidebarCollapsed}:{}),
    autoLive:p.autoLive!==false,ongoing:normalizeOngoingSettings(p.ongoing),familiarityMass:familiarMass(p.familiarityMass),pool:Array.isArray(p.pool)?[...new Set(p.pool.filter(hero))].slice(0,200):[],poolMode:['off','prefer','only'].includes(p.poolMode)?p.poolMode:'off',
    play:{difficulty:p.play?.difficulty==='easy'?'easy':'any',tempo:['early','teamfight','protect','poke','growth'].includes(p.play?.tempo)?p.play.tempo:'any',unusual:p.play?.unusual!==false,meleeBottom:p.play?.meleeBottom!==false},
    rolePools:Object.fromEntries(roles.map(role=>[role,{heroes:Array.isArray(p.rolePools?.[role]?.heroes)?[...new Set(p.rolePools[role].heroes.filter(hero))].slice(0,180):[],mode:['prefer','only'].includes(p.rolePools?.[role]?.mode)?p.rolePools[role].mode:'off'}])),
@@ -102,16 +104,19 @@ function readableState(raw){
  }
  return {state:validateState(state),issues};
 }
-export async function readState(root) {
- const filename=path.join(root,'settings.json');let raw;
+export async function readState(root,{readonly=false}={}) {
+ const filename=path.join(root,'settings.json'),key=path.resolve(root);let raw;
  try{if((await fs.stat(filename)).size>STATE_MAX_BYTES)throw Error('保存文件过大');raw=JSON.parse(await fs.readFile(filename,'utf8'));
-  const valid=validateState(raw);recoveryBlocked.delete(path.resolve(root));return {...defaultState(),...valid};}
+  const valid=validateState(raw);if(!readonly)recoveryBlocked.delete(key);return {...defaultState(),...valid};}
  catch(error){
-  if(error.code==='ENOENT'){recoveryBlocked.delete(path.resolve(root));return validateState(defaultState());}
-  const backupFile=`settings.json.recovery-${Date.now()}-${randomUUID()}`;let backedUp=false;
-  try{await fs.copyFile(filename,path.join(root,backupFile),fs.constants.COPYFILE_EXCL);backedUp=true;recoveryBlocked.delete(path.resolve(root));}catch{recoveryBlocked.add(path.resolve(root));}
+  if(error.code==='ENOENT'){if(!readonly)recoveryBlocked.delete(key);return validateState(defaultState());}
+  let backupFile=null;
+  if(!readonly){
+   const candidate=`settings.json.recovery-${Date.now()}-${randomUUID()}`;
+   try{await fs.copyFile(filename,path.join(root,candidate),fs.constants.COPYFILE_EXCL);backupFile=candidate;recoveryBlocked.delete(key);}catch{recoveryBlocked.add(key);}
+  }
   const recovered=readableState(raw);
-  return {...recovered.state,recovery:{issues:recovered.issues,backedUp,backupFile:backedUp?backupFile:null}};
+  return {...recovered.state,recovery:{issues:recovered.issues,backedUp:backupFile!==null,backupFile}};
  }
 }
 export async function saveState(root,state) {
@@ -140,13 +145,14 @@ export function mergeState(current,backup,champions){
  return validateState({...current,favorites,preparations,
   excluded:[...new Set([...current.excluded,...incoming.excluded])].filter(id=>champions.some(c=>c.id===id)),
   preferences:{...current.preferences,style,...(explicit('buildSource')?{buildSource:incoming.preferences.buildSource}:{}),...(explicit('presentation')?{presentation:incoming.preferences.presentation}:{}),...(explicit('autoCheck')?{autoCheck:incoming.preferences.autoCheck}:{}),...(explicit('appUpdateCheck')?{appUpdateCheck:incoming.preferences.appUpdateCheck}:{}),...(explicit('autoSync')?{autoSync:incoming.preferences.autoSync}:{}),
+   ...(typeof incoming.preferences.sidebarCollapsed==='boolean'||backup.preferences?.sidebarCollapsed===null?{sidebarCollapsed:incoming.preferences.sidebarCollapsed}:{}),
    ...(explicit('familiarityMass')?{familiarityMass:incoming.preferences.familiarityMass}:{}),
    ...(explicit('flashSlot')?{flashSlot:incoming.preferences.flashSlot}:{}),
    ...(Object.hasOwn(backup.preferences||{},'play')?{play:incoming.preferences.play}:{}),
    ...(Object.hasOwn(backup.preferences||{},'rolePools')?{rolePools:incoming.preferences.rolePools}:{}),
    ...(Object.hasOwn(backup.preferences||{},'autoLive')?{autoLive:incoming.preferences.autoLive}:{}),
    ...(Object.hasOwn(backup.preferences||{},'guideAutoShow')?{guideAutoShow:incoming.preferences.guideAutoShow}:{}),
-   ...Object.fromEntries(['guideEconomy','guideEquipment','guideSkills','guideJungle','postGamePopup'].filter(key=>explicit(key)).map(key=>[key,incoming.preferences[key]])),
+   ...Object.fromEntries(['guideEconomy','guideEquipment','guideHexRoutes','guideHexScanPosition','guideSkills','guideJungle','postGamePopup'].filter(key=>explicit(key)).map(key=>[key,incoming.preferences[key]])),
    ...(Object.hasOwn(backup.preferences||{},'guideAfterGame')?{guideAfterGame:incoming.preferences.guideAfterGame}:{}),
    ...(Object.hasOwn(backup.preferences||{},'clientCompanion')?{clientCompanion:incoming.preferences.clientCompanion}:{}),
    ...(explicit('pool')?{pool:incoming.preferences.pool.filter(id=>champions.some(c=>c.id===id))}:{}),...(explicit('poolMode')?{poolMode:incoming.preferences.poolMode}:{})},

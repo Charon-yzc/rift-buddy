@@ -6,27 +6,52 @@ import {loadPairStatisticsCache} from './pair-statistics-cache.mjs';
 import {loadRankings} from './rankings-cache.mjs';
 import {loadPatchNotes} from './patch-notes.mjs';
 import {loadAbilities} from './abilities.mjs';
+import {loadCachedAbilitiesFeed} from './abilities-feed.mjs';
 import * as imageCache from './image-cache.mjs';
 import {applyFeedBundle,feedHash} from './data-feed.mjs';
 import {pureGameSnapshot,generationBaseIdentity} from './data-generation.mjs';
-import {validSnapshot} from './data.mjs';
+import {readValidatedSnapshot,validSnapshot} from './data.mjs';
 import {validReferenceForUse,validHexReference,compareBuildPatches} from '../src/core/builds.mjs';
 import {validRankingReference,newerRanking} from '../src/core/rankings.mjs';
 import {buildSourceKey,preferBuildReference,selectBuildSource} from '../src/core/build-source.mjs';
 import {validateCatalog} from '../src/core/catalog.mjs';
 import {mergeHexPoolEvidence} from '../src/core/hex-pool-evidence.mjs';
 import {preferredPatchNotes} from '../src/core/patch-notes.mjs';
+import {loadCachedHexRankings} from './hex-rankings-feed.mjs';
+import {loadCachedHexItemsFeed} from './hex-items-feed.mjs';
+import {loadCachedCommunityRadarFeed} from './community-radar-feed.mjs';
+import {deriveLocalHexRankings} from '../src/core/hex-rankings.mjs';
 
-export async function readManualBase(root){
- try{const bytes=await fs.readFile(path.join(root,'game.json'));const game=JSON.parse(bytes);if(!validSnapshot(game))return null;return {token:feedHash(bytes),version:game.version,baseHash:generationBaseIdentity(game)};}catch{return null;}
+// Read and validate the three independent signed caches against the candidate
+// base. The same projection is used if one of them commits during preparation.
+export async function readOptionalStatistics(localRoot,next,options){
+ const [signed,hexItemStats,communityRadar]=await Promise.all([
+  loadCachedHexRankings(localRoot,next,options),loadCachedHexItemsFeed(localRoot,next,options),loadCachedCommunityRadarFeed(localRoot,next,options),
+ ]);
+ const derived=signed?null:deriveLocalHexRankings(next);
+ const {localDerived,...local}=derived||{};
+ return {hexRankings:signed||(derived?local:null),hexRankingsSource:signed?'signed':derived?'local':null,hexItemStats,communityRadar};
+}
+
+export async function readManualBase(root,{includeData=false}={}){
+ try{
+  const snapshot=await readValidatedSnapshot(root);
+  if(!snapshot)return null;
+  const {bytes,data:game}=snapshot;
+  return {token:feedHash(bytes),version:game.version,baseHash:generationBaseIdentity(game),...(includeData?{data:game}:{})};
+ }catch{return null;}
 }
 
 // All derived data and catalog issues are prepared without changing global
 // rules or current references. The owner performs the final phase/context gate.
 export async function createGameDataPreparer({bundleRoot,localRoot,catalogSummary,buildSource=()=>undefined,progress=()=>{},images=imageCache}){
- const bundled=JSON.parse(await fs.readFile(path.join(bundleRoot,'game.json'),'utf8')),bundledIdentity=generationBaseIdentity(bundled);
+ const [bundled,spells]=await Promise.all([
+  fs.readFile(path.join(bundleRoot,'game.json'),'utf8').then(JSON.parse),
+  fs.readFile(path.join(bundleRoot,'spells.json'),'utf8').then(JSON.parse).catch(()=>null),
+ ]);
+ const bundledIdentity=generationBaseIdentity(bundled);
  const bundledAbilities=await loadAbilities(bundleRoot,bundled),bundledImages=new Map(images.imageEntries({...bundled,abilityReference:bundledAbilities}));
- let spellbook={};try{const file=JSON.parse(await fs.readFile(path.join(bundleRoot,'spells.json'),'utf8'));if(file.version===bundled.version)spellbook=file.champions||{};}catch{}
+ const spellbook=spells&&spells.version===bundled.version?spells.champions||{}:{};
  return async function prepare(game,{current={},restore=false,bundle=null,manifest=null}={}){
   const next=pureGameSnapshot(game),heroes=new Map(next.champions.map(c=>[c.id,c]));if(!validSnapshot(next))throw Error('准备的基础资料不完整');
   const roots=[bundleRoot,localRoot];
@@ -48,8 +73,12 @@ export async function createGameDataPreparer({bundleRoot,localRoot,catalogSummar
   selectBuildSource(next,buildSource()||current.buildSource);
   if(bundle)applyFeedBundle(next,bundle,manifest);
   const identity=generationBaseIdentity(next),matchesBundle=identity===bundledIdentity;
+  next.gameBaseIdentity=identity;
+  // Kick off all three optional signed feed reads concurrently once next.hexBuilds is finalized,
+  // overlapping their disk I/O with image override checks and catalog validation.
+  const optionalFeedsPromise=readOptionalStatistics(localRoot,next);
   // Version alone cannot authenticate values against a same-version hotfix.
-  next.abilityReference=matchesBundle?bundledAbilities:null;
+  next.abilityReference=matchesBundle?bundledAbilities:await loadCachedAbilitiesFeed(localRoot,next);
   // Keep the validated bundled text available for explicit comparison, without
   // treating its values as belonging to a different active game snapshot.
   next.historicalAbilityReference=matchesBundle?null:bundledAbilities;
@@ -59,6 +88,7 @@ export async function createGameDataPreparer({bundleRoot,localRoot,catalogSummar
   next.imageOverrides={...Object.fromEntries(entries.filter(([key])=>!bundledKeys.has(key))),...cached.overrides};
   const summary=catalogSummary(next);next.catalog=validateCatalog(summary.catalog);next.catalogInfo=summary.info;
   next.communityHexRoutes=current.patch===next.patch?current.communityHexRoutes||null:null;
+  Object.assign(next,await optionalFeedsPromise);
   return {data:next,imageCache:{saved:cached.saved,failed:cached.failed}};
  };
 }

@@ -7,13 +7,14 @@ export const OBJECTIVE_RULES={patch:'16.20',reviewedAt:'2026-10-08',sources:[
  'https://www.leagueoflegends.com/en-us/news/game-updates/patch-26-1-notes/'
 ]};
 const normalQueues=new Set([400,420,430,440,490]);
+const objectiveNames={DragonKill:'元素亚龙',BaronKill:'纳什男爵',HeraldKill:'峡谷先锋',HordeKill:'虚空巢虫',AtakhanKill:'厄塔汗',TurretKilled:'防御塔'};
 export function clockLabel(seconds){if(!Number.isFinite(seconds)||seconds<0)return '—';const n=Math.ceil(seconds);return `${Math.floor(n/60)}:${String(n%60).padStart(2,'0')}`;}
 const prepare={jungle:'先规划刷野方向和惩戒，确认队友能否先到；不要独自开资源。',support:'先与队友处理兵线，再一起布置河道视野；避免独自探草。',top:'先处理边线，确认传送与队友是否需要你；不要为了资源白丢整波线。',mid:'先处理兵线，再和打野一起进入河道；确认对方是否先到。',bottom:'提前补给并处理兵线，跟队友进入河道；先保证安全输出位置。'};
 export function objectiveRhythm({live,role,patch,plan,champion,confirmed=false,protectId,data}={}){
  const time=live?.gameTime;
  if(!live?.matched||!Number.isFinite(time)||time<0)return {available:false,reason:'进入本局并读取游戏时间后显示资源准备。',rows:[],recent:[]};
  const feed=live.objectives,events=feed?.available&&Array.isArray(feed.events)?feed.events.filter(e=>Number.isFinite(e.time)&&e.time<=time+2):[];
- const recent=events.filter(e=>e.kind!=='GameStart').slice(-5).reverse().map(e=>({...e,label:e.kind==='DragonKill'?e.dragon==='Elder'?'远古巨龙':'元素亚龙':e.kind==='BaronKill'?'纳什男爵':'峡谷先锋'}));
+ const recent=events.filter(e=>Object.hasOwn(objectiveNames,e.kind)).slice(-5).reverse().map(e=>({...e,label:e.kind==='DragonKill'&&e.dragon==='Elder'?'远古巨龙':objectiveNames[e.kind]}));
  if(live.mapId!==11||!normalQueues.has(live.queueId))return {available:false,reason:live.queueId===480?'快速模式资源规则不同，当前只显示已读取的资源击杀事件。':'当前队列规则尚未确认，只显示已读取的资源击杀事件。',rows:[],recent};
  const rows=[],stale=patch!==OBJECTIVE_RULES.patch;
  const row=(id,name,spawn,basis)=>{
@@ -31,7 +32,10 @@ export function objectiveRhythm({live,role,patch,plan,champion,confirmed=false,p
  else if(last&&completeSides&&!elder)row('dragon','元素亚龙',last.time+300,'公开击杀事件 + 5 分钟');
  else if(history&&!last)row('dragon','元素亚龙',300,'首次出现时间');
  else rows.push({id:'dragon',name:'龙区',state:'unknown',label:'龙魂阶段待确认',action:'事件未完整读取或击杀队伍不明，请看游戏内龙区计时；不会把远古龙误算成元素龙。',basis:'公开事件不足'});
- if(!events.some(e=>e.kind==='HeraldKill')&&time<1200){if(time<885)row('grubs','虚空巢虫',480,'首次出现时间 · 14:45 前窗口');if(time<1200)row('herald','峡谷先锋',900,'首次出现时间');}
+ if(!events.some(e=>e.kind==='HeraldKill')&&time<1200){
+  if(time<885&&!events.some(e=>e.kind==='HordeKill'))row('grubs','虚空巢虫',480,'首次出现时间 · 14:45 前窗口');
+  row('herald','峡谷先锋',900,'首次出现时间');
+ }
  const baron=events.filter(e=>e.kind==='BaronKill').at(-1);
  // First-spawn timing is authoritative here; after a kill, show the observed
  // event rather than claiming an unverified respawn timer.

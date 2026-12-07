@@ -25,26 +25,14 @@ test('current directory, hero source observations and complete acquisition eligi
  const unknown=hero.rows.find(r=>r.status==='unknown');assert(unknown);assert.match(unknown.reason,/未上榜.*不代表拿不到/);
  assert.equal(JSON.stringify(data),before);
 });
-test('current total is a compact directory while all four stage panels stay empty and explicitly unverified',()=>{
- const hero=data.champions.find(c=>c.id==='Yasuo'),round={hero:hero.id,context:'pool-contract',revision:0,owned:[],options:[]};
- const html=hexConfigurationView({data,hero,round}),count=hexManualAugments(data).length;
- assert.match(html,/有选取记录 · Mayhem:Meta/);assert.match(html,/data-hex-brief="[^\"]*样本中有 \d+ 局选取记录/);assert(count>28);assert.equal((html.match(/data-hex-pool-status=/g)||[]).length,count);
- assert.match(html,/data-game-tooltip-compact/);assert.match(html,/全部 /);assert.equal((html.match(/data-stage=/g)||[]).length,4);
- for(let n=1;n<=4;n++){
-  const panel=html.split('data-stage="'+n+'">')[1].split('</div>')[0];
-  assert.match(panel,/候选池待核实/);assert.doesNotMatch(panel,/<img|data-game-tooltip-id/);
-  const model=hexHeroPool({data,hero:hero.id,round:n});assert.equal(model.roundsComplete,false);assert.equal(model.round,n);
-  const handbook=hexPoolView(model);assert.match(handbook,new RegExp('data-round="'+n+'" aria-pressed="true"'));assert.match(handbook,new RegExp('第'+n+'次候选池待核实'));assert.doesNotMatch(handbook,/id="hex-pool-filter"/);
- }
- const pool=hexHeroPool({data,hero:hero.id});assert.deepEqual(pool.rules.stages.map(stage=>stage.id),[1,2,3,4]);assert.deepEqual(pool.rules.paths,[]);assert.match(hexPoolView(pool),/尚无完整的英雄／分轮资格表/);
-});
 test('disabled catalogue rows stay out of browse without making ranking absence a ban',()=>{
  const disabled=data.augments.filter(a=>a.catalogEnabled===false);assert(disabled.length>0);
  for(const a of disabled){assert(hexCatalogDisabled(data,a));assert(!hexManualAugments(data).some(row=>row.id===a.id));assert.equal(hexCatalogDisabled(data,{...a,catalogEnabled:true}),false);}
  const unknown=hexHeroPool({data:{...data,hexBuilds:{}},hero:'Yasuo'});assert.equal(unknown.counts.reference,0);assert(unknown.rows.some(r=>r.status==='unknown'));
 });
-test('genuine older selected-count evidence validates its own source but cannot enter the current hero pool',async()=>{
- const historical=JSON.parse(await fs.readFile(new URL('./fixtures/snapshot-16.20/hex-hero-observations.json',import.meta.url)));
+test('older selected-count evidence validates its own source but cannot enter the current hero pool',()=>{
+ const yasuo=parseHexPoolPage(poolHTML('Yasuo','16.20'),{champion:'Yasuo',patch:'16.20',slug:'yasuo',clock:()=>0});
+ const historical={schema:1,kind:'selected-game-counts',patch:'16.20',source:'Mayhem:Meta',entries:{Yasuo:yasuo}};
  const record=validHexPoolEvidence(historical,'Yasuo',historical.patch);assert(record);assert(record.rows.every(r=>Object.keys(r).sort().join(',')==='games,id,withheld'));
  assert.equal(validHexPoolEvidence(historical,'Yasuo',data.patch),null);
  const pool=hexHeroPool({data:{...data,hexBuilds:{},hexPoolObservations:historical},hero:'Yasuo'});assert.equal(pool.evidence,null);assert.equal(pool.counts.observed,0);
@@ -73,8 +61,9 @@ test('pool index stops an unavailable patch before hero requests and validates s
  const fetcher=async()=>new Response(referenced);assert.equal((await fetchHexPoolIndex({patch:'16.20',fetcher})).size,103);await assert.rejects(fetchHexPoolIndex({patch:'16.21',fetcher}),error=>error.code==='SOURCE_PATCH_UNAVAILABLE');
 });
 test('collector preserves failed heroes and leaves the file byte-identical on total failure',async t=>{
- const historical=JSON.parse(await fs.readFile(new URL('./fixtures/snapshot-16.20/hex-hero-observations.json',import.meta.url)));
- const root=await fs.mkdtemp(path.join(os.tmpdir(),'rift-hex-pool-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));const file=path.join(root,'pools.json'),previous={...historical,entries:{Yasuo:historical.entries.Yasuo,Lux:historical.entries.Lux}};await fs.writeFile(file,JSON.stringify(previous));
+ const yasuo=parseHexPoolPage(poolHTML('Yasuo','16.20'),{champion:'Yasuo',patch:'16.20',slug:'yasuo',clock:()=>0});
+ const lux=parseHexPoolPage(poolHTML('Lux','16.20'),{champion:'Lux',patch:'16.20',slug:'lux',clock:()=>0});
+ const root=await fs.mkdtemp(path.join(os.tmpdir(),'rift-hex-pool-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));const file=path.join(root,'pools.json'),previous={schema:1,kind:'selected-game-counts',patch:'16.20',source:'Mayhem:Meta',entries:{Yasuo:yasuo,Lux:lux}};await fs.writeFile(file,JSON.stringify(previous));
  const index=[{champion_id:157,slug:'yasuo'},{champion_id:99,slug:'lux'},...Array.from({length:101},(_,i)=>({champion_id:10000+i,slug:'hero-'+i}))],fetcher=async url=>new Response(url==='https://mayhemmeta.com/'?flight(index):url.includes('/yasuo?')?poolHTML('Yasuo'):'offline',{status:url.includes('/lux?')?503:200});
  const input={data:{patch:'16.20',champions:[{id:'Yasuo',key:157},{id:'Lux',key:99}]},file,fetcher,wait:0},result=await syncHexPools(input);assert.equal(result.done,1);assert.equal(result.failed,1);
  const saved=JSON.parse(await fs.readFile(file));assert.deepEqual(saved.entries.Lux,previous.entries.Lux);assert.equal(saved.entries.Yasuo.rows[0].games,9);

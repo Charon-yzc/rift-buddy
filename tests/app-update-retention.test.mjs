@@ -40,10 +40,15 @@ test('opening the download directory refuses files and linked locations',async t
 });
 
 test('the folder IPC ignores renderer paths and reports opening failures without changing updates',async()=>{
- const source=await fs.readFile(new URL('../electron/main.cjs',import.meta.url),'utf8'),handlers=new Map(),opened=[];
+ const {createAppUpdaterCoordinator}=await import('../electron/kernel/app-updater-coordinator.cjs');
+ const handlers=new Map(),opened=[];
  let failure='',refuse=false;
- vm.runInNewContext(source.slice(source.indexOf(" guard('app-update-open-folder'"),source.indexOf(" guard('app-update-check'")),{
-  guard:(name,fn)=>handlers.set(name,fn),updater:()=>({downloadDirectory:async()=>{if(refuse)throw Error('invalid folder');return 'trusted-update-folder';}}),shell:{openPath:async directory=>{opened.push(directory);return failure;}}
+ createAppUpdaterCoordinator({
+  guard:(name,fn)=>handlers.set(name,fn),
+  updater:()=>({downloadDirectory:async()=>{if(refuse)throw Error('invalid folder');return 'trusted-update-folder';}}),
+  shell:{openPath:async directory=>{opened.push(directory);return failure;}},
+  app:{getVersion:()=> '1.0.0',quit:()=>{}},compareVersions,releasePageUrl,getState:()=>({preferences:{}}),
+  isQuitting:()=>false,markQuitting:()=>{},publishProgress:()=>{},startBackgroundSweeps:false,
  });
  const open=handlers.get('app-update-open-folder');assert.equal(await open('untrusted-renderer-path'),true);assert.deepEqual(opened,['trusted-update-folder']);
  failure='EACCES';await assert.rejects(open(),/无法打开更新文件夹：EACCES/);
@@ -116,13 +121,23 @@ test('same-version and older packages cannot be downloaded or installed',async t
  }
 });
 
-async function mainFixture({remote='3.0.0',paused=false,offline=false,serviceOverride=null}={}){
- const source=await fs.readFile(new URL('../electron/main.cjs',import.meta.url),'utf8'),handlers=new Map(),snapshots=[],calls={check:0,cleanup:0,install:0,quit:0};
+async function mainFixture({remote='3.0.0',paused=false,offline=false,serviceOverride=null,initialUpdater=null,scheduleTimeout=null}={}){
+ const {createAppUpdaterCoordinator}=await import('../electron/kernel/app-updater-coordinator.cjs');
+ const handlers=new Map(),snapshots=[],calls={check:0,cleanup:0,install:0,quit:0};let quitting=false;
  const release=version=>({version,tag:'v'+version,url:releasePageUrl('v'+version)}),cached={...release('2.0.0'),bytes:10,sha256:'0'.repeat(64),kind:'full'};
- const service={pending:async()=>paused?null:cached,verify:async()=>true,partial:async()=>paused?{release:release('2.0.0'),received:5,total:10,kind:'full',via:'direct'}:null,check:async()=>{calls.check++;if(offline)throw Error('fixture offline');return {status:'available',release:release(remote)};},cleanup:async()=>{calls.cleanup++;},install:async()=>{calls.install++;return {dryRun:true,launched:false};}};
- const context={Promise,AbortController,AbortSignal,Error,quitting:false,win:null,state:{preferences:{}},app:{getVersion:()=> '1.0.0',quit:()=>{calls.quit++;}},guard:(name,handler)=>handlers.set(name,handler),compareAppVersion:compareVersions,releasePageUrl,updater:()=>serviceOverride||service,publishWindows:(_channel,status)=>snapshots.push(status),seed:{phase:'ready',release:release('2.0.0'),record:cached}};
- vm.createContext(context);vm.runInContext(source.slice(source.indexOf(' let appUpdateStatus='),source.indexOf(' const {changePresentation}'))+source.slice(source.indexOf(" guard('app-update-check'"),source.indexOf(" guard('apply-runes'")),context);
- return {handlers,snapshots,calls,context,ready:()=>vm.runInContext('appUpdateStatus=seed',context)};
+ const service={pending:async()=>paused?null:cached,verify:async()=>true,partial:async()=>paused?{release:release('2.0.0'),received:5,total:10,kind:'full',via:'direct'}:null,check:async()=>{calls.check++;if(offline)throw Error('fixture offline');return {status:'available',release:release(remote)};},cleanup:async()=>{calls.cleanup++;},install:async()=>{calls.install++;return {dryRun:true,launched:false};},sweep:async()=>{}};
+ const seed={phase:'ready',release:release('2.0.0'),record:cached};
+ const coordinator=createAppUpdaterCoordinator({
+  guard:(name,handler)=>handlers.set(name,handler),shell:{openPath:async()=>''},
+  app:{getVersion:()=> '1.0.0',quit:()=>{calls.quit++;}},
+  updater:()=>serviceOverride||service,initialUpdater:initialUpdater||serviceOverride||service,
+  compareVersions,releasePageUrl,getState:()=>({preferences:{}}),
+  isQuitting:()=>quitting,markQuitting:()=>{quitting=true;},
+  publishProgress:status=>snapshots.push(status),
+  ...(scheduleTimeout?{scheduleTimeout}:{}),
+  startBackgroundSweeps:false,
+ });
+ return {coordinator,handlers,snapshots,calls,ready:()=>coordinator.setStatus(seed)};
 }
 
 test('checking with an already downloaded package discovers and selects the actual newer release',async()=>{
@@ -148,19 +163,19 @@ test('offline install click can still hand off a previously verified package',as
 });
 
 test('post-install cleanup retry is detached and skips active update operations',async()=>{
- const source=await fs.readFile(new URL('../electron/main.cjs',import.meta.url),'utf8');let retry,sweeps=0,detached=0;
- const context={appUpdateFlight:null,appUpdateInstallFlight:null,appUpdateAbort:null,appUpdater:{sweep:async()=>{sweeps++;}},setTimeout:(callback,ms)=>{assert.equal(ms,15000);retry=callback;return {unref:()=>{detached++;}};}};
- vm.runInNewContext(source.slice(source.indexOf(' const appUpdateCleanupTimer='),source.indexOf(' let appUpdateStatus=')),context);assert.equal(detached,1);
- for(const key of ['appUpdateFlight','appUpdateInstallFlight','appUpdateAbort']){context[key]={};retry();assert.equal(sweeps,0);context[key]=null;}
- retry();await context.appUpdateFlight;assert.equal(sweeps,1);assert.equal(context.appUpdateFlight,null);
+ let retry,sweeps=0,detached=0;
+ const f=await mainFixture({initialUpdater:{sweep:async()=>{sweeps++;}},scheduleTimeout:(callback,ms)=>{assert.equal(ms,15000);retry=callback;return {unref:()=>{detached++;}};}});
+ f.coordinator.scheduleCleanupRetry();assert.equal(detached,1);
+ for(const [set,clear] of [[()=>f.coordinator.setFlight({}),()=>f.coordinator.setFlight(null)],[()=>f.coordinator.setInstallFlight({}),()=>f.coordinator.setInstallFlight(null)],[()=>f.coordinator.setAbort({}),()=>f.coordinator.setAbort(null)]]){set();retry();assert.equal(sweeps,0);clear();}
+ retry();await f.coordinator.getFlight();assert.equal(sweeps,1);assert.equal(f.coordinator.getFlight(),null);
 });
 
 test('cleanup retry holds the actual update mutex until its asynchronous filesystem work settles',async()=>{
- const f=await mainFixture(),source=await fs.readFile(new URL('../electron/main.cjs',import.meta.url),'utf8'),started=Promise.withResolvers(),gate=Promise.withResolvers();let retry;
- Object.assign(f.context,{appUpdater:{sweep:async()=>{started.resolve();await gate.promise;}},setTimeout:callback=>{retry=callback;return {unref(){}};}});
- vm.runInContext(source.slice(source.indexOf(' const appUpdateCleanupTimer='),source.indexOf(' let appUpdateStatus=')),f.context);f.ready();retry();await started.promise;
+ const started=Promise.withResolvers(),gate=Promise.withResolvers();let retry;
+ const f=await mainFixture({initialUpdater:{sweep:async()=>{started.resolve();await gate.promise;}},scheduleTimeout:callback=>{retry=callback;return {unref(){}};}});
+ f.coordinator.scheduleCleanupRetry();f.ready();retry();await started.promise;
  await assert.rejects(f.handlers.get('app-update-download')(),/正在处理/);await assert.rejects(f.handlers.get('app-update-install')(),/请等待/);await f.handlers.get('app-update-check')();assert.equal(f.calls.check,0);assert.equal(f.calls.install,0);assert.equal(f.calls.cleanup,0);
- const flight=vm.runInContext('appUpdateFlight',f.context);gate.resolve();await flight;assert.equal(vm.runInContext('appUpdateFlight',f.context),null);await f.handlers.get('app-update-check')();assert.equal(f.calls.check,1);
+ const flight=f.coordinator.getFlight();gate.resolve();await flight;assert.equal(f.coordinator.getFlight(),null);await f.handlers.get('app-update-check')();assert.equal(f.calls.check,1);
 });
 
 test('corrupt completed-package verification in the real main handler preserves a newer paused download',async t=>{
@@ -181,7 +196,8 @@ test('rejecting one completed installer leaves a separate newer paused update in
 });
 
 test('isolated application profiles never sweep the real updater cache',async()=>{
- const source=await fs.readFile(new URL('../electron/main.cjs',import.meta.url),'utf8'),code=source.slice(source.indexOf(' const appUpdateBase='),source.indexOf(' const updater='))+'appUpdateBase',profile=path.join(os.tmpdir(),'isolated-profile'),globalTemp=path.join(os.tmpdir(),'real-temp');
- const options=env=>vm.runInNewContext(code,{path,storeRoot:profile,app:{getVersion:()=> '2.0.0',isPackaged:false,getPath:()=>globalTemp},process:{env,execPath:process.execPath}});
+ const {buildAppUpdateBase}=await import('../electron/kernel/app-updater-coordinator.cjs');
+ const profile=path.join(os.tmpdir(),'isolated-profile'),globalTemp=path.join(os.tmpdir(),'real-temp');
+ const options=env=>buildAppUpdateBase({app:{getVersion:()=> '2.0.0',isPackaged:false,getPath:()=>globalTemp},storeRoot:profile,env,execPath:process.execPath});
  assert.equal(options({RIFT_BUDDY_USER_DATA:profile}).tempDir,path.join(profile,'update-tmp'));assert.equal(options({}).tempDir,path.join(globalTemp,'rift-buddy-update'));assert.equal(options({RIFT_BUDDY_USER_DATA:profile,RIFT_BUDDY_UPDATE_TEMPDIR:path.join(profile,'custom')}).tempDir,path.join(profile,'custom'));
 });

@@ -7,13 +7,32 @@ function same(a,b){
  if(object(a)&&object(b)){const keys=Object.keys(a);return keys.length===Object.keys(b).length&&keys.every(key=>Object.hasOwn(b,key)&&same(a[key],b[key]));}
  return false;
 }
-function restoreValue(before,failed,current){
+function restoreKeyed(before,failed,current,identity,identityFields){
+ const previous=new Map(before.map(value=>[identity(value),value]));
+ const rejected=new Map(failed.map(value=>[identity(value),value]));
+ const latest=new Map(current.map(value=>[identity(value),value]));
+ for(const key of new Set([...previous.keys(),...rejected.keys()])){
+  const failedEntry=rejected.get(key),currentEntry=latest.get(key);
+  let base=previous.get(key);
+  if(identityFields&&base===undefined&&failedEntry&&currentEntry&&!same(failedEntry,currentEntry)){
+   base=Object.fromEntries(identityFields.filter(field=>failedEntry[field]!==undefined).map(field=>[field,failedEntry[field]]));
+  }
+  const value=restoreValue(base,failedEntry,currentEntry);
+  if(value===undefined)latest.delete(key);else latest.set(key,value);
+ }
+ return structuredClone([...latest.values()]);
+}
+function restoreValue(before,failed,current,field=''){
  if(same(before,failed))return structuredClone(current);
  if(same(current,failed))return structuredClone(before);
+ if(Array.isArray(current)&&(before===undefined||Array.isArray(before))&&(failed===undefined||Array.isArray(failed))){
+  if(field==='excluded')return restoreKeyed(before??[],failed??[],current,value=>value);
+  if(field==='favorites')return restoreKeyed(before??[],failed??[],current,value=>value.id);
+ }
  if(object(before)&&object(failed)&&object(current)){
   const restored=structuredClone(current);
   for(const key of new Set([...Object.keys(before),...Object.keys(failed)])){
-   const value=restoreValue(before[key],failed[key],current[key]);
+   const value=restoreValue(before[key],failed[key],current[key],key);
    if(value===undefined)delete restored[key];else restored[key]=value;
   }
   return restored;
@@ -69,16 +88,6 @@ export function rollbackUnacceptedState(before,failed,current){
   restored.draft.slots=[...latest.values()];
   if(dependent.size)for(const field of ['playerPosition','soloRole','partyCount','partyRangeMode','partyAutoCount']){if(Object.hasOwn(current.draft,field))restored.draft[field]=structuredClone(current.draft[field]);else delete restored.draft[field];}
  }
- const previous=new Map((before.preparations||[]).map(value=>[preparationIdentity(value),value]));
- const rejected=new Map((failed.preparations||[]).map(value=>[preparationIdentity(value),value]));
- const latest=new Map((current.preparations||[]).map(value=>[preparationIdentity(value),value]));
- for(const key of new Set([...previous.keys(),...rejected.keys()])){
-  const failedEntry=rejected.get(key),currentEntry=latest.get(key);
-  const identity=failedEntry&&Object.fromEntries(['id','role','mode','comboId'].filter(field=>failedEntry[field]!==undefined).map(field=>[field,failedEntry[field]]));
-  const base=previous.get(key)||(!same(failedEntry,currentEntry)&&currentEntry?identity:undefined);
-  const value=restoreValue(base,failedEntry,currentEntry);
-  if(value===undefined)latest.delete(key);else latest.set(key,value);
- }
- restored.preparations=[...latest.values()];
+ restored.preparations=restoreKeyed(before.preparations||[],failed.preparations||[],current.preparations||[],preparationIdentity,['id','role','mode','comboId']);
  return restored;
 }

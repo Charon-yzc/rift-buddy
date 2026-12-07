@@ -15,6 +15,7 @@ const MODES=['rift','hex','aram'];
 export const MAX_FRAME=65536;
 const HERO=/^[A-Za-z][A-Za-z0-9]{0,39}$/;
 const CODE=/^\d{6}$/;
+const MEMBER_ID=/^[A-Za-z0-9_-]{8,32}$/;
 
 // 6-digit room code: shown to the table, not secret on its own.
 export function makeRoomCode(rand=Math.random){
@@ -23,6 +24,14 @@ export function makeRoomCode(rand=Math.random){
 }
 export const validRoomCode=value=>CODE.test(String(value||''));
 export const validPin=value=>/^\d{6}$/.test(String(value||''));
+export const sanitizeMemberId=value=>typeof value==='string'&&MEMBER_ID.test(value)?value:null;
+export function makeMemberId(fillRandom=bytes=>globalThis.crypto.getRandomValues(bytes)){
+ const bytes=new Uint8Array(12);
+ fillRandom(bytes);
+ let bin='';
+ for(const b of bytes)bin+=String.fromCharCode(b);
+ return btoa(bin).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+}
 
 // Strip every control, formatting and default-ignorable character (C0/C1,
 // zero-width joiners, bidi overrides, separation and variation selectors,
@@ -168,15 +177,23 @@ export function validateHello(value){
  if(value?.kind!=='hello'||value.v!==ROOM_PROTOCOL)return null;
  const room=String(value.room||''),pin=String(value.pin||''),who=nick(value.nick);
  if(!validRoomCode(room)||!validPin(pin)||!who)return null;
- return {kind:'hello',v:ROOM_PROTOCOL,room,pin,nick:who,...(value.packedStates===PACKED_STATES_VERSION?{packedStates:PACKED_STATES_VERSION}:{})};
+ const memberId=value.memberId===undefined?undefined:sanitizeMemberId(value.memberId);
+ if(value.memberId!==undefined&&!memberId)return null;
+ return {kind:'hello',v:ROOM_PROTOCOL,room,pin,nick:who,...(memberId?{memberId}:{}),...(value.packedStates===PACKED_STATES_VERSION?{packedStates:PACKED_STATES_VERSION}:{})};
 }
 export function validateWelcome(value){
  if(value?.kind!=='welcome'||value.v!==ROOM_PROTOCOL)return null;
  const room=String(value.room||'');
  if(!validRoomCode(room))return null;
- const members=Array.isArray(value.members)?value.members.map(m=>nick(m?.nick)).filter(Boolean).slice(0,12):[];
- const packedMembers=Array.isArray(value.members)?value.members.filter(m=>m?.packedStates===PACKED_STATES_VERSION&&members.includes(nick(m.nick))).map(m=>nick(m.nick)):[];
- return {kind:'welcome',v:ROOM_PROTOCOL,room,members,...(value.ballots===1?{ballots:1}:{}),...(value.multiVotes===1?{multiVotes:1}:{}),...(value.adoptions===1?{adoptions:1}:{}),...(value.championUsage===CHAMPION_USAGE_VERSION?{championUsage:CHAMPION_USAGE_VERSION}:{}),...(value.packedStates===PACKED_STATES_VERSION?{packedStates:PACKED_STATES_VERSION,packedMembers}:{})};
+ const rawMembers=Array.isArray(value.members)?value.members.slice(0,12):[];
+ const members=rawMembers.map(m=>nick(m?.nick)).filter(Boolean);
+ const packedMembers=rawMembers.filter(m=>m?.packedStates===PACKED_STATES_VERSION&&members.includes(nick(m.nick))).map(m=>nick(m.nick));
+ const memberIds=Object.create(null);
+ for(const m of rawMembers){
+  const n=nick(m?.nick),id=sanitizeMemberId(m?.memberId);
+  if(n&&id)memberIds[n]=id;
+ }
+ return {kind:'welcome',v:ROOM_PROTOCOL,room,members,...(Object.keys(memberIds).length?{memberIds}:{}),...(value.ballots===1?{ballots:1}:{}),...(value.multiVotes===1?{multiVotes:1}:{}),...(value.adoptions===1?{adoptions:1}:{}),...(value.championUsage===CHAMPION_USAGE_VERSION?{championUsage:CHAMPION_USAGE_VERSION}:{}),...(value.packedStates===PACKED_STATES_VERSION?{packedStates:PACKED_STATES_VERSION,packedMembers}:{})};
 }
 // Votes identify the full sanitized proposal, including each member's setup.
 // The same champions with another route must remain a different choice.
@@ -220,6 +237,8 @@ export function sanitizeShare(value){
  const from=nick(value.from),team=lineup(value.lineup),at=stamp(value.at);
  const selected=value.pick==null?null:pick(value.pick);
  if(!from||!team||at===null||(value.pick!=null&&selected===null))return null;
+ const memberId=value.memberId===undefined?undefined:sanitizeMemberId(value.memberId);
+ if(value.memberId!==undefined&&!memberId)return null;
  if(value.mode!==undefined&&!MODES.includes(value.mode))return null;
  const builds=configurations(value.configurations,team);if(builds===null)return null;
  let strategy;
@@ -228,19 +247,23 @@ export function sanitizeShare(value){
  let intent;
  if(value.intent!=null){if(!['',...ROLES].includes(value.intent.role)||value.intent.champion!==null&&!(typeof value.intent.champion==='string'&&HERO.test(value.intent.champion)))return null;intent={role:value.intent.role,champion:value.intent.champion};}
  let championUsage;if(value.championUsage!==undefined)try{championUsage=cleanSharedChampionUsage(value.championUsage);}catch{return null;}
- return {kind:'state',v:ROOM_PROTOCOL,from,lineup:team,pick:selected,at,...(value.mode!==undefined?{mode:value.mode}:{}),...(builds!==undefined?{configurations:builds}:{}),...(strategy?{strategy}:{}),...(ballot?{ballot}:{}),...(intent?{intent}:{}),...(championUsage!==undefined?{championUsage}:{})};
+ return {kind:'state',v:ROOM_PROTOCOL,from,...(memberId?{memberId}:{}),lineup:team,pick:selected,at,...(value.mode!==undefined?{mode:value.mode}:{}),...(builds!==undefined?{configurations:builds}:{}),...(strategy?{strategy}:{}),...(ballot?{ballot}:{}),...(intent?{intent}:{}),...(championUsage!==undefined?{championUsage}:{})};
 }
 export function validateLeave(value){
  if(value?.kind!=='leave'||value.v!==ROOM_PROTOCOL)return null;
  const from=nick(value.from);
- return from?{kind:'leave',v:ROOM_PROTOCOL,from}:null;
+ const memberId=value.memberId===undefined?undefined:sanitizeMemberId(value.memberId);
+ if(value.memberId!==undefined&&!memberId)return null;
+ return from?{kind:'leave',v:ROOM_PROTOCOL,from,...(memberId?{memberId}:{})}:null;
 }
 // Online presence poke: the host announces a newcomer so existing guests can
 // list the member before any share arrives.
 export function validateJoin(value){
  if(value?.kind!=='join'||value.v!==ROOM_PROTOCOL)return null;
  const from=nick(value.from);
- return from?{kind:'join',v:ROOM_PROTOCOL,from,...(value.packedStates===PACKED_STATES_VERSION?{packedStates:PACKED_STATES_VERSION}:{})}:null;
+ const memberId=value.memberId===undefined?undefined:sanitizeMemberId(value.memberId);
+ if(value.memberId!==undefined&&!memberId)return null;
+ return from?{kind:'join',v:ROOM_PROTOCOL,from,...(memberId?{memberId}:{}),...(value.packedStates===PACKED_STATES_VERSION?{packedStates:PACKED_STATES_VERSION}:{})}:null;
 }
 
 // Extract a shareable lineup from local slots, keeping only public fields.

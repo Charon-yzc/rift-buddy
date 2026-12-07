@@ -9,10 +9,19 @@ import {defaultState,saveState,readState,validateState} from '../services/storag
 import {createGuideModel,selectGuide} from '../src/core/guide.mjs';
 import {sendChampSelectAnnouncement} from '../services/lcu-chat.mjs';
 import {guideRenderContext} from '../src/guide-render-context.mjs';
+import {holdRenderDuringPointer} from '../src/pointer-render.mjs';
+import {escape as e} from '../src/ui.mjs';
 const data=JSON.parse(await fs.readFile('data/game.json'));
 const source=await fs.readFile('src/skill.mjs','utf8');
-const renderSource=source.slice(source.indexOf('function render(value)'),source.indexOf('root.addEventListener'));
-function widget(model){const root={innerHTML:''},context=vm.createContext({root,latest:null,context:null,interaction:{invalidate(){},defer:()=>false},guideRenderContext,windowResizeGrip:'',applyPresentation(){},skillSummary,e:String});vm.runInContext(renderSource,context);context.render({model});return root.innerHTML;}
+async function widget(model){
+ const root={innerHTML:'',addEventListener(){}};
+ const api={onUpdate(){},bootstrap:async()=>({model})};
+ await vm.runInNewContext(`(async()=>{${source.replace(/^import .*;\r?\n/gm,'')}\n})()`,{
+  document:{getElementById:()=>root,addEventListener(){}},window:{skillWidget:api},setTimeout,clearTimeout,
+  guideRenderContext,holdRenderDuringPointer,windowResizeGrip:'',installWindowResize(){},applyPresentation(){},skillSummary,e,
+ });
+ return root.innerHTML;
+}
 
 test('chat notice defaults on and explicit on/off survives real disk saves and re-reads',async()=>{
  assert.equal(validateState(defaultState()).preferences.chatNotice,true);
@@ -23,12 +32,25 @@ test('chat notice defaults on and explicit on/off survives real disk saves and r
  for(const enabled of [true,false,true,false]){state.preferences.chatNotice=enabled;await saveState(root,state);assert.equal((await readState(root)).preferences.chatNotice,enabled);}
 });
 
-test('actual skill widget preserves a single opening and priority line after points are spent',()=>{
+test('actual skill widget preserves a single opening and priority line after points are spent',async()=>{
  const selection=selectGuide(null,{id:'Ashe',role:'bottom',mode:'rift'}),live={available:true,champion:'Ashe',mode:'rift',at:Date.now(),level:1,skills:{Q:0,W:0,E:0,R:0},inventory:[],gold:500};
- const opening=createGuideModel(data,selection,live);assert.equal(opening.nextSkill,'W');assert.match(widget(opening),/W→Q→E · 主W 副Q/);assert.doesNotMatch(widget(opening),/<small>/);
- const spent=createGuideModel(data,selection,{...live,skills:{Q:0,W:1,E:0,R:0}});assert.equal(spent.nextSkill,null);assert.doesNotMatch(widget(spent),/1级首点推荐|is-level1/);
- const unknown=createGuideModel(data,selection,{...live,skills:{}});assert.equal(unknown.nextSkill,null);assert.doesNotMatch(widget(unknown),/1级首点推荐|is-level1/);
- const special=createGuideModel(data,selectGuide(null,{id:'Aphelios',role:'bottom',mode:'rift'}),{...live,champion:'Aphelios'});assert.doesNotMatch(widget(special),/1级首点推荐|is-level1/);
+ const opening=createGuideModel(data,selection,live),openingHtml=await widget(opening);
+ assert.equal(opening.nextSkill,'W');
+ assert.match(openingHtml,/1级点 <strong>W<\/strong> · 主 W › Q › E/);
+ assert.match(openingHtml,/前三级 W → Q → E/);
+ assert.match(openingHtml,/skill-keycap is-next">W/);
+ assert.doesNotMatch(openingHtml,/<small>/);
+ const spent=createGuideModel(data,selection,{...live,skills:{Q:0,W:1,E:0,R:0}}),spentHtml=await widget(spent);
+ assert.equal(spent.nextSkill,null);
+ assert.match(spentHtml,/1级 W→Q→E · 主 W › Q › E/);
+ assert.doesNotMatch(spentHtml,/1级首点推荐|is-level1|skill-keycap is-next/);
+ const unknown=createGuideModel(data,selection,{...live,skills:{}});
+ assert.equal(unknown.nextSkill,null);
+ assert.doesNotMatch(await widget(unknown),/1级首点推荐|is-level1|skill-keycap is-next/);
+ const special=createGuideModel(data,selectGuide(null,{id:'Aphelios',role:'bottom',mode:'rift'}),{...live,champion:'Aphelios'});
+ const attributes=await widget(special);
+ assert.match(attributes,/属性优先/);
+ assert.doesNotMatch(attributes,/<kbd|1级首点推荐|is-level1/);
 });
 
 function fixture(change=()=>{}){

@@ -14,6 +14,42 @@ test('client lock is independent from preparation, including each failed or unex
  const empty=preparationProgress({data,plan,client});assert.equal(empty.complete,false);assert.equal(empty.locked,true);assert.match(empty.title,/尚未准备/);
  for(const failure of ['hover','runes','spells','items']){const statuses=new Map([[clientPreparationKey(client,clientPreparationPlan(data,plan)),record(failure)]]);const p=preparationProgress({data,plan,client,statuses});assert.equal(p.locked,true);assert.equal(p.complete,false);assert.deepEqual(p.failed,[failure]);const html=preparationProgressView({data,plan,client,statuses,available:true});assert.match(html,/模拟失败 &lt;source&gt;/);assert.match(html,/重新执行整套/);assert.doesNotMatch(html,/配置完成，请在客户端锁定/);if(failure==='items')assert.match(html,/导出本次装备集/);}
 });
+test('confirmed local pick state preserves the lock when the action list is omitted',()=>{
+ const withoutActions={...client,session:{gameId:991,localPlayerCellId:0,myTeam:[{cellId:0,championId:hero.key,pickState:'locked'}]}};
+ const progress=preparationProgress({data,plan,client:withoutActions});
+ assert.equal(progress.locked,true);
+ assert.equal(progress.applicable,true);
+ assert.equal(progress.complete,false);
+ const ownView=preparationProgressView({data,plan,client:withoutActions,available:true,compact:true});
+ assert.match(ownView,/data-preparation-step="hover"[^>]*>[^<]*已锁定/);
+ assert.doesNotMatch(ownView,/data-action="client-prepare"[^>]*\bdisabled\b/);
+
+ const otherHero=data.champions.find(champion=>champion.id==='Jinx'),otherSelection={...selection,id:otherHero.id};
+ const preview={selection:otherSelection,build:getBuild(otherHero,otherSelection.role,data,otherSelection)};
+ assert.equal(preparationProgress({data,plan:preview,client:withoutActions}).applicable,false);
+ const otherView=preparationProgressView({data,plan:preview,client:withoutActions,available:true,compact:true});
+ assert.match(otherView,/data-action="client-prepare"[^>]*\bdisabled\b/);
+ assert.match(otherView,/客户端已锁定其他英雄/);
+});
+
+test('compact preparation receipt visibly labels skipped steps and keeps retry operations',()=>{
+ const key=clientPreparationKey(client,clientPreparationPlan(data,plan)),statuses=new Map([[key,record('runes')]]);
+ const html=preparationProgressView({data,plan,client,statuses,available:true,compact:true});
+ const start=html.indexOf('class="preparation-step-summary"'),end=html.indexOf('</div>',start);
+ const steps=html.slice(start,end).split(/(?=<span data-preparation-step=)/);
+ for(const key of ['spells','items']){
+  const step=steps.find(markup=>markup.includes(`data-preparation-step="${key}" data-step-status="skipped"`));
+  assert.ok(step);
+  const visible=step.replace(/<span\b[^>]*class="[^"]*\bsr-only\b[^"]*"[^>]*>[\s\S]*?<\/span>/g,'').replace(/<[^>]+>/g,'');
+  assert.match(visible,/未执行/);
+ }
+ const recovery=html.match(/<details\b[^>]*class="preparation-recovery"[^>]*>([\s\S]*?)<\/details>/)?.[1];
+ assert.ok(recovery);
+ assert.match(recovery,/<summary>[^<]*恢复操作<\/summary>/);
+ assert.match(recovery,/data-action="client-prepare"[^>]*data-plan="Ashe:bottom:rift"[^>]*>[\s\S]*?重新执行整套/);
+ assert.match(recovery,/data-action="sync"/);
+});
+
 test('only the identical configuration in the known current game can display a complete result',()=>{
  const prepared=clientPreparationPlan(data,plan),statuses=new Map([[clientPreparationKey(client,prepared),record()]]);
  assert.equal(preparationProgress({data,plan,client,statuses}).complete,true);

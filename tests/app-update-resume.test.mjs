@@ -80,10 +80,16 @@ test('a forged checkpoint cannot delete a user file outside the updater director
  await partialStore(f.dir,f.options.storeFile,512*1024*1024).clear();assert.equal(await fs.readFile(file,'utf8'),'keep');
 });
 async function mainFixture(service){
- const source=await fs.readFile(new URL('../electron/main.cjs',import.meta.url),'utf8'),handlers=new Map(),snapshots=[];
- const context={Promise,AbortController,AbortSignal,Error,release,quitting:false,state:{preferences:{}},app:{getVersion:()=> '0.57.2',quit:()=>{}},guard:(name,fn)=>handlers.set(name,fn),compareAppVersion:()=>1,releasePageUrl:()=>'',updater:()=>service,publishWindows:(_c,value)=>snapshots.push(value)};
- vm.createContext(context);vm.runInContext(source.slice(source.indexOf(' let appUpdateStatus='),source.indexOf(' const {changePresentation}'))+source.slice(source.indexOf(" guard('app-update-check'"),source.indexOf(" guard('apply-runes'"))+'appUpdateStatus={phase:"available",release};',context);
- return {handlers,snapshots,context,source};
+ const {createAppUpdaterCoordinator}=await import('../electron/kernel/app-updater-coordinator.cjs');
+ const handlers=new Map(),snapshots=[];let quitting=false;
+ const coordinator=createAppUpdaterCoordinator({
+  guard:(name,fn)=>handlers.set(name,fn),shell:{openPath:async()=>''},app:{getVersion:()=> '0.57.2',quit:()=>{}},
+  updater:()=>service,compareVersions:()=>1,releasePageUrl:()=>'',getState:()=>({preferences:{}}),
+  isQuitting:()=>quitting,markQuitting:()=>{quitting=true;},publishProgress:value=>snapshots.push(value),
+  startBackgroundSweeps:false,
+ });
+ coordinator.setStatus({phase:'available',release});
+ return {coordinator,handlers,snapshots};
 }
 test('main pause and cancel wait for IO settlement and never replace their result with a download error',async t=>{
  const f=await fixture(t),{handlers,snapshots}=await mainFixture(f.service),started=Promise.withResolvers();
@@ -98,12 +104,10 @@ test('manual checking after a restart checks publication but does not restart th
  assert.equal((await handlers.get('app-update-check')()).phase,'paused');assert.equal(f.hits.filter(hit=>hit.name.endsWith('.exe')).length,before);
 });
 test('cold-start bootstrap restores the local checkpoint with automatic network checks disabled',async t=>{
- const f=await fixture(t),paused=await pause(f.service),before=f.hits.length,{context,handlers,source}=await mainFixture(createAppUpdateService(f.options));
- Object.assign(context,{path,appUpdateBase:{tempDir:f.dir},data:{},state:{preferences:{appUpdateCheck:false}},stateRevision:0,dataRevision:0,preparationLedger:{snapshot:()=>null},hexRounds:{snapshot:()=>({revision:0,live:null,manual:null})},usageCollector:{snapshot:()=>({status:'offline'})},latestClient:{connected:false},forRenderer:v=>v,companion:{layout:()=>({})},storeRoot:f.dir,hotkeyAvailable:false,guideHotkeyAvailable:false});
- vm.runInContext(source.slice(source.indexOf(" guard('bootstrap'"),source.indexOf(' const {windowInfo}'))+'appUpdateStatus={phase:"idle"};',context);
- const boot=await handlers.get('bootstrap')({surface:'main'});
- assert.equal(boot.appUpdate.phase,'paused');assert.equal(boot.appUpdate.received,paused.received);assert.equal(f.hits.length,before);
- assert.equal(boot.appUpdateDownloadDirectory,path.resolve(f.dir));
+ const f=await fixture(t),paused=await pause(f.service),before=f.hits.length,{coordinator}=await mainFixture(createAppUpdateService(f.options));
+ coordinator.setStatus({phase:'idle'});
+ const appUpdateStatus=await coordinator.readPausedForBootstrap();
+ assert.equal(appUpdateStatus.phase,'paused');assert.equal(appUpdateStatus.received,paused.received);assert.equal(f.hits.length,before);
 });
 test('cleanup failure leaves paused cancel retryable instead of a permanently disabled cancelling state',async t=>{
  const f=await fixture(t);await pause(f.service);const {handlers,snapshots}=await mainFixture(f.service);await handlers.get('app-update-check')();

@@ -101,10 +101,10 @@ export function lcuRequest(auth,route,method='GET',body,{signal}={}) {
    // The League client exposes a self-signed loopback certificate. This exception is scoped to this socket only.
    rejectUnauthorized:false,auth:`riot:${auth.password}`,timeout:4500,
    headers:{Accept:'application/json',...(payload?{'Content-Type':'application/json','Content-Length':Buffer.byteLength(payload)}:{})}},res=>{
-    let raw='',size=0;responseStatus=res.statusCode;
+    const chunks=[];let size=0;responseStatus=res.statusCode;
     res.on('error',()=>reject(cancelled()?signal.reason:readError('客户端读取已中断',true)));
-    res.on('data',chunk=>{if(cancelled()){reject(signal.reason);return;}size+=chunk.length;if(size>2_000_000){reject(readError('客户端响应过大'));request.destroy();return;}raw+=chunk;});
-    res.on('end',()=>{if(cancelled()){reject(signal.reason);return;}let value;try{value=raw?JSON.parse(raw):null;}catch{return reject(readError('客户端返回格式异常'));}
+    res.on('data',chunk=>{if(cancelled()){reject(signal.reason);return;}size+=chunk.length;if(size>2_000_000){reject(readError('客户端响应过大'));request.destroy();return;}chunks.push(chunk);});
+    res.on('end',()=>{if(cancelled()){reject(signal.reason);return;}const raw=Buffer.concat(chunks).toString('utf8');let value;try{value=raw?JSON.parse(raw):null;}catch{return reject(readError('客户端返回格式异常'));}
      if(res.statusCode>=400){const error=new Error(res.statusCode===404?'当前没有可读取的选人信息':res.statusCode===401?'客户端连接已变化，请重新连接':`客户端暂未接受操作（${res.statusCode}）`);error.status=res.statusCode;return reject(error);}
      resolve(value);
     });
@@ -267,7 +267,9 @@ export async function writeRunePage({page,context,ownedPageId,installPath='',tre
  if(!contextMatches(initial,expected))throw Error('选人对象或对局已变化，尚未写入符文；请核对后重新点击应用');
  const pages=await request(auth,'/lol-perks/v1/pages');
  if(!Array.isArray(pages))throw new Error('无法读取符文页，已取消写入');
- const editable=pages.filter(p=>Number.isInteger(p?.id)&&p.id>0&&p.isEditable===true);
+ const allEditable=pages.filter(p=>Number.isInteger(p?.id)&&p.id>0&&p.isEditable===true&&p.isTemporary!==true);
+ const persistentEditable=allEditable.filter(p=>p.isDeletable!==false);
+ const editable=persistentEditable.length?persistentEditable:allEditable;
  // The user's click authorizes replacement. Reuse the last written page,
  // otherwise the currently selected editable page, then another editable page.
  const target=editable.find(p=>p.id===ownedPageId)||editable.find(p=>p.current===true)||editable[0];
@@ -283,7 +285,11 @@ export async function writeRunePage({page,context,ownedPageId,installPath='',tre
   const result=target?await request(auth,`/lol-perks/v1/pages/${target.id}`,'PUT',payload):await request(auth,'/lol-perks/v1/pages','POST',payload);
   const newId=target?.id||result?.id;
   if(!Number.isSafeInteger(newId)||newId<=0)throw new Error('写入结果不明确，请在客户端检查符文页');
-  const matches=p=>p&&JSON.stringify(p.selectedPerkIds)===JSON.stringify(payload.selectedPerkIds)&&p.primaryStyleId===payload.primaryStyleId&&p.subStyleId===payload.subStyleId;
+  const samePerks=(actual,wanted)=>Array.isArray(actual)&&actual.length===wanted.length&&
+   actual.slice(0,4).every((id,i)=>id===wanted[i])&&
+   ((actual[4]===wanted[4]&&actual[5]===wanted[5])||(actual[4]===wanted[5]&&actual[5]===wanted[4]))&&
+   actual.slice(6).every((id,i)=>id===wanted[i+6]);
+  const matches=p=>p&&samePerks(p.selectedPerkIds,payload.selectedPerkIds)&&p.primaryStyleId===payload.primaryStyleId&&p.subStyleId===payload.subStyleId;
   const after=await request(auth,'/lol-perks/v1/pages');let confirmed=Array.isArray(after)?after.find(p=>p.id===newId):null;
   if(!matches(confirmed))throw new Error('客户端未确认完整符文页，请手动检查');
   // Saving a page and selecting it are separate client operations. Keep the

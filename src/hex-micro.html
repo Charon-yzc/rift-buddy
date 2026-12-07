@@ -1,2 +1,10 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https://ddragon.leagueoflegends.com https://raw.communitydragon.org https://game.gtimg.cn; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"><title>开黑搭子 · 海克斯</title><link rel="stylesheet" href="./hex-micro.css"></head><body><div class="hex-micro-grip"><div class="hex-micro-controls"><button data-action="line" aria-label="收成一行" title="收成一行">▁</button><button data-action="fold" aria-label="收起到屏幕边缘" title="贴边收起">›</button><button data-action="hide" aria-label="关闭这个小窗" title="关闭">×</button></div></div><main id="hex-micro-root"></main><script type="module" src="./hex-micro.mjs"></script></body></html>
+<html lang="zh-CN" class="hud-window"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https://ddragon.leagueoflegends.com https://raw.communitydragon.org https://game.gtimg.cn; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"><title>开黑搭子 · 海克斯</title><link rel="stylesheet" href="./hud-base.css"><link rel="stylesheet" href="./hex-micro.css"></head>
+<body>
+ <header class="hex-micro-grip hud-surface hud-bar">
+  <div class="hex-micro-title"><span class="hud-stripe" aria-hidden="true"></span><strong class="hex-economy-title">公开装备标价</strong><strong class="hex-routes-title">海克斯路线</strong></div>
+  <div class="hex-micro-controls"><button type="button" data-action="line" aria-label="收成一行" title="收成一行">▁</button><button type="button" data-action="fold" aria-label="收起到屏幕边缘" title="贴边收起">›</button><button type="button" data-action="hide" aria-label="关闭这个小窗" title="关闭">×</button></div>
+ </header>
+ <main id="hex-micro-root"></main>
+ <script type="module" src="./hex-micro.mjs"></script>
+</body></html>

@@ -58,7 +58,7 @@ self.onmessage=({data})=>{
   const restarted=continuing&&!matches;
   if(!matches){
    if(typeof globalThis.crypto?.randomUUID!=='function')throw Error('当前环境无法创建推荐会话，请重新打开软件');
-   if(!resources?.matches(options))resources=createRecommendationResources(options);
+   if(!resources?.matches(options))resources=createRecommendationResources(options,{workerSnapshot:true});
    session={identity,handle:globalThis.crypto.randomUUID(),step:0,pending:false,prepared:null,prepareNext:false,engine:createRecommendationSearch(options,resources)};
   }
   session.limit=input.limit||6;session.newPage=input.newRecommendationPage===true;

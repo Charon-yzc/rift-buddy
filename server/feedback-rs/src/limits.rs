@@ -54,6 +54,14 @@ impl Limiter {
     }
 
     pub async fn admit(&self, address: &str, now_ms: i64) -> bool {
+        self.check(address, now_ms, true).await
+    }
+
+    pub async fn can_admit(&self, address: &str, now_ms: i64) -> bool {
+        self.check(address, now_ms, false).await
+    }
+
+    async fn check(&self, address: &str, now_ms: i64, consume: bool) -> bool {
         let mut inner = self.inner.lock().await;
         let day = now_ms.div_euclid(DAY_MS);
         if inner.day != day {
@@ -83,6 +91,7 @@ impl Limiter {
             return false;
         }
 
+        if !consume { return true; }
         let mut times = times;
         times.push(now_ms);
         inner.budgets.insert(key, Budget { day, count: count + 1, last: now_ms, times });

@@ -1,0 +1,435 @@
+'use strict';
+
+const path = require('node:path');
+
+function buildAppUpdateBase({app, storeRoot, env = process.env, execPath = process.execPath}) {
+ return {
+  currentVersion: app.getVersion(),
+  installDir: app.isPackaged ? path.dirname(execPath) : '',
+  tempDir:
+   env.RIFT_BUDDY_UPDATE_TEMPDIR ||
+   (env.RIFT_BUDDY_USER_DATA
+    ? path.join(storeRoot, 'update-tmp')
+    : path.join(app.getPath('temp'), 'rift-buddy-update')),
+  storeFile: path.join(storeRoot, 'app-update.json'),
+  ...(env.RIFT_BUDDY_UPDATE_FEED
+   ? {feedUrl: env.RIFT_BUDDY_UPDATE_FEED, insecureHosts: ['127.0.0.1', '::1', 'localhost']}
+   : {}),
+  dryRun: env.RIFT_BUDDY_UPDATE_DRY_RUN === '1',
+  ...(env.RIFT_BUDDY_UPDATE_DIAGNOSTIC_NO_UI === '1' ? {diagnosticNoUi:true} : {}),
+  ...(env.RIFT_BUDDY_RELEASE_PUBLIC_KEY ? {releasePublicKey:env.RIFT_BUDDY_RELEASE_PUBLIC_KEY} : {}),
+ };
+}
+
+function createAppUpdaterCoordinator({
+ guard,
+ shell,
+ app,
+ updater,
+ initialUpdater,
+ compareVersions,
+ releasePageUrl,
+ getState,
+ isQuitting,
+ markQuitting,
+ publishProgress,
+ scheduleTimeout = (fn, ms) => setTimeout(fn, ms),
+ scheduleImmediate = fn => globalThis.setImmediate?.(fn),
+ now = () => Date.now(),
+ startBackgroundSweeps = true,
+}) {
+ const appUpdater = initialUpdater || updater();
+ let status = {phase: 'idle'};
+ let flight = null;
+ let abort = null;
+ let installFlight = null;
+ let stopMode = null;
+ let startupSweep = null;
+
+ const pendingStartupSweep = () => (flight === startupSweep ? startupSweep : null);
+ const publish = snapshot => {
+  status = snapshot;
+  publishProgress(snapshot);
+ };
+
+ function scheduleCleanupRetry() {
+  // A freshly installed app can start just before the installer releases its
+  // executable. Retry after that handoff, never during an active transfer.
+  const timer = scheduleTimeout(() => {
+   if (flight || installFlight || abort) return;
+   flight = Promise.resolve()
+    .then(() => appUpdater.sweep())
+    .catch(() => {})
+    .finally(() => {
+     flight = null;
+    });
+  }, 15000);
+  timer?.unref?.();
+  return timer;
+ }
+
+ function scheduleInitialSweep() {
+  const handle = scheduleImmediate(() => {
+   if (isQuitting() || flight || installFlight || abort) return;
+   const sweepStartedAt = now();
+   flight = Promise.resolve()
+    .then(() => appUpdater.sweep())
+    .catch(() => {})
+    .finally(() => {
+     flight = null;
+     if (!isQuitting() && now() - sweepStartedAt >= 15000) {
+      // A slow startup sweep can keep the regular cleanup timer from running.
+      const retry = scheduleTimeout(() => {
+       if (isQuitting() || flight || installFlight || abort) return;
+       flight = Promise.resolve()
+        .then(() => appUpdater.sweep())
+        .catch(() => {})
+        .finally(() => {
+         flight = null;
+        });
+      }, 15000);
+      retry?.unref?.();
+     }
+    });
+   startupSweep = flight;
+   startupSweep.then(() => {
+    startupSweep = null;
+   });
+  });
+  handle?.unref?.();
+  return handle;
+ }
+
+ if (startBackgroundSweeps) {
+  scheduleCleanupRetry();
+  scheduleInitialSweep();
+ }
+
+ async function readPausedForBootstrap() {
+  // The startup sweep preserves newer checkpoints, so reading one can overlap it.
+  const updateStatus = status;
+  const canReadPaused = () =>
+   status === updateStatus &&
+   updateStatus.phase === 'idle' &&
+   !abort &&
+   !installFlight &&
+   (!flight || flight === startupSweep);
+  const paused = canReadPaused() ? await updater().partial().catch(() => null) : null;
+  if (paused && canReadPaused() && compareVersions(paused.release.version, app.getVersion()) > 0) {
+   status = {
+    phase: 'paused',
+    release: paused.release,
+    received: paused.received,
+    total: paused.total,
+    kind: paused.kind,
+    via: paused.via,
+   };
+  }
+  return status;
+ }
+
+ const handlers = {
+  'app-update-open-folder': async () => {
+   const directory = await updater().downloadDirectory();
+   const error = await shell.openPath(directory);
+   if (error) throw Error('无法打开更新文件夹：' + error);
+   return true;
+  },
+
+  'app-update-check': async (silent = false) => {
+   const pending = pendingStartupSweep();
+   if (pending) await pending;
+   if (isQuitting() || flight || abort || installFlight) return status;
+   const prev = status;
+   flight = (async () => {
+    publish({phase: 'checking'});
+    try {
+     const kept = await updater().pending();
+     const validKept =
+      kept && compareVersions(kept.version, app.getVersion()) > 0 && (await updater().verify(kept));
+     const paused = await updater().partial?.();
+     const cachedVersion =
+      validKept && (!paused || compareVersions(kept.version, paused.release.version) >= 0)
+       ? kept.version
+       : paused?.release.version;
+     let result;
+     try {
+      result = await updater().check();
+     } catch (error) {
+      if (!cachedVersion) throw error;
+     }
+     if (
+      result?.status === 'available' &&
+      (!cachedVersion || compareVersions(result.release.version, cachedVersion) > 0)
+     ) {
+      if (cachedVersion) await updater().cleanup();
+      if (silent && getState().preferences.dismissedAppVersion === result.release.tag) {
+       publish({phase: 'current', release: result.release, dismissed: true});
+      } else {
+       publish({phase: 'available', release: result.release});
+      }
+     } else if (validKept && cachedVersion === kept.version) {
+      publish({
+       phase: 'ready',
+       release: {version: kept.version, tag: kept.tag, url: releasePageUrl(kept.tag), publishedAt: null},
+       record: {
+        version: kept.version,
+        bytes: kept.bytes,
+        sha256: kept.sha256,
+        kind: kept.kind,
+        via: kept.via || 'direct',
+        fallback: kept.fallback || false,
+       },
+      });
+     } else if (paused) {
+      publish({
+       phase: 'paused',
+       release: paused.release,
+       received: paused.received,
+       total: paused.total,
+       kind: paused.kind,
+       via: paused.via,
+      });
+     } else {
+      if (silent && result.status === 'available' && getState().preferences.dismissedAppVersion === result.release.tag) {
+       publish({phase: 'current', release: result.release, dismissed: true});
+      } else {
+       publish({phase: result.status, release: result.release || null});
+      }
+     }
+    } catch (error) {
+     if (silent) {
+      publish(prev);
+     } else {
+      publish({phase: 'error', error: error.message});
+      throw error;
+     }
+    } finally {
+     flight = null;
+    }
+    return status;
+   })();
+   return flight;
+  },
+
+  'app-update-download': async options => {
+   const pending = pendingStartupSweep();
+   if (pending) await pending;
+   if (isQuitting()) throw Error('程序正在退出');
+   if (flight || abort || installFlight) throw Error('软件更新正在处理，请等待本次完成');
+   const release = status.release;
+   if (!['available', 'paused', 'error'].includes(status.phase) || !release || release.manualOnly) {
+    throw Error('没有可下载的新版本，请先检查更新');
+   }
+   abort = new AbortController();
+   stopMode = null;
+   let fellBack = false;
+   const forceFull = Boolean(options?.forceFull);
+   const prev = status;
+   const settleStopped = async record => {
+    let paused;
+    try {
+     paused = stopMode === 'pause' ? await updater().partial?.() : null;
+    } catch (error) {
+     publish({...status, phase: 'paused', release, error: error.message});
+     throw error;
+    }
+    // Cancel can supersede pause while the checkpoint is being read.
+    if (stopMode === 'pause') {
+     publish({
+      phase: 'paused',
+      release,
+      received: paused?.received || record?.bytes || 0,
+      total: paused?.total ?? record?.bytes ?? null,
+      kind: paused?.kind || record?.kind || status.kind,
+      via: paused?.via || record?.via || status.via,
+     });
+     return status;
+    }
+    try {
+     await updater().cleanup();
+    } catch (error) {
+     publish({...status, phase: 'paused', release, error: error.message});
+     throw error;
+    }
+    publish({phase: 'available', release, cancelled: true});
+    return status;
+   };
+   flight = Promise.resolve()
+    .then(async () => {
+     let record;
+     try {
+      publish({
+       phase: 'downloading',
+       release,
+       incrementalFailed: false,
+       received: prev.phase === 'paused' && !forceFull ? prev.received : 0,
+       total: prev.phase === 'paused' && !forceFull ? prev.total : null,
+       kind: forceFull ? 'full' : prev.kind,
+      });
+      record = await updater().download(release, {
+       signal: abort.signal,
+       forceFull: forceFull || prev.phase === 'paused' && prev.kind === 'full',
+       onProgress: p => {
+        if (stopMode) return;
+        if (p.note === 'mirror-fallback') fellBack = true;
+        publish({
+         phase: p.stage === 'verifying' ? 'verifying' : 'downloading',
+         release,
+         incrementalFailed: false,
+         received: p.received,
+         total: p.total,
+         via: p.via || null,
+         kind: p.kind || 'full',
+         fallbackNotice: fellBack,
+        });
+       },
+      });
+     } catch (error) {
+      if (stopMode) return settleStopped();
+      publish({phase: 'error', release, error: error.message, incrementalFailed: error.incremental === true});
+      throw error;
+     }
+     if (stopMode) return settleStopped(record);
+     publish({
+      phase: 'ready',
+      release,
+      record: {
+       version: record.version,
+       bytes: record.bytes,
+       sha256: record.sha256,
+       kind: record.kind,
+       via: record.via || 'direct',
+       fallback: fellBack,
+      },
+     });
+     return status;
+    })
+    .finally(() => {
+     abort = null;
+     stopMode = null;
+     flight = null;
+    });
+   return flight;
+  },
+
+  'app-update-pause': async () => {
+   if (!abort || stopMode || status.phase !== 'downloading') return false;
+   stopMode = 'pause';
+   publish({...status, phase: 'pausing'});
+   abort.abort('pause');
+   await flight;
+   return true;
+  },
+
+  'app-update-cancel': async () => {
+   const pending = pendingStartupSweep();
+   if (pending) await pending;
+   if (isQuitting()) return false;
+   if (abort) {
+    stopMode = 'cancel';
+    publish({...status, phase: 'cancelling'});
+    abort.abort('cancel');
+    await flight;
+    return true;
+   }
+   if (status.phase !== 'paused' || flight || installFlight) return false;
+   const release = status.release;
+   const prev = status;
+   flight = Promise.resolve()
+    .then(async () => {
+     publish({...prev, phase: 'cancelling'});
+     try {
+      await updater().cleanup();
+      publish({phase: 'available', release, cancelled: true});
+      return true;
+     } catch (error) {
+      publish({...prev, error: error.message});
+      throw error;
+     }
+    })
+    .finally(() => {
+     flight = null;
+    });
+   return flight;
+  },
+
+  'app-update-install': async () => {
+   const pending = pendingStartupSweep();
+   if (pending) await pending;
+   if (installFlight) return installFlight;
+   if (isQuitting()) throw Error('程序正在退出');
+   if (flight || abort || status.phase !== 'ready') throw Error('请等待安装包下载并校验完成');
+   const prev = status;
+   installFlight = Promise.resolve()
+    .then(async () => {
+     publish({...prev, phase: 'installing', error: ''});
+     try {
+      let latest;
+      try {
+       latest = await updater().check();
+      } catch {}
+      if (
+       latest?.status === 'available' &&
+       compareVersions(latest.release.version, prev.release?.version || prev.record?.version) > 0
+      ) {
+       await updater().cleanup();
+       publish({phase: 'available', release: latest.release});
+       return {launched: false, newerAvailable: true};
+      }
+      const record = await updater().install();
+      if (record.dryRun) {
+       publish(prev);
+       return record;
+      }
+      markQuitting();
+      app.quit();
+      return record;
+     } catch (error) {
+      const kept = await updater().pending().catch(() => null);
+      publish(kept ? {...prev, error: error.message} : {phase: 'error', error: error.message});
+      throw error;
+     }
+    })
+    .finally(() => {
+     installFlight = null;
+    });
+   return installFlight;
+  },
+
+  'app-update-delete': async () => {
+   if (flight || abort || installFlight) throw Error('软件更新正在处理，请等待本次完成');
+   flight = Promise.resolve()
+    .then(async () => {
+     await updater().cleanup();
+     publish({phase: 'idle'});
+     return true;
+    })
+    .finally(() => {
+     flight = null;
+    });
+   return flight;
+  },
+ };
+
+ if (guard) {
+  for (const [channel, fn] of Object.entries(handlers)) guard(channel, fn);
+ }
+
+ return {
+  handlers,
+  getStatus: () => status,
+  setStatus: next => { status = next; },
+  getFlight: () => flight,
+  setFlight: next => { flight = next; },
+  getInstallFlight: () => installFlight,
+  setInstallFlight: next => { installFlight = next; },
+  getAbort: () => abort,
+  setAbort: next => { abort = next; },
+  readPausedForBootstrap,
+  scheduleCleanupRetry,
+  scheduleInitialSweep,
+ };
+}
+
+module.exports = {buildAppUpdateBase, createAppUpdaterCoordinator};

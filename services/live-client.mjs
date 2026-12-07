@@ -1,14 +1,20 @@
 import https from 'node:https';
+import {types} from 'node:util';
 import {identifyMode} from '../src/core/game-mode.mjs';
 import {championAttackType} from '../src/core/combat-models.mjs';
 import {sanitizePublicEvents} from './live-events.mjs';
 const routes=new Set(['/liveclientdata/activeplayer','/liveclientdata/playerlist','/liveclientdata/gamestats','/liveclientdata/eventdata']);
+// The HTTPS agent unreferences free sockets and references them again on reuse.
+const liveAgent=new https.Agent({keepAlive:true,maxSockets:4,maxFreeSockets:4,keepAliveMsecs:15000,scheduling:'lifo'});
+const championByLower=new WeakMap();
+const liveInFlight=new WeakMap();
+const gameContextFields=['gameId','queueId','mapId','mapNumber','gameMode','modeConflict'];
 export function liveRequest(route){
  if(!routes.has(route))throw Error('不支持此局内读取');
  return new Promise((resolve,reject)=>{
-  const request=https.get({hostname:'127.0.0.1',port:2999,path:route,rejectUnauthorized:false,timeout:1800,headers:{Accept:'application/json'}},response=>{
-   let raw='',size=0;response.on('error',()=>reject(Error('局内读取已中断')));response.on('data',chunk=>{size+=chunk.length;if(size>1_000_000)request.destroy(new Error('局内数据过大'));else raw+=chunk;});
-   response.on('end',()=>{if(response.statusCode!==200)return reject(Error('局内接口暂不可用'));try{resolve(JSON.parse(raw));}catch{reject(Error('局内数据格式异常'));}});
+  const request=https.get({hostname:'127.0.0.1',port:2999,path:route,agent:liveAgent,rejectUnauthorized:false,timeout:1800,headers:{Accept:'application/json'}},response=>{
+   const chunks=[];let size=0;response.on('error',()=>reject(Error('局内读取已中断')));response.on('data',chunk=>{size+=chunk.length;if(size>1_000_000)request.destroy(new Error('局内数据过大'));else chunks.push(chunk);});
+   response.on('end',()=>{if(response.statusCode!==200)return reject(Error('局内接口暂不可用'));const raw=Buffer.concat(chunks).toString('utf8');try{resolve(JSON.parse(raw));}catch{reject(Error('局内数据格式异常'));}});
   });request.on('timeout',()=>request.destroy(Error('局内读取超时')));request.on('error',()=>reject(Error('局内接口暂不可用')));
  });
 }
@@ -19,14 +25,27 @@ const inventoryOf=p=>Array.isArray(p?.items)?p.items.filter(i=>Number.isInteger(
 // for display, but never use a partial bag for component credit or shopping.
 const ownInventoryKnown=items=>Array.isArray(items)&&items.length<=12&&items.every(i=>Number.isInteger(i?.itemID)&&i.itemID>=0&&(i.itemID===0?i.count===undefined||Number.isInteger(i.count)&&i.count>=0:Number.isInteger(i.count)&&i.count>=0));
 const publicInventoryKnown=items=>Array.isArray(items)&&items.length<=12&&items.every(i=>Number.isInteger(i?.itemID)&&i.itemID>=0&&(i.count===undefined||Number.isInteger(i.count)&&i.count>=0));
-const championOf=(p,champions)=>champions.find(c=>c.id.toLowerCase()===String(p?.rawChampionName||'').replace(/^game_character_displayname_/,'').toLowerCase());
+function championOf(player,champions){
+ let index=championByLower.get(champions);
+ if(!index||index.length!==champions.length){
+  const byLower=new Map();
+  for(const champion of champions){
+   const key=champion.id.toLowerCase();
+   if(!byLower.has(key))byLower.set(key,champion);
+  }
+  index={length:champions.length,byLower};
+  championByLower.set(champions,index);
+ }
+ const key=String(player?.rawChampionName||'').replace(/^game_character_displayname_/,'').toLowerCase();
+ return index.byLower.get(key);
+}
 const positionOf=p=>({TOP:'top',JUNGLE:'jungle',MIDDLE:'mid',BOTTOM:'bottom',UTILITY:'support'})[p?.position]||null;
-export function enemiesFromPlayers(own,players,champions){if(!Array.isArray(players)||!own)return[];const ownTeam=own.team||own.teamId||own.teamType;return players.filter(p=>p&&p!==own&&(ownTeam&&(p.team||p.teamId||p.teamType)?(p.team||p.teamId||p.teamType)!==ownTeam:false)&&String(p.rawChampionName||'').length>0).map(p=>{const enemyRaw=String(p.rawChampionName||'').replace(/^game_character_displayname_/,'');const enemy=champions.find(c=>c.id.toLowerCase()===enemyRaw.toLowerCase());return enemy?{id:enemy.id,name:enemy.name,level:Number.isInteger(p.level)&&p.level>=1&&p.level<=30?p.level:null,items:filterEnemyItems(p.items),itemsKnown:publicInventoryKnown(p.items)}:null;}).filter(Boolean).slice(0,5);}
+export function enemiesFromPlayers(own,players,champions){if(!Array.isArray(players)||!own)return[];const ownTeam=own.team||own.teamId||own.teamType;return players.filter(p=>p&&p!==own&&(ownTeam&&(p.team||p.teamId||p.teamType)?(p.team||p.teamId||p.teamType)!==ownTeam:false)&&String(p.rawChampionName||'').length>0).map(p=>{const enemy=championOf(p,champions);return enemy?{id:enemy.id,name:enemy.name,level:Number.isInteger(p.level)&&p.level>=1&&p.level<=30?p.level:null,items:filterEnemyItems(p.items),itemsKnown:publicInventoryKnown(p.items)}:null;}).filter(Boolean).slice(0,5);}
 // Same-team public scoreboard feed, same shape and privacy posture as
 // enemies: champion, level and visible items only, no identities. When our
 // own team tag is unknown we cannot tell allies apart, so report none
 // rather than guessing.
-export function alliesFromPlayers(own,players,champions){if(!Array.isArray(players)||!own)return[];const ownTeam=own.team||own.teamId||own.teamType;if(!ownTeam)return[];return players.filter(p=>p&&p!==own&&(p.team||p.teamId||p.teamType)===ownTeam&&String(p.rawChampionName||'').length>0).map(p=>{const allyRaw=String(p.rawChampionName||'').replace(/^game_character_displayname_/,'');const ally=champions.find(c=>c.id.toLowerCase()===allyRaw.toLowerCase());return ally?{id:ally.id,name:ally.name,level:Number.isInteger(p.level)&&p.level>=1&&p.level<=30?p.level:null,items:filterEnemyItems(p.items),itemsKnown:publicInventoryKnown(p.items)}:null;}).filter(Boolean).slice(0,5);}
+export function alliesFromPlayers(own,players,champions){if(!Array.isArray(players)||!own)return[];const ownTeam=own.team||own.teamId||own.teamType;if(!ownTeam)return[];return players.filter(p=>p&&p!==own&&(p.team||p.teamId||p.teamType)===ownTeam&&String(p.rawChampionName||'').length>0).map(p=>{const ally=championOf(p,champions);return ally?{id:ally.id,name:ally.name,level:Number.isInteger(p.level)&&p.level>=1&&p.level<=30?p.level:null,items:filterEnemyItems(p.items),itemsKnown:publicInventoryKnown(p.items)}:null;}).filter(Boolean).slice(0,5);}
 // Enemy holdings come from the public scoreboard feed, so a missing count
 // means "shown without a stack number", not a phantom read: treat it as one.
 // (Own inventory keeps the strict positive-count rule for purchase marking.)
@@ -81,7 +100,43 @@ return {available:true,champion:champion.id,inventory,inventoryKnown,gold:Number
   objectives:sanitizePublicEvents(events,players,own,stats?.gameTime),
   enemies:enemiesFromPlayers(own,players,champions),allies:alliesFromPlayers(own,players,champions)};
 }
-export async function liveSnapshot(champions,game={},request=liveRequest){
+async function readLiveSnapshot(champions,game,request){
  try{const [active,players,stats,events]=await Promise.all([...['/liveclientdata/activeplayer','/liveclientdata/playerlist','/liveclientdata/gamestats'].map(route=>request(route)),Promise.resolve().then(()=>request('/liveclientdata/eventdata')).catch(()=>null)]);return sanitizeLive(active,players,stats,champions,game,events);}
  catch{return {available:false,reason:'尚未进入游戏，或国服局内接口不可用'};}
+}
+function captureGameContext(game){
+ if(game===null)return {key:'[]',game:null};
+ if(typeof game!=='object'||types.isProxy(game))return null;
+ const prototype=Object.getPrototypeOf(game);
+ if(prototype!==null&&prototype!==Object.prototype)return null;
+ const snapshot=Object.create(null),entries=[];
+ for(const field of gameContextFields){
+  const descriptor=Object.getOwnPropertyDescriptor(game,field);
+  if(!descriptor){
+   if(field in game)return null;
+   continue;
+  }
+  if(!descriptor.enumerable||!Object.hasOwn(descriptor,'value'))return null;
+  const value=descriptor.value,type=typeof value;
+  if(value!=null&&type!=='string'&&type!=='boolean'&&!Number.isFinite(value))return null;
+  snapshot[field]=value;
+  entries.push([field,type,Object.is(value,-0)?'-0':value]);
+ }
+ return {key:JSON.stringify(entries),game:snapshot};
+}
+export function liveSnapshot(champions,game={},request=liveRequest){
+ if(request!==liveRequest||!Array.isArray(champions))return readLiveSnapshot(champions,game,request);
+ const context=captureGameContext(game);
+ if(!context)return readLiveSnapshot(champions,game,request);
+ const {key}=context;
+ let inFlight=liveInFlight.get(champions);
+ if(!inFlight){
+  inFlight=new Map();
+  liveInFlight.set(champions,inFlight);
+ }
+ const existing=inFlight.get(key);
+ if(existing)return existing;
+ const snapshot=readLiveSnapshot(champions,context.game,request).finally(()=>inFlight.delete(key));
+ inFlight.set(key,snapshot);
+ return snapshot;
 }

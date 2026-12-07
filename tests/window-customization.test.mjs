@@ -9,11 +9,11 @@ import {presentationSettings} from '../src/presentation-view.mjs';
 const area={x:-1920,y:0,width:1920,height:1040};
 const selection={id:'Nocturne',role:'jungle',mode:'rift',conditions:[]};
 test('independent window sizes survive storage, hero changes and display recovery',()=>{
- const guide=selectGuide(null,selection);Object.assign(guide,{compactBounds:{x:-900,y:40,width:430,height:330},stripBounds:{x:-800,y:300,width:500,height:200},skillWidget:{enabled:false,offset:{x:-100,y:-180},size:{width:320,height:70}},jungleWidget:{enabled:true,offset:{x:-400,y:-400},size:{width:380,height:260}}});
+ const guide=selectGuide(null,selection);Object.assign(guide,{compactBounds:{x:-900,y:40,width:430,height:330},stripBounds:{x:-800,y:300,width:500,height:200},skillWidget:{enabled:false,offset:{x:-100,y:-180},size:{width:480,height:70}},jungleWidget:{enabled:true,offset:{x:-400,y:-400},size:{width:380,height:260}}});
  const saved=validateGuideState(JSON.parse(JSON.stringify(guide))),other=selectGuide(saved,{...selection,id:'Ashe',role:'bottom'});
  for(const key of ['compactBounds','stripBounds','skillWidget','jungleWidget'])assert.deepEqual(other[key],guide[key]);
  const compact=compactGuidePlacement(saved.compactBounds,area,null);assert.deepEqual(compact,{...saved.compactBounds,width:400,height:320});
- const skill=skillWidgetPlacement(saved.skillWidget.offset,area,null,1,saved.skillWidget.size);assert.equal(skill.width,320);assert.equal(skill.height,28,'Saved tall skill prompts migrate to one line');
+ const skill=skillWidgetPlacement(saved.skillWidget.offset,area,null,1,saved.skillWidget.size);assert.equal(skill.width,480);assert.equal(skill.height,34,'Saved tall skill prompts migrate to one line');
  const jungle=jungleWidgetPlacement(saved.jungleWidget.offset,area,null,1,saved.jungleWidget.size);assert.equal(jungle.width,380);assert.equal(jungle.height,260);
  const smaller={x:0,y:0,width:360,height:300},recovered=compactGuidePlacement(saved.compactBounds,smaller,null);assert.equal(recovered.width,360);assert.equal(recovered.height,300);assert.equal(recovered.x,0);assert.equal(recovered.y,0);
  const bad=validateGuideState({...guide,skillWidget:{size:{width:Infinity,height:100}},compactBounds:{x:1,y:2,width:'500',height:300}});assert.equal(bad.skillWidget.size,undefined);assert.deepEqual(bad.compactBounds,{x:1,y:2});

@@ -23,6 +23,7 @@ export function installerScript({version,directory,output,icon,files,obsoleteLoc
 Unicode true
 !include "MUI2.nsh"
 !include "x64.nsh"
+!include "FileFunc.nsh"
 Name "开黑搭子 ${version}"
 OutFile ${quote(output)}
 InstallDir "$LOCALAPPDATA\\Programs\\${registryId}"
@@ -79,14 +80,15 @@ Section "开黑搭子" Main
 ${stageFiles}
   ClearErrors
   WriteUninstaller "$PLUGINSDIR\\new\\卸载开黑搭子.exe"
-  IfErrors 0 +3
-    SetErrorLevel 1
-    Abort
+  IfErrors 0 uninstaller_ready
+    StrCpy $1 "安装未完成，无法生成卸载程序。请关闭开黑搭子后重试。"
+    Goto install_failed
+  uninstaller_ready:
   SetOutPath "$PLUGINSDIR"
   File /oname=lifecycle.ps1 ${quote(lifecycle)}
 ${baseManifest?`  File /oname=base-install.json ${quote(baseManifest)}`:''}
 ${blockPatch?`  File /oname=block-patch.json ${quote(blockPatch)}`:''}
-  nsExec::ExecToStack /TIMEOUT=600000 '${ps} -RegistryId ${registryId} -ShortcutName "${shortcutName}" -InstallDir "$INSTDIR" -PreviousInstallDir "$PreviousInstallDir" -StagedDir "$PLUGINSDIR\\new" -FailureFile "$PLUGINSDIR\\failure.txt"${baseManifest?' -BaseManifest "$PLUGINSDIR\\base-install.json"':''}${blockPatch?' -BlockPatch "$PLUGINSDIR\\block-patch.json"':''}'
+  nsExec::ExecToStack /TIMEOUT=600000 '${ps} -RegistryId ${registryId} -ShortcutName "${shortcutName}" -InstallDir "$INSTDIR" -PreviousInstallDir "$PreviousInstallDir" -StagedDir "$PLUGINSDIR\\new" -FailureFile "$PLUGINSDIR\\failure.txt"${baseManifest?' -BaseManifest "$PLUGINSDIR\\base-install.json" -RestartFile "$PLUGINSDIR\\restart-old.txt"':''}${blockPatch?' -BlockPatch "$PLUGINSDIR\\block-patch.json"':''}'
   Pop $0
   Pop $1
   ClearErrors
@@ -105,15 +107,23 @@ ${blockPatch?`  File /oname=block-patch.json ${quote(blockPatch)}`:''}
     FileClose $2
   \${EndIf}
 ${diagnosticFile?`  FileOpen $2 ${quote(diagnosticFile)} w\n  FileWriteUTF16LE $2 "$0$\\r$\\n$1"\n  FileClose $2`:''}
-  \${If} $0 != 0
+  StrCmp $0 0 install_ready
+  install_failed:
     \${If} $1 == ""
       StrCpy $1 "安装未完成，安装程序未返回详细原因。请检查旧版是否仍能打开；无法打开时请保留安装目录，并使用完整安装包修复。"
     \${EndIf}
-    IfSilent +2
+    \${GetParameters} $4
+    ClearErrors
+    \${GetOptions} $4 "/NOFAILUREUI" $5
+    IfErrors 0 install_abort
     MessageBox MB_OK|MB_ICONSTOP "$1"
+    IfFileExists "$PLUGINSDIR\\restart-old.txt" 0 install_abort
+      SetOutPath "$PreviousInstallDir"
+      Exec '"$PreviousInstallDir\\开黑搭子.exe"'
+  install_abort:
     SetErrorLevel 1
     Abort
-  \${EndIf}
+  install_ready:
   SetOutPath "$INSTDIR"
 ${removeLocales}
 ${baseManifest?`  Exec '"$INSTDIR\\开黑搭子.exe"'`:''}

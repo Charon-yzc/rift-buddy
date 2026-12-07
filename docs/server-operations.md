@@ -105,6 +105,8 @@ ssh rift-buddy-data 'sudo -n journalctl -u rift-buddy-data.service --no-pager -n
 5. 更新本机 inventory 中的已部署路径和核对时间；分清“已采集候选”“已发布资料”“已发布安装包”。安装包继续遵循 GitHub/Gitee 同步规则。
 6. 新部署验证通过后，仅删除已确认不再被当前 unit、符号链接、清单或下载页面引用的旧程序、历史资料、旧安装包、上传归档和临时部署备份。A/B 分别核对；保留正在运行的依赖、密钥、证书和必要状态，不重启房间服务来清理文件。服务器只留当前版本，GitHub/Gitee 的发行历史继续保留。
 
+A 的安装包发布流程与 `scripts/prune-relay-downloads.mjs` 共用 `/srv/rift-buddy-downloads/.relay-downloads.lock`。发布方在替换版本清单或 `latest.json` 前以独占新建方式取得锁（Node.js 使用 `fs.open(lockPath, 'wx')`），持有至全部替换完成，并在 `finally` 中关闭并移除自己取得的锁。已有锁时稍后重试。新版本目录可以提前准备，清理脚本只删除比当前已验证版本更旧的版本目录。
+
 ## 签名资料的备用 HTTPS 名称
 
 0.59.59 为 B 的同一公开资料目录增加固定备用名称 `https://rift-buddy-data.3-27-57-181.sslip.io`。该入口由同一 Caddy 管理独立受信任证书，只允许既有签名清单和哈希资产的 GET/HEAD；不转发任意 URL，不公开目录、密钥或其他项目文件。原域名和其他应用路由保留。

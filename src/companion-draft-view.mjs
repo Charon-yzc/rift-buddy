@@ -1,8 +1,61 @@
-import {escape as e,portrait,button} from './ui.mjs';
+import {escape as e,portrait,rosterPortrait,roleIcon,icon,button} from './ui.mjs';
 import {ROLES} from './core/rules.mjs';
 import {pickEligibilityView} from './pick-eligibility-view.mjs';
 import {memberActionSummary} from './cooperation-view.mjs';
 const roleName=role=>ROLES.find(r=>r.id===role)?.name||'位置待确认';
+
+export function companionRosterView({client,slots,hero,ownRole,ranked,compact}){
+ const team=client.connected?client.session?.myTeam||[]:[];
+ const actions=(client.session?.actions||[]).flat();
+ const localCell=client.session?.localPlayerCellId;
+ const hasLocal=Number.isInteger(localCell)&&slots.some(slot=>slot.clientCellId===localCell);
+ const stateFor=(slot,champion)=>{
+  if(!slot.champion)return '';
+  const player=champion&&team.find(p=>(!Number.isInteger(slot.clientCellId)||p.cellId===slot.clientCellId)&&(Number(p.championId)===champion.key||!p.championId&&Number(p.championPickIntent)===champion.key));
+  if(!player)return '方案';
+  if(Number(player.championId)!==champion.key)return '预选';
+  const locked=player.pickState==='locked'||actions.some(action=>action.type==='pick'&&action.actorCellId===player.cellId&&action.completed===true&&(!action.championId||Number(action.championId)===champion.key));
+  return locked?'锁定':'已选';
+ };
+ const rows=slots.map(slot=>{
+  const champion=hero(slot.champion),role=roleName(slot.role),roleId=e(slot.role);
+  const local=hasLocal?slot.clientCellId===localCell:!Number.isInteger(slot.clientCellId)&&slot.role===ownRole;
+  const state=stateFor(slot,champion),stateLabel=state?' · '+state:'';
+  const identity=`${role} · ${e(champion?.name||'尚未选定')}${local?' · 你':''}`;
+  const position=slot.automaticPosition?' · 暂排':slot.manualPosition?' · 手动':'';
+  const party=!!slot.party,owner=Number.isInteger(slot.clientCellId)?slot.clientCellId:'';
+  const toggleAttrs=`data-role="${roleId}" aria-pressed="${party}" aria-label="${role}${party?'计入我们，点击移出':'队友，点击计入我们'}" title="${party?'我们 · 参与组合推荐':'队友 · 不参与组合推荐'}"`;
+  const dot='<span class="scope-check" aria-hidden="true"></span>';
+  return `<div class="companion-roster-row ${party?'in-scope':'out-of-scope'}" data-drop-role="${roleId}" data-local="${local}">
+   ${compact?`<div class="companion-roster-top"><button class="companion-scope-toggle" data-action="toggle-party" ${toggleAttrs}>${dot}</button></div>`:''}
+   <div class="companion-roster-hero roster-display" role="img" draggable="${!!slot.champion&&(!slot.publicIntent||owner!=='')}" data-drag-role="${roleId}" data-drag-owner="${owner}" data-role="${roleId}" ${slot.champion?`data-id="${e(slot.champion)}"`:''} aria-label="${identity}${party?' · 开黑成员':' · 队友'}${stateLabel}" title="${identity}${position}${stateLabel}">
+    <span class="roster-portrait">${rosterPortrait(champion,'sm')}${roleIcon(slot.role,'roster-role-mark')}${state==='锁定'?`<span class="roster-lock" data-pick-state="锁定" title="英雄已锁定，可换位" aria-label="英雄已锁定">${icon('lock')}</span>`:''}</span>
+    ${state&&state!=='锁定'?`<em class="companion-roster-state sr-only" data-pick-state="${state}">${state}</em>`:''}
+    <span><b>${e(champion?.name||'尚未选定')}</b>${compact?'':`<small class="companion-roster-state sr-only">${role}${local?' · 你':''}</small>`}</span>
+   </div>
+   ${compact?'':`<div class="companion-roster-tools">${button('toggle-party',dot+`<span class="companion-roster-state sr-only">${party?'我们':'队友'}</span>`,'','quiet small',toggleAttrs)}${slot.champion&&!slot.publicIntent?button('move-slot','换位','','quiet small',`data-role="${roleId}"`):''}</div>`}
+  </div>`;
+ }).join('');
+ return `<section data-ranked="${ranked}" class="companion-team-now ${compact?'companion-team-compact':''}" aria-label="全队当前选人"><div class="companion-roster">${rows}</div></section>`;
+}
+
+export function companionCandidateCaption(result,{title,line},communityBadge){
+ const evidence=result.pairEvidence;
+ const pairs=evidence?.pairs?.filter(pair=>Number.isSafeInteger(pair.games)&&pair.games>0)||[];
+ let source={kind:'rules',label:'规则适配 · 非胜率'};
+ if(result.catalogState?.stale)source={kind:'stale',label:'旧版参考'};
+ else if(pairs.length)source={
+  kind:evidence.current?'statistics':'stale',
+  label:`OP.GG 同队 · ${pairs.length===1?`${pairs[0].games} 局`:`${pairs.length} 对样本`}${evidence.current?'':' · 含旧版'}`,
+  title:[evidence.sourceLabel,evidence.patch,evidence.notice].filter(Boolean).join(' · ')
+ };
+ const badge=communityBadge||`<span class="candidate-source-badge" data-source-kind="${source.kind}"${source.title?` title="${e(source.title)}"`:''}>${e(source.label)}</span>`;
+ const tactic=line||title||'确认技能与跟进距离';
+ return {
+  description:`${communityBadge?'社区组合':source.label}。 ${tactic}`,
+  markup:`${badge}<span class="candidate-plan-label" title="${e(title&&title!==tactic?title+' · '+tactic:tactic)}">${e(tactic)}</span><span class="candidate-details-label">玩法${icon('chevron')}</span>`
+ };
+}
 
 export function companionEligibilityView(eligibility){
  const content=pickEligibilityView(eligibility);
@@ -34,9 +87,4 @@ export function companionRankingContext({data,client,slots,activePlan,own,ownRol
  const status=preparationStatus?.complete?(pending?'预选配置已完成 · 尚未选定，请在客户端确认英雄':'配置已完成 · 锁定仍由你确认'):preparationStatus?.message||(pending?'当前为预选意向 · 尚未选定':'');
  const duty=activePlan?.ordered?.find(m=>m.champion===member?.champion&&m.role===member?.role)?.job;
  return `<aside class="companion-ranking-context" aria-label="排行中的当前队伍与我的下一步"><div class="companion-ranking-next">${next}${button('companion-tab','阵容与配合','','quiet small','data-tab="recommend"')}</div>${duty?`<p class="companion-ranking-duty"><b>现在先做：</b>${e(memberActionSummary(duty))}</p>`:''}${status?`<p role="status">${e(status)}</p>`:''}<div class="companion-ranking-roster" aria-label="全队当前选人">${slots.map(s=>{const local=Number.isInteger(s.clientCellId)&&s.clientCellId===client.session?.localPlayerCellId;return `<button data-action="${s.champion?'companion-roster-plan':'pick-slot'}" data-role="${s.role}" ${s.champion?`data-id="${e(s.champion)}"`:''} data-local="${local}" aria-label="${roleName(s.role)} · ${e(hero(s.champion)?.name||'尚未选择')}${local?' · 你':''}" title="${roleName(s.role)} · ${e(hero(s.champion)?.name||'尚未选择')}${local?' · 你':''}">${portrait(hero(s.champion),'sm')}<span>${e(hero(s.champion)?.name||roleName(s.role))}<small>${roleName(s.role)}${local?' · 你':''}${s.manualPosition?' · 手动':s.automaticPosition?' · 暂排':''}</small></span></button>`;}).join('')}</div></aside>`;
-}
-
-export function companionFooter({client,live,own,build,applied,guideAutoShow,overlap}){
- const ready=build?.runePage?(applied?'符文已应用':'符文待应用'):own?'方案已准备':'等待选英雄';
- return `<footer class="companion-footer"><div class="companion-footer-line"><span class="companion-ready" role="status">${e(ready)}<span data-client-countdown>${live.remaining!==null?` · 约剩 ${live.remaining} 秒`:''}</span></span>${own?button('guide-current','本局指引','book','quiet small','aria-label="打开本局指引"'):''}<details class="companion-footer-menu" data-companion-disclosure="footer-tools"><summary>更多操作</summary><div>${build?.runePage?button('my-runes',applied?'重新应用符文':'单独替换符文','check','small',`data-id="${own.id}" ${client.connected&&client.phase==='ChampSelect'?'':'disabled'}`):''}${button('guide-auto-show',guideAutoShow?'关闭自动指引':'开启自动指引','','quiet small')}${button('window-info','窗口资料','','quiet small')}${button('sync','同步客户端','','quiet small')}</div></details></div><div class="companion-connection">${client.connected?`${e(client.mode?.label||'客户端已连接')}${overlap?' · 靠屏幕边缘':''}`:'连接中断 · 当前为旧参考'} · ${guideAutoShow?'进入游戏自动呼出指引':'自动指引已关闭'}</div></footer>`;
 }

@@ -1,0 +1,26 @@
+/* Upfront CSS Cascade Layers order preserving exact stylesheet override semantics without !important wars. */
+@layer tokens, base, layout, components, themes, overrides, features, shell, a11y;
+
+@import url("./tokens.css") layer(tokens);
+@import url("./styles.css") layer(base);
+@import url("./feedback.css") layer(layout);
+@import url("./draft.css") layer(layout);
+@import url("./database-upgrade.css") layer(layout);
+@import url("./companion.css") layer(layout);
+@import url("./hex-routes.css") layer(layout);
+@import url("./presentation.css") layer(layout);
+@import url("./room-workspace.css") layer(components);
+@import url("./reference.css") layer(components);
+@import url("./task-flow.css") layer(components);
+@import url("./focused-ui.css") layer(components);
+@import url("./ui-disclosure.css") layer(components);
+@import url("./pregame-controls.css") layer(components);
+/* themes.css declares @layer themes for base theme defaults and @layer a11y for primary contrast & forced-colors. */
+@import url("./themes.css");
+@import url("./recommendation.css") layer(overrides);
+@import url("./game-tooltip.css") layer(overrides);
+@import url("./match-history.css") layer(features);
+@import url("./match-history-compact.css") layer(features);
+@import url("./champion-usage.css") layer(features);
+@import url("./ongoing-game.css") layer(features);
+@import url("./sidebar-v2.css") layer(shell);

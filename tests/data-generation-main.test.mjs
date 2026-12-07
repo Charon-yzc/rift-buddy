@@ -5,6 +5,7 @@ import {renameSync} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
+import {createRequire} from 'node:module';
 import {generateKeyPairSync,sign} from 'node:crypto';
 import {gzipSync} from 'node:zlib';
 import * as dataService from '../services/data.mjs';
@@ -21,6 +22,7 @@ import {createDataGenerationCache,preserveGameContext} from '../services/data-ge
 import {createAcceptedGameReader} from '../services/active-game.mjs';
 import {createDataFeedCache} from '../services/data-feed-cache.mjs';
 import {createCommunityFeedCache} from '../services/community-feed-cache.mjs';
+import {COMMUNITY_RADAR_FEED_PATH,communityRadarFeedRelease,createCommunityRadarFeedSync} from '../services/community-radar-feed.mjs';
 import {DATA_FEED_NAMES,createDataFeedActivationGate,feedHash} from '../services/data-feed.mjs';
 import {pureGameSnapshot,validateGenerationGame,generationBaseIdentity,createGenerationRecipe,projectGenerationBundle,packGenerationBundle,generationRelease} from '../services/data-generation.mjs';
 import {loadServerSeed,serverBuildJobs} from '../services/server-data-collector.mjs';
@@ -28,13 +30,21 @@ import {createChampionUsageCollector} from '../services/champion-usage-collector
 import {createChampionUsageCache} from '../services/champion-usage-cache.mjs';
 import {createRoomUsagePublisher} from '../services/room-champion-usage.mjs';
 import * as imageCache from '../services/image-cache.mjs';
+import {isReleaseNotesUrl} from '../src/core/app-update.mjs';
+import {buildCommunityRadar,isAllowedCommunityUrl} from '../src/core/community-radar.mjs';
+import {HEX_CHAMPION_SOURCE} from '../src/core/hex-champion-statistics.mjs';
+import {hexHeroPool} from '../src/core/hex-pool.mjs';
+import {validHexAugmentStats} from '../src/core/hex-pool-evidence.mjs';
+import {hexCommunitySourceURLs} from '../src/core/hex-routes.mjs';
+import {fingerprint} from '../src/core/catalog-review.mjs';
+import {captureMechanicSourceAnchor} from '../src/core/mechanic-source.mjs';
 
 // Keep synthetic signed snapshots ahead of the bundled floor as curated data advances.
 const bundledParts=catalogCore.BUNDLED_CATALOG.version.split('.'),acceptedVersion=[...bundledParts.slice(0,-1),Number(bundledParts.at(-1))+1].join('.'),pendingVersion=[...bundledParts.slice(0,-1),Number(bundledParts.at(-1))+2].join('.');
-const source=await fs.readFile('electron/main.cjs','utf8'),seed=await loadServerSeed('tests/fixtures/snapshot-16.21'),now=Date.parse('2026-10-19T02:00:00Z'),pair=generateKeyPairSync('ed25519'),keys={test:pair.publicKey.export({type:'spki',format:'pem'})};
+const source=await fs.readFile('electron/main.cjs','utf8'),seed=await loadServerSeed('data'),now=Date.parse('2026-12-03T08:00:00Z'),pair=generateKeyPairSync('ed25519'),keys={test:pair.publicKey.export({type:'spki',format:'pem'})};
 const envelope=manifest=>{const payload=Buffer.from(JSON.stringify(manifest));return {keyId:'test',payload:payload.toString('base64'),signature:sign(null,payload,pair.privateKey).toString('base64')};};
 function fixtureBundle(value=seed,sequence=100){
- const recipe=createGenerationRecipe(value,serverBuildJobs(value)),bundle=projectGenerationBundle(value,recipe),packed=packGenerationBundle(bundle,recipe),manifest={schema:2,patch:value.game.patch,version:value.game.version,sequence,publishedAt:'2026-10-19T00:00:00Z',checkedAt:'2026-10-18T23:00:00Z',files:packed.files,recipe};manifest.release=generationRelease(manifest);
+ const recipe=createGenerationRecipe(value,serverBuildJobs(value)),bundle=projectGenerationBundle(value,recipe),packed=packGenerationBundle(bundle,recipe),manifest={schema:2,patch:value.game.patch,version:value.game.version,sequence,publishedAt:'2026-12-03T06:00:00Z',checkedAt:'2026-12-03T05:00:00Z',files:packed.files,recipe};manifest.release=generationRelease(manifest);
  const files=Object.fromEntries(DATA_FEED_NAMES.map(name=>[name,packed.files[name]])),legacy={schema:1,patch:value.game.patch,sequence,publishedAt:manifest.publishedAt,checkedAt:manifest.checkedAt,files,release:feedHash(JSON.stringify({patch:value.game.patch,files}))};
  return {manifest,envelope:envelope(manifest),legacy:envelope(legacy),assets:packed.assets,bundle};
 }
@@ -45,26 +55,97 @@ assert.ok(bootSource.includes('const generation=await createDataGenerationCache'
 const adoptionSource=source.match(/^ guard\('adopt-data-generation',[^\n]+/m)?.[0],catalogSource=source.match(/^ guard\('catalog-personal',[^\n]+/m)?.[0];assert.ok(adoptionSource&&catalogSource);
 const automaticSource=source.match(/^ const checkStatistics=\(\)=>[^\n]+/m)?.[0];assert.ok(automaticSource);
 const manualSource=source.slice(source.indexOf(" guard('update-data'"),source.indexOf(" guard('check-data-feed'"));
+const openLinkSource=source.slice(source.indexOf(" guard('open-link'"),source.indexOf(" guard('export-preparation'"));
 const communityText=await fs.readFile('src/core/hex-community-routes.json','utf8');
-const communityNow=Date.parse(JSON.parse(communityText).reviewedAt+'T00:00:00Z');
-function communityBundle(edit=()=>{}){const catalog=structuredClone(catalogCore.BUNDLED_CATALOG),hexRoutes=JSON.parse(communityText);catalog.version=acceptedVersion;edit(catalog);hexRoutes.routes[0].title='自动接收的社区路线';const value={schema:1,kind:'community-snapshot',patch:seed.game.patch,version:catalog.version,reviewedAt:hexRoutes.reviewedAt,catalog,hexRoutes},raw=Buffer.from(JSON.stringify(value)),packed=gzipSync(raw),manifest={schema:1,kind:value.kind,patch:value.patch,version:value.version,reviewedAt:value.reviewedAt,minimumApp:'0.59.28',sequence:communityNow-1000,publishedAt:new Date(communityNow-1000).toISOString(),file:feedHash(packed)+'.json.gz',sha256:feedHash(packed),bytes:packed.length,rawSha256:feedHash(raw),rawBytes:raw.length};return {envelope:envelope(manifest),packed,manifest};}
+const communityNow=Date.parse('2026-12-03T00:00:00Z');
+function communityBundle(edit=()=>{}){
+ const catalog=structuredClone(catalogCore.BUNDLED_CATALOG),route=structuredClone(JSON.parse(communityText).routes[0]);
+ delete route.itemReview;route.patch=seed.game.patch;route.title='自动接收的社区路线';
+ const lillia=seed.game.champions.find(c=>c.id===route.hero),legacy=fingerprint({stats:lillia.stats,mechanics:lillia.mechanics});
+ const hexRoutes={schema:1,patch:seed.game.patch,reviewedAt:'2026-12-03',championReview:{schema:2,patch:seed.game.patch,champions:{[route.hero]:legacy},sourceAnchors:{[route.hero]:captureMechanicSourceAnchor(lillia,seed.game.patch,legacy)}},routes:[route]};
+ catalog.version=acceptedVersion;edit(catalog);
+ const value={schema:1,kind:'community-snapshot',patch:seed.game.patch,version:catalog.version,reviewedAt:hexRoutes.reviewedAt,catalog,hexRoutes},raw=Buffer.from(JSON.stringify(value)),packed=gzipSync(raw),manifest={schema:1,kind:value.kind,patch:value.patch,version:value.version,reviewedAt:value.reviewedAt,minimumApp:'0.59.28',sequence:communityNow-1000,publishedAt:new Date(communityNow-1000).toISOString(),file:feedHash(packed)+'.json.gz',sha256:feedHash(packed),bytes:packed.length,rawSha256:feedHash(raw),rawBytes:raw.length};
+ return {envelope:envelope(manifest),packed,manifest};
+}
 
 async function mainFixture(t,{old=seed.game,accepted=null,guide=null,manual=null,communityAccepted=null,autoCheck=true}={}){
  const root=await fs.mkdtemp(path.join(os.tmpdir(),'rift-generation-main-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
  const appRoot=path.join(root,'app'),bundleRoot=path.join(appRoot,'data'),storeRoot=path.join(root,'user'),cacheRoot=path.join(storeRoot,'data');await dataService.atomicJSON(path.join(bundleRoot,'game.json'),old);if(manual)await dataService.atomicJSON(path.join(cacheRoot,'game.json'),manual);
- let served=original,online=true,communitySource=null,manualSnapshot=seed.game,imageHook=async()=>{},legacyHook=async()=>{};const traffic=[],publications=[],handlers=new Map(),stateFile=path.join(storeRoot,'state.json'),state={preferences:{buildSource:{region:'global',tier:'emerald_plus'},autoCheck,autoSync:false},guide};await dataService.atomicJSON(stateFile,state);const stateBytes=await fs.readFile(stateFile);
+ let served=original,online=true,communitySource=null,radarSource=null,manualSnapshot=seed.game,imageHook=async()=>{},legacyHook=async()=>{};const traffic=[],publications=[],handlers=new Map(),stateFile=path.join(storeRoot,'state.json'),state={preferences:{buildSource:{region:'global',tier:'emerald_plus'},autoCheck,autoSync:false},guide};await dataService.atomicJSON(stateFile,state);const stateBytes=await fs.readFile(stateFile);
  if(communityAccepted)await dataService.atomicJSON(path.join(cacheRoot,'community-feed.json'),communityAccepted);
- const download=async(relative)=>{traffic.push(relative);if(relative.startsWith('/v2/')){if(!online)throw Error('isolated unavailable v2');return relative==='/v2/latest.json'?Buffer.from(JSON.stringify(served.envelope)):served.assets[path.basename(relative,'.json.gz')];}await legacyHook(relative);return relative.endsWith('/latest.json')?Buffer.from(JSON.stringify(original.legacy)):original.assets[path.basename(relative,'.json.gz')];};
+ const download=async(relative)=>{traffic.push(relative);if(relative==='/v3/latest.json')throw Object.assign(Error('isolated unavailable v3'),{status:404});if(relative.startsWith('/v2/')){if(!online)throw Error('isolated unavailable v2');return relative==='/v2/latest.json'?Buffer.from(JSON.stringify(served.envelope)):served.assets[path.basename(relative,'.json.gz')];}await legacyHook(relative);return relative.endsWith('/latest.json')?Buffer.from(JSON.stringify(original.legacy)):original.assets[path.basename(relative,'.json.gz')];};
  const communityDownload=async relative=>{traffic.push(relative);if(!communitySource)throw Error('isolated community offline');return relative.endsWith('/latest.json')?Buffer.from(JSON.stringify(communitySource.envelope)):communitySource.packed;};
+ const radarFetch=async url=>{
+  const relative=new URL(url).pathname;traffic.push(relative);
+  if(!radarSource)return new Response(null,{status:404});
+  if(relative===COMMUNITY_RADAR_FEED_PATH)return Response.json(radarSource.envelope);
+  assert.equal(relative,`/community-radar/v1/assets/${radarSource.manifest.file.file}`);
+  return new Response(radarSource.packed);
+ };
  if(accepted){served=accepted;let data=old;const cache=await createDataGenerationCache({root:cacheRoot,getData:()=>data,prepare:async bundle=>pureGameSnapshot(bundle.game),replace:next=>{data=next;},canActivate:()=>true,download,keys,clock:()=>now});await cache.check();assert.equal(cache.isActive(),true);}
+ const kernelRequire=createRequire(import.meta.url);
+ const {createWindowSourceTracker}=kernelRequire('../electron/kernel/window-source-tracker.cjs');
+ const {createOptionalFeedCoordinator}=kernelRequire('../electron/kernel/optional-feeds.cjs');
+ const {createOpenLinkHandler}=kernelRequire('../electron/kernel/open-link-policy.cjs');
  const images={...imageCache,loadImageOverrides:async()=>({}),cacheMissingImages:async options=>{await imageHook(options);return {overrides:{},saved:0,failed:0};}};
- const context=vm.createContext({path,fs,renameSync,process:{pid:process.pid},app:{getVersion:()=> '0.59.29'},quitting:false,root:appRoot,storeRoot,state,data:null,guide:{publish(){}},refreshPreparedBuild(){},latestClient:{connected:false},latestLive:null,synchronizeSavedState:null,updating:false,applyingRunes:false,importingItemSet:false,
+ const context=vm.createContext({path,fs,renameSync,process:{pid:process.pid},app:{getVersion:()=> '0.59.29'},quitting:false,root:appRoot,storeRoot,state,data:null,guide:{publish(){}},refreshPreparedBuild(){},latestClient:{connected:false},latestLive:null,synchronizeSavedState:null,updating:false,applyingRunes:false,importingItemSet:false,createWindowSourceTracker,createOptionalFeedCoordinator,createOpenLinkHandler,
   dataService:{...dataService,collectSnapshot:async()=>structuredClone(manualSnapshot)},catalogCore,createCatalogStore,createBuildCache,createOpponentBuildCache,createPairStatisticsCache,createRankingsCache,createNationalReferenceCache,createChampionUsageCollector,createChampionUsageCache,createRoomUsagePublisher,roomService:null,...sourceCore,createDataFeedActivationGate,pureGameSnapshot,validateGenerationGame,generationBaseIdentity,feedHash,preserveGameContext,readManualBase,
-  createGameDataPreparer:options=>createGameDataPreparer({...options,images}),createDataGenerationCache:options=>createDataGenerationCache({...options,keys,clock:()=>now,download}),createDataFeedCache:options=>createDataFeedCache({...options,keys,clock:()=>now,download}),createCommunityFeedCache:options=>createCommunityFeedCache({...options,keys,clock:()=>communityNow,download:communityDownload}),
+  createGameDataPreparer:options=>createGameDataPreparer({...options,images}),createDataGenerationCache:options=>createDataGenerationCache({...options,keys,clock:()=>now,download}),createDataFeedCache:options=>createDataFeedCache({...options,keys,clock:()=>now,download}),createCommunityFeedCache:options=>createCommunityFeedCache({...options,keys,clock:()=>communityNow,download:communityDownload}),createHexRankingsCache:()=>({check:async()=>null}),createHexItemsFeedSync:()=>({check:async()=>null}),createPairsFeedSync:()=>({check:async()=>null}),createExtraBuildsFeedSync:()=>({check:async()=>null}),createAbilitiesFeedSync:()=>({check:async()=>null}),
+  createCommunityRadarFeedSync:options=>createCommunityRadarFeedSync({...options,keys,clock:()=>new Date(now).toISOString(),fetcher:radarFetch}),
   sharedDataFields:new Map(),dataRevision:0,publishData:(fields,replace=false)=>{context.dataRevision++;publications.push({fields:[...fields],replace});},publishWindows(){},guard:(name,fn)=>handlers.set(name,fn),saveCurrentState:async()=>dataService.atomicJSON(stateFile,context.state)});
- const main=await vm.runInContext('(async()=>{'+bootSource+'\n'+adoptionSource+'\n'+catalogSource+'\n'+automaticSource+'\n'+manualSource+'\nreturn {generation,dataFeed,communityFeed,catalogStore,automatic:checkStatistics,observe:client=>{latestClient=client;observeFeedPhase(client);feedIdle=observeSignedFeedPhase(client);return dataFeed.activate();}};})()',context);
- return {root,cacheRoot,bundleRoot,stateFile,stateBytes,main,context,publications,handlers,traffic,serve:value=>{served=value;online=true;},community:value=>{communitySource=value;},manual:value=>{manualSnapshot=value;},offline:()=>online=false,images:hook=>imageHook=hook,legacy:hook=>legacyHook=hook};
+ const main=await vm.runInContext('(async()=>{'+bootSource+'\n'+adoptionSource+'\n'+catalogSource+'\n'+automaticSource+'\n'+manualSource+'\nreturn {generation,dataFeed,communityFeed,catalogStore,automatic:checkStatistics,observe:client=>{latestClient=client;observeFeedPhase(client);observeSignedFeedPhase(client);return dataFeed.activate();}};})()',context);
+ return {root,cacheRoot,bundleRoot,stateFile,stateBytes,main,context,publications,handlers,traffic,serve:value=>{served=value;online=true;},community:value=>{communitySource=value;},radar:value=>{radarSource=value;},manual:value=>{manualSnapshot=value;},offline:()=>online=false,images:hook=>imageHook=hook,legacy:hook=>legacyHook=hook};
 }
+
+test('generation context ignores radar publication while still detecting semantic changes',()=>{
+ const data=structuredClone(seed.game),current=preserveGameContext(()=>data);
+ data.communityRadar={patch:data.patch,plays:[]};
+ assert.equal(current(),true);
+ data.communityRadar={...data.communityRadar,sequence:2};
+ assert.equal(current(),true);
+ data.catalog={};
+ assert.equal(current(),false);
+});
+
+test('main publishes the signed radar and opens exact verified source URLs',async t=>{
+ const f=await mainFixture(t,{autoCheck:false}),publishedAt=new Date(now).toISOString();
+ const url='https://v.douyin.com/radar-test/',payload=buildCommunityRadar({data:seed.game,now,publishedAt,candidates:[{
+  mode:'hex',hero:'Ahri',source:'douyin',title:'测试社区套路',kind:'tier-list',url,publishedAt,
+ }]});
+ assert.equal(payload.plays.length,1);
+ const raw=Buffer.from(JSON.stringify(payload)),packed=gzipSync(raw),sha256=feedHash(packed);
+ const manifest={schema:1,kind:payload.kind,patch:payload.patch,publishedAt,sequence:payload.sequence,playsCount:1,sourceCounts:payload.sourceCounts,
+  file:{file:sha256+'.json.gz',sha256,bytes:packed.length,rawSha256:feedHash(raw),rawBytes:raw.length}};
+ manifest.release=communityRadarFeedRelease(manifest);
+ f.radar({envelope:envelope(manifest),packed,manifest});
+ assert.equal(f.context.data.communityRadar,null);
+ f.main.automatic();
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.deepEqual(f.traffic,[]);
+ await f.main.dataFeed.check({force:true});
+ assert.ok(f.traffic.includes(COMMUNITY_RADAR_FEED_PATH));
+ assert.equal(f.context.data.communityRadar,null);
+ await f.main.observe({connected:true,phase:'Lobby'});
+ assert.equal(f.context.data.communityRadar,null,'the newly activated base invalidates radar verified against its predecessor');
+ await f.main.dataFeed.check({force:true});
+ assert.deepEqual(f.context.data.communityRadar,payload);
+ assert.ok(f.publications.some(row=>!row.replace&&row.fields.length===1&&row.fields[0]==='communityRadar'));
+
+ const opened=[];
+ Object.assign(f.context,{URL,isAllowedCommunityUrl,isReleaseNotesUrl,HEX_CHAMPION_SOURCE,hexHeroPool,hexCommunitySourceURLs,validHexAugmentStats,shell:{openExternal:async value=>opened.push(value)}});
+ vm.runInContext(openLinkSource,f.context);
+ const openLink=f.handlers.get('open-link');
+ assert.equal(await openLink(url),true);
+ await assert.rejects(openLink('https://v.douyin.com/another-video/'),/不支持的链接/);
+ const patch=f.context.data.patch,localUrl=`https://mayhemmeta.com/champions/ahri?patch=${patch}`;
+ f.context.data.hexBuilds.Ahri={augmentStats:{schema:1,champion:'Ahri',patch,source:'Mayhem:Meta',sourceUrl:localUrl,fetchedAt:publishedAt,
+  rows:[{id:1045,rarity:'Gold',games:40,withheld:false,winRate:55,baselineWinRate:50,pickRate:10}],
+  combos:[{a:1045,b:1048,winRate:55,delta:5,pickRate:10}],
+ }};
+ assert.equal(await openLink(localUrl),true);
+ await assert.rejects(openLink('https://mayhemmeta.com/champions/ahri?patch=99.1'),/不支持的链接/);
+ assert.deepEqual(opened,[url,localUrl]);
+});
 
 test('actual main boot restores the new hero base before checking the saved guide',async t=>{
  const old=structuredClone(seed.game);old.champions=old.champions.filter(hero=>hero.id!=='Yunara');assert.ok(dataService.validSnapshot(old));const guide={selection:{id:'Yunara',role:'bottom',mode:'rift'}},f=await mainFixture(t,{old,accepted:original,guide});
@@ -97,8 +178,8 @@ test('actual main holds both signed channels during draft and publishes the comm
  // This base swap changes a summoner description, outside community champion/item proofs.
  const compatibleSeed=structuredClone(seed);compatibleSeed.game.spells.SummonerFlash.description+=' isolated source revision';const compatible=fixtureBundle(compatibleSeed,101);
  const f=await mainFixture(t);f.community(communityBundle());f.serve(compatible);await f.main.observe({connected:true,phase:'ChampSelect'});await f.main.dataFeed.check({force:true});assert.equal(f.context.data.communityHexRoutes,null);assert.equal(f.main.communityFeed.summary().phase,'pending');assert.equal(f.main.generation.summary().phase,'pending');
- await f.main.observe({connected:false,phase:'Offline'});assert.equal(f.context.data.communityHexRoutes,null);await f.main.observe({connected:true,phase:'Lobby'});assert.equal(generationBaseIdentity(f.context.data),generationBaseIdentity(compatibleSeed.game));assert.equal(f.context.data.communityHexRoutes.routes[0].title,'自动接收的社区路线');assert.equal(f.context.data.catalog.version,acceptedVersion);assert.ok(f.publications.some(row=>!row.replace&&row.fields.includes('communityHexRoutes')&&row.fields.includes('catalog')));assert.equal((await fs.readFile(f.stateFile)).equals(f.stateBytes),true);
- const accepted=JSON.parse(await fs.readFile(path.join(f.cacheRoot,'community-feed.json'))),restarted=await mainFixture(t,{accepted:compatible,communityAccepted:accepted});assert.equal(restarted.context.data.communityHexRoutes.routes[0].title,'自动接收的社区路线');assert.equal(restarted.main.communityFeed.summary().phase,'ready');assert.equal((await fs.readFile(restarted.stateFile)).equals(restarted.stateBytes),true);
+ await f.main.observe({connected:false,phase:'Offline'});assert.equal(f.context.data.communityHexRoutes,null);await f.main.observe({connected:true,phase:'Lobby'});assert.equal(generationBaseIdentity(f.context.data),generationBaseIdentity(compatibleSeed.game));assert.equal(f.context.data.communityHexRoutes.patch,seed.game.patch);assert.equal(f.context.data.catalog.version,acceptedVersion);assert.ok(f.publications.some(row=>!row.replace&&row.fields.includes('communityHexRoutes')&&row.fields.includes('catalog')));assert.equal((await fs.readFile(f.stateFile)).equals(f.stateBytes),true);
+ const accepted=JSON.parse(await fs.readFile(path.join(f.cacheRoot,'community-feed.json'))),restarted=await mainFixture(t,{accepted:compatible,communityAccepted:accepted});assert.equal(restarted.context.data.communityHexRoutes.patch,seed.game.patch);assert.equal(restarted.main.communityFeed.summary().phase,'ready');assert.equal((await fs.readFile(restarted.stateFile)).equals(restarted.stateBytes),true);
 });
 
 test('actual autoCheck toggle suppresses both channels; explicit manual refresh still checks both',async t=>{
@@ -120,9 +201,10 @@ for(const drift of [false,true])test('manual base commit immediately '+(drift?'w
  const f=await mainFixture(t),active=communityBundle();f.community(active);await f.main.observe({connected:true,phase:'Lobby'});await f.main.communityFeed.check({force:true});
  const personal={...structuredClone(catalogCore.BUNDLED_CATALOG.duos[0]),id:'local-manual-kept'};const saved=await f.handlers.get('catalog-personal')(personal),expected=saved.catalog.duos.find(d=>d.id===personal.id),personalFile=path.join(path.dirname(f.cacheRoot),'combinations.json'),personalBytes=await fs.readFile(personalFile);
  await f.main.observe({connected:true,phase:'ChampSelect'});const pending=communityBundle(c=>{c.name='暂存的新社区库';c.version=pendingVersion;});pending.manifest.sequence++;pending.envelope=envelope(pending.manifest);f.community(pending);await f.main.communityFeed.check({force:true});
- const acceptedFile=path.join(f.cacheRoot,'community-feed.json'),pendingFile=path.join(f.cacheRoot,'community-feed.pending.json'),acceptedBytes=await fs.readFile(acceptedFile),pendingBytes=await fs.readFile(pendingFile),next=structuredClone(seed.game);if(drift)next.champions.find(c=>c.id==='Lillia').mechanicSource.character.sha256='e'.repeat(64);
+ const acceptedFile=path.join(f.cacheRoot,'community-feed.json'),pendingFile=path.join(f.cacheRoot,'community-feed.pending.json'),acceptedBytes=await fs.readFile(acceptedFile),pendingBytes=await fs.readFile(pendingFile),next=structuredClone(seed.game);
+ if(drift)next.champions.find(c=>c.id==='Lillia').mechanicSource.character.sha256='e'.repeat(64);
  f.manual(next);f.context.latestClient={connected:true,phase:'Lobby'};await f.handlers.get('update-data')();
- assert.equal(f.context.state.preferences.autoSync,false);assert.equal(f.context.data.communityHexRoutes?.routes[0].title||null,drift?null:'自动接收的社区路线');assert.equal(f.context.data.catalog.version,drift?catalogCore.BUNDLED_CATALOG.version:acceptedVersion);assert.deepEqual(f.context.data.catalog.duos.find(d=>d.id===personal.id),expected);assert.ok((await fs.readFile(personalFile)).equals(personalBytes));assert.ok((await fs.readFile(acceptedFile)).equals(acceptedBytes));assert.ok((await fs.readFile(pendingFile)).equals(pendingBytes));assert.equal(f.publications.at(-1).replace,true);
+ assert.equal(f.context.state.preferences.autoSync,false);assert.equal(f.context.data.communityHexRoutes?.patch||null,drift?null:seed.game.patch);assert.equal(f.context.data.catalog.version,drift?catalogCore.BUNDLED_CATALOG.version:acceptedVersion);assert.deepEqual(f.context.data.catalog.duos.find(d=>d.id===personal.id),expected);assert.ok((await fs.readFile(personalFile)).equals(personalBytes));assert.ok((await fs.readFile(acceptedFile)).equals(acceptedBytes));assert.ok((await fs.readFile(pendingFile)).equals(pendingBytes));assert.equal(f.publications.at(-1).replace,true);
 });
 
 test('manual base final phase check still rejects draft entry with an accepted community cache',async t=>{

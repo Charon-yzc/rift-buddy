@@ -1,4 +1,4 @@
-param([Parameter(Mandatory=$true)][string]$InstallDir,[string]$PreviousInstallDir='', [string]$StagedDir='', [string]$BaseManifest='', [string]$BlockPatch='', [switch]$StopOnly,[string]$RegistryId='RiftBuddy',[string]$ShortcutName='开黑搭子',[string]$FailureFile='')
+param([Parameter(Mandatory=$true)][string]$InstallDir,[string]$PreviousInstallDir='', [string]$StagedDir='', [string]$BaseManifest='', [string]$BlockPatch='', [switch]$StopOnly,[string]$RegistryId='RiftBuddy',[string]$ShortcutName='开黑搭子',[string]$FailureFile='',[string]$RestartFile='')
 $ErrorActionPreference='Stop'
 # Use Windows PowerShell's own modules even when launched from pwsh/Node.
 $env:PSModulePath=Join-Path $PSHOME 'Modules'
@@ -69,7 +69,7 @@ function RestoreBlocks([string]$Descriptor,$Base,$Next,[string]$OriginalRoot,[st
  }
 }
 function StopInstalled([string]$Root){
- $Allowed=@('开黑搭子.exe','resources/window-observer.exe','resources/connection/node.exe','resources/connection/connection-launcher.exe')|ForEach-Object {ChildPath $Root $_}
+ $Allowed=@('开黑搭子.exe','resources/window-observer.exe','resources/hex-ocr-worker.exe','resources/connection/node.exe','resources/connection/connection-launcher.exe')|ForEach-Object {ChildPath $Root $_}
  $Processes=@(Get-CimInstance Win32_Process|Where-Object {$_.ExecutablePath -and $Allowed -contains $_.ExecutablePath})
  foreach($Entry in $Processes){$Proc=Get-Process -Id $Entry.ProcessId -ErrorAction SilentlyContinue;if($Proc -and $Proc.MainWindowHandle -ne 0){$null=$Proc.CloseMainWindow();$null=$Proc.WaitForExit(2000)}}
  foreach($Entry in $Processes){$Current=Get-CimInstance Win32_Process -Filter ('ProcessId='+$Entry.ProcessId);if($Current -and $Current.ExecutablePath -eq $Entry.ExecutablePath){Stop-Process -Id $Entry.ProcessId -Force}}
@@ -229,6 +229,15 @@ try {
   foreach($Directory in $ShortcutDirectories|Sort-Object Length -Descending){try{if((Test-Path -LiteralPath $Directory) -and !(Get-ChildItem -LiteralPath $Directory -Force)) {Remove-Item -LiteralPath $Directory}}catch{$RestoreErrors+=$_.Exception.Message}}
    if($RestoreErrors.Count){throw ('安装未完成，自动恢复尚未完成。请保留备份并反馈此错误。'+[Environment]::NewLine+'备份位置：'+$Backup+[Environment]::NewLine+'详细原因：'+$Failure+'；'+($RestoreErrors -join '; '))}
    $RecoveryMessage=if($Removed){'已恢复旧版程序、快捷方式和安装信息。'}elseif($IntegrationStarted){'已撤回本次新增的程序、快捷方式和安装信息。'}else{'原有程序未改动，本次写入已撤回。'}
+   if($Existing -and $RestartFile -and $BaseManifest){
+    try {
+     $InstalledManifest=ChildPath $Old 'rift-buddy-install.json'
+     if((FileSha $InstalledManifest) -cne (FileSha $BaseManifest) -or $Base.files.name -notcontains '开黑搭子.exe'){throw 'Previous application identity is incomplete'}
+     foreach($Row in $Base.files){VerifyFile (ChildPath $Old $Row.name) $Row}
+     [IO.File]::WriteAllText($RestartFile,'verified')
+     $RecoveryMessage+=' 确认后将重新启动旧版。'
+    }catch{}
+   }
    try{ClearBackup $Backup}catch{[Console]::WriteLine($RecoveryMessage+' 临时备份保留在：'+$Backup)}
    throw ('安装未完成。'+$RecoveryMessage+[Environment]::NewLine+(FailureReason $Failure)+[Environment]::NewLine+'详细原因：'+$Failure)
  }

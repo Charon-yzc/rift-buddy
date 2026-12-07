@@ -32,7 +32,7 @@ if(path.basename(process.execPath)==='开黑搭子.exe'){
  process.exit(0);
 }`);
 const restartEnv={...process.env,NODE_OPTIONS:`--require "${restartProbe.replaceAll('\\','/')}"`};
-const installRun=(file,env)=>run(file,['/S','/D='+install],{windowsVerbatimArguments:true,env});
+const installRun=(file,env)=>run(file,['/S','/NOFAILUREUI','/D='+install],{windowsVerbatimArguments:true,env});
 const launch=async file=>{const child=spawn(file,['-e','setInterval(()=>{},1000)'],{windowsHide:true,stdio:'ignore'});await once(child,'spawn');return child;};
 let running,unrelated,locker;try{
  await installRun(oldInstaller);assert.ok(await fs.stat(path.join(install,'卸载开黑搭子.exe')));
@@ -44,7 +44,7 @@ let running,unrelated,locker;try{
  const missingUninstaller=path.join(root,'missing-uninstaller');await fs.cp(next.directory,missingUninstaller,{recursive:true});
  await assert.rejects(run('powershell.exe',['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',lifecycle,'-InstallDir',install,'-StagedDir',missingUninstaller,'-RegistryId',registryId]),/uninstaller is missing/);assert.equal(running.exitCode,null);
  const migration=path.join(root,'migration');await fs.mkdir(path.join(migration,'resources'),{recursive:true});await fs.writeFile(path.join(migration,'resources/app.asar'),'user migration file');
- await assert.rejects(run(full,['/S','/D='+migration],{windowsVerbatimArguments:true}));
+ await assert.rejects(run(full,['/S','/NOFAILUREUI','/D='+migration],{windowsVerbatimArguments:true}));
  assert.equal(await fs.readFile(path.join(migration,'resources/app.asar'),'utf8'),'user migration file');assert.equal(running.exitCode,null);
  await fs.writeFile(path.join(install,'added.txt'),'user file at a newly introduced payload path');
  await assert.rejects(installRun(delta,restartEnv));

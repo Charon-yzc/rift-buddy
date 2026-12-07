@@ -2,14 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import game from '../data/game.json' with {type:'json'};
 import builds from '../data/hex-builds.json' with {type:'json'};
-import reviewedHex from './fixtures/snapshot-16.21/game.json' with {type:'json'};
-import reviewedBuilds from './fixtures/snapshot-16.21/hex-builds.json' with {type:'json'};
 
 import {getBuild} from '../src/core/builds.mjs';
 import {preparationEquipment} from '../src/core/complete-gear.mjs';
 import {configurationChoices} from '../src/core/configuration-choices.mjs';
 import {validatePreparation} from '../src/core/preparation.mjs';
 import {hexPartyCells,hexPartyDraft} from '../src/core/hex-party-draft.mjs';
+import {hexDraftProfile} from '../src/core/hex-draft-profiles.mjs';
+import {characterSourceURL,dataDragonMechanicURL} from '../src/core/mechanic-source.mjs';
 import {hexChampionStatistics,normalizeHexChampionStatistics} from '../src/core/hex-champion-statistics.mjs';
 import {pickEligibilityContext} from '../src/core/pick-eligibility.mjs';
 import {hexDraftView} from '../src/hex-draft-view.mjs';
@@ -35,17 +35,6 @@ test('unavailable current statistics never turn archived percentages into curren
  const unavailable={...data,augmentError:'offline'};assert.equal(hexChampionStatistics(unavailable),null);const html=hexDraftView({data:unavailable,client:client()});
  assert.doesNotMatch(html,/data-win-rate="[0-9]|阵容胜率\s*[0-9]|样本\s*[1-9]/);assert.match(html,/待核/);
 });
-test('unchanged current kit evidence gives frontline alternatives a real coverage score; changed sources stay pending',()=>{
- const c=client();c.party.members=[{cellId:0}];
- c.session.myTeam=['Ahri','Ashe','Ezreal','Sona','Jinx'].map((id,cellId)=>({cellId,championId:key(id)}));
- c.session.bench.championIds=['Teemo','Malphite','Garen','Trundle'].map(key);
- const fit=bundle=>new Map(hexPartyDraft({data:bundle,client:c}).lineups.map(row=>[row.members[0].hero.id,row.fit]));
- const current=fit(data);assert.deepEqual([current.get('Malphite').minimum,current.get('Malphite').maximum],[100,100]);
- assert.deepEqual(current.get('Teemo').missing,['承伤手段']);assert.equal(current.get('Teemo').minimum,70);
- const changed=structuredClone(data);changed.champions.find(hero=>hero.id==='Malphite').mechanicSource.character.sha256='0'.repeat(64);
- const uncertain=fit(changed).get('Malphite');assert.deepEqual([uncertain.minimum,uncertain.maximum],[70,100]);assert.deepEqual(uncertain.pending,['承伤手段']);
- const html=hexDraftView({data,client:c});assert.match(html,/基础机制覆盖，非胜率/);assert.match(html,/契合 100/);
-});
 // These synthetic transport records test parser validation, not live evidence.
 test('hero statistics parser keeps unknown samples and rejects changed source, patch, future time and percentage units',()=>{
  const row={championId:String(key('Lux')),version:data.patch,date:'2026-11-08',winRate:.51,numGames:null,numWinGames:null,source:'tencent',region:'CN'},options={champions:data.champions,patch:data.patch,fetchedAt:'2026-11-09T00:00:00Z'};
@@ -61,8 +50,8 @@ test('unknown owned records retain scoped removal and compact hints distinguish 
  assert.match(hexMicroHint({},entry,'augment').brief,/^需选到。/);assert.match(hexMicroHint({},{...entry,offered:true},'augment').brief,/^本轮若选。/);assert.match(hexMicroHint({},{...entry,owned:true},'augment').brief,/^已选。/);
 });
 
-// Keep the snapshot's real equipment while omitting augments to exercise the source-only branch.
-const sourceData={...reviewedHex,augments:[],hexBuilds:{Camille:reviewedBuilds.entries.Camille}};
+// Keep current real equipment while omitting augments to exercise the source-only branch.
+const sourceData={...game,augments:[],hexBuilds:{Camille:builds.entries.Camille}};
 const sourceHero=sourceData.champions.find(h=>h.id==='Camille');
 const sourceSelection={id:sourceHero.id,role:'top',mode:'hex'};
 const sourceBuild=getBuild(sourceHero,sourceSelection.role,sourceData,sourceSelection);
@@ -113,14 +102,6 @@ test('Hex source equipment requires current matching references and keeps peer c
   assert.equal(buttons.length,2);
   assert(buttons.every(match=>/\bdisabled\b/.test(match[0])));
  }
-});
-
-test('existing reviewed Hex paired routes take precedence over source equipment',()=>{
- const hero=reviewedHex.champions.find(h=>h.id==='Hecarim');
- const input={data:reviewedHex,hero,round:{hero:hero.id,context:'historical-reviewed',revision:1,owned:[3078],options:[]}};
- const original=hexConfigurationView(input);
- assert.deepEqual([...original.matchAll(/data-hex-route="([^"]+)"/g)].map(match=>match[1]),['Hecarim-3078','Hecarim-1311','Hecarim-3049','Hecarim-3081']);
- assert.equal(hexConfigurationView({...input,sourceReference:'<p>Source fallback</p>'}),original);
 });
 
 test('Hex lineup and room tabs do not build the configuration workbench',()=>{

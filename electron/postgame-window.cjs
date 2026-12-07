@@ -1,11 +1,31 @@
 const path = require('node:path');
 const {pathToFileURL} = require('node:url');
 
-module.exports = function createPostgameWindow({root, onOpenHistory, onDismiss = () => {}, diagnostic = () => {}, electron = require('electron')}) {
+module.exports = function createPostgameWindow({root, onOpenHistory, onDismiss = () => {}, isStreamer = () => false, getPresentation = () => undefined, diagnostic = () => {}, electron = require('electron'), idleReleaseMs = 30000}) {
   const {BrowserWindow, ipcMain, screen} = electron;
   let win = null;
   let currentReport = null;
   let ready = false;
+  let releaseTimer = null;
+
+  function cancelRelease() {
+    clearTimeout(releaseTimer);
+    releaseTimer = null;
+  }
+
+  function scheduleRelease() {
+    if (!(idleReleaseMs > 0) || releaseTimer || !win || win.isDestroyed() || currentReport) return;
+    const idle = win;
+    releaseTimer = setTimeout(() => {
+      releaseTimer = null;
+      if (!currentReport && win === idle && !idle.isDestroyed() && !idle.isVisible()) {
+        ready = false;
+        win = null;
+        idle.destroy();
+      }
+    }, idleReleaseMs);
+    releaseTimer.unref?.();
+  }
 
   function displayArea() {
     try {
@@ -54,30 +74,61 @@ module.exports = function createPostgameWindow({root, onOpenHistory, onDismiss =
       if (url !== pathToFileURL(path.join(root, 'src/postgame.html')).href) event.preventDefault();
     });
 
+    const created = win;
     win.once('ready-to-show', () => {
+      if (win !== created || created.isDestroyed()) return;
       ready = true;
       if (currentReport) {
         // Loading screen shows first so readiness is visible before the final settlement panel
         publish();
-        win.showInactive();
+        created.showInactive();
         // Late async publish as insurance in case the renderer was not ready on first send
         setImmediate(() => publish());
       }
     });
 
     win.on('closed', () => {
+      if (win !== created) return;
+      cancelRelease();
+      ready = false;
       win = null;
     });
 
     win.loadFile(path.join(root, 'src/postgame.html'));
   }
 
-  function publish() {
+  function reportForRenderer() {
+    if (!currentReport) return null;
+    const streamer = isStreamer();
+    const presentation = presentationForRenderer();
+    let playerIndex = 0;
+    const teams = currentReport.teams.map(team => ({
+      ...team,
+      players: team.players.map(({puuid, summonerId, ...player}) => {
+        playerIndex++;
+        if (streamer) player.summonerName = player.isSelf ? '你' : `玩家 ${playerIndex}`;
+        return player;
+      })
+    }));
+    return {...currentReport, teams, ...(streamer ? {streamer: true, displayGameId: ''} : {}), ...(presentation ? {presentation} : {})};
+  }
+
+  function presentationForRenderer() {
+    const value = getPresentation();
+    return value && {theme: value.theme, textScale: value.textScale};
+  }
+
+  function publish(report) {
     if (!win || win.isDestroyed()) return;
-    win.webContents.send('postgame-update', currentReport);
+    try {
+      win.webContents.send('postgame-update', report === undefined ? reportForRenderer() : report);
+    } catch {
+      diagnostic('postgame update could not be sent');
+    }
   }
 
   function show(report) {
+    cancelRelease();
     currentReport = report;
     if (!win || win.isDestroyed()) {
       create();
@@ -102,6 +153,7 @@ module.exports = function createPostgameWindow({root, onOpenHistory, onDismiss =
       try {
         win.webContents.send('postgame-reset');
       } catch {}
+      scheduleRelease();
     }
   }
 
@@ -119,7 +171,7 @@ module.exports = function createPostgameWindow({root, onOpenHistory, onDismiss =
     });
   }
 
-  guard('postgame-bootstrap', () => currentReport);
+  guard('postgame-bootstrap', reportForRenderer);
   guard('postgame-reset', () => {
     currentReport = null;
     return true;
@@ -142,13 +194,21 @@ module.exports = function createPostgameWindow({root, onOpenHistory, onDismiss =
     show,
     hide,
     reset,
+    refreshPresentation: () => {
+      if (!ready || !currentReport) return;
+      const presentation = presentationForRenderer();
+      if (presentation) publish({presentation, presentationOnly: true});
+    },
+    refreshPrivacy: () => { if (ready && currentReport) publish(); },
     isVisible: () => !!win && !win.isDestroyed() && win.isVisible(),
     destroy: () => {
+      cancelRelease();
       currentReport = null;
+      ready = false;
       if (win && !win.isDestroyed()) win.destroy();
       win = null;
       for (const name of ['postgame-bootstrap', 'postgame-reset', 'postgame-close', 'postgame-open-history']) {
-        ipcMain.removeHandler(name);
+        ipcMain.removeHandler?.(name);
       }
     }
   };

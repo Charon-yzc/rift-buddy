@@ -12,6 +12,7 @@ async function run(){
  global.fetch=async(url,options)=>{
   const value=new URL(url);assert.equal(value.origin,'https://data.riftbuddy.dpdns.org');assert.equal(options.redirect,'error');assert.equal(options.credentials,'omit');calls++;
   const chosen=fixture.fixtures[served];let bytes;
+  if(value.pathname==='/v3/latest.json'||/^\/(?:community|community-radar|hex-rankings|hex-items|pairs|builds-extra|abilities)\/v[12]\/latest\.json$/.test(value.pathname))return new Response(null,{status:404});
   if(value.pathname==='/v2/latest.json'){const envelope=structuredClone(chosen.envelope);if(tamper)envelope.signature=Buffer.alloc(64).toString('base64');bytes=Buffer.from(JSON.stringify(envelope));}
   else{assert.match(value.pathname,/^\/v2\/assets\/[a-f0-9]{64}\.json\.gz$/);bytes=Buffer.from(chosen.assets[path.basename(value.pathname,'.json.gz')],'base64');}
   return new Response(bytes,{headers:{'content-length':String(bytes.length)}});

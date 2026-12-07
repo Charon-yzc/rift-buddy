@@ -55,9 +55,9 @@ export function killStrip(m){
 }
 export function renderGuide(snapshot,tab,isPreview,image){
  const m=snapshot?.model;
- if(!m)return '<header class="compact-header drag"><b>尚未选择配置</b><button data-action="hide" aria-label="关闭">×</button></header>';
+ if(!m)return '<header class="compact-header drag hud-bar"><div class="compact-title"><span class="hud-stripe" aria-hidden="true"></span><b>尚未选择配置</b></div><button type="button" data-action="hide" aria-label="关闭">×</button></header>';
  const wrong=['champion','mode','role','combo'].includes(m.live?.kind)||guideMismatch(m.selection,snapshot.current)||m.live?.champion&&m.live.champion!==m.champion.id;
- // All persisted layouts and former tabs resolve to the retained compact card.
- // Hex is hosted by its dedicated micro windows, including manual previews.
+ // Persisted layouts and former tabs open the compact card. It hosts equipment
+ // details inline, while Hex uses its dedicated micro windows.
  return compactGuideView(snapshot,image,{wrong});
 }

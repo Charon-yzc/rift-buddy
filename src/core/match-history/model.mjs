@@ -1,6 +1,6 @@
 // Adapted from League Akari 60f1584c (MIT, Copyright 2026 Hanxven).
 // Keep an explicit unknown value: an absent field is never a measured zero.
-import {matchesRules} from './filters.mjs';
+import {compileHistoryFilter,matchesRules} from './filters.mjs';
 import {cleanHistoricalStats,cleanVictimDamage} from './stats.mjs';
 import {cleanPublicStats} from './public-stats.mjs';
 export const number=value=>typeof value==='number'&&Number.isFinite(value)&&value>=0?value:null;
@@ -48,11 +48,35 @@ export function normalizeTimeline(raw,source='lcu'){
  if(d.frames.length>240)throw Error('对局时间线超出显示范围');
  const events=[],frames=d.frames.map(f=>{
     const players=Object.values(f.participantFrames||{}).slice(0,30).map(p=>({id:number(p.participantId),gold:number(p.totalGold),currentGold:number(p.currentGold),cs:sum([number(p.minionsKilled),number(p.jungleMinionsKilled)]),xp:number(p.xp),level:number(p.level),...Object.fromEntries(Object.entries({damage:'totalDamageDoneToChampions',physicalDamage:'physicalDamageDoneToChampions',magicDamage:'magicDamageDoneToChampions',trueDamage:'trueDamageDoneToChampions',damageTaken:'totalDamageTaken',physicalTaken:'physicalDamageTaken',magicTaken:'magicDamageTaken',trueTaken:'trueDamageTaken'}).map(([key,value])=>[key,number(p.damageStats?.[value])])),stats:cleanHistoricalStats(p.championStats),position:number(p.position?.x)!==null&&number(p.position?.y)!==null?{x:p.position.x,y:p.position.y}:null}));
-     for(const e of (f.events||[])){if(events.length>=15000)throw Error('对局事件超出显示范围');events.push({type:text(e.type),...Object.fromEntries(EVENT_FIELDS.map(k=>[k,number(e[k])])),assists:(e.assistingParticipantIds||[]).slice(0,30).map(number).filter(v=>v!==null),assistsKnown:Array.isArray(e.assistingParticipantIds),monster:text(e.monsterType),monsterSubType:text(e.monsterSubType),building:text(e.buildingType),towerType:text(e.towerType),lane:text(e.laneType),wardType:text(e.wardType),levelUpType:text(e.levelUpType),killType:text(e.killType),victimDamageReceived:cleanVictimDamage(e.victimDamageReceived),victimDamageDealt:cleanVictimDamage(e.victimDamageDealt),position:number(e.position?.x)!==null&&number(e.position?.y)!==null?{x:e.position.x,y:e.position.y}:null});}
+     for(const e of (f.events||[])){
+       if(events.length>=15000)throw Error('对局事件超出显示范围');
+       const rawAssists=e.assistingParticipantIds;
+       const assists=Array.isArray(rawAssists)?rawAssists.slice(0,30).filter(id=>Number.isSafeInteger(id)&&id>0):[];
+       const assistsKnown=Array.isArray(rawAssists)&&assists.length===rawAssists.length;
+       events.push({type:text(e.type),...Object.fromEntries(EVENT_FIELDS.map(k=>[k,number(e[k])])),assists,assistsKnown,monster:text(e.monsterType),monsterSubType:text(e.monsterSubType),building:text(e.buildingType),towerType:text(e.towerType),lane:text(e.laneType),wardType:text(e.wardType),levelUpType:text(e.levelUpType),killType:text(e.killType),victimDamageReceived:cleanVictimDamage(e.victimDamageReceived),victimDamageDealt:cleanVictimDamage(e.victimDamageDealt),position:number(e.position?.x)!==null&&number(e.position?.y)!==null?{x:e.position.x,y:e.position.y}:null});
+     }
    return {timestamp:number(f.timestamp),players,eventsKnown:Array.isArray(f.events)};
- });return {frames,events:events.sort((a,b)=>(a.timestamp||0)-(b.timestamp||0))};
+ });
+ // Keep frame and event order when a missing time cannot place a kill on the clock.
+ if(events.every(event=>event.timestamp!==null))events.sort((a,b)=>a.timestamp-b.timestamp);
+ return {frames,events};
 }
-export function filterMatches(games,filter={}){return games.filter(m=>{
- const p=m.self;
- return (!filter.result||p?.result===filter.result)&&(!filter.champion||p?.champion===Number(filter.champion))&&(!filter.queue||m.queue===Number(filter.queue))&&(!filter.position||p?.position===filter.position)&&(!filter.minKda||p?.kda!==null&&p?.kda>=Number(filter.minKda))&&(!filter.from||m.created>=Date.parse(filter.from))&&(!filter.to||m.created<Date.parse(filter.to)+86400000)&&(!filter.excludePve||!m.pve)&&matchesRules(m,filter.advanced);
-});}
+function localMidnight(value,nextDay=false){
+ if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(value))return NaN;
+ const [year,month,day]=value.split('-').map(Number);
+ const date=new Date(0);
+ date.setFullYear(year,month-1,day);
+ date.setHours(0,0,0,0);
+ if(date.getFullYear()!==year||date.getMonth()!==month-1||date.getDate()!==day)return NaN;
+ return nextDay?date.setHours(24,0,0,0):date.getTime();
+}
+export function filterMatches(games,filter={}){
+ const from=filter.from?localMidnight(filter.from):null,to=filter.to?localMidnight(filter.to,true):null;
+ if(Number.isNaN(from)||Number.isNaN(to))return [];
+ const advanced=compileHistoryFilter(filter.advanced);
+ return games.filter(m=>{
+  if((from!==null||to!==null)&&!Number.isFinite(m.created))return false;
+  const p=m.self;
+  return (!filter.result||p?.result===filter.result)&&(!filter.champion||p?.champion===Number(filter.champion))&&(!filter.queue||m.queue===Number(filter.queue))&&(!filter.position||p?.position===filter.position)&&(!filter.minKda||p?.kda!==null&&p?.kda>=Number(filter.minKda))&&(from===null||m.created>=from)&&(to===null||m.created<to)&&(!filter.excludePve||!m.pve)&&matchesRules(m,advanced);
+ });
+}

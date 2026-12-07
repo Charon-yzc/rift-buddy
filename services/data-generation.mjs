@@ -12,6 +12,8 @@ import {validPatchNotes} from '../src/core/patch-notes.mjs';
 
 export const GENERATION_NAMES=Object.freeze(['game',...DATA_FEED_NAMES]);
 export const GENERATION_MAX_MANIFEST=192*1024,GENERATION_MAX_PACKED=24*1024*1024,GENERATION_MAX_RAW=48*1024*1024;
+export const GENERATION_V3_MIN_BUILD_COVERAGE=0.97,GENERATION_V3_MIN_HEX_COVERAGE=0.97,GENERATION_V3_MIN_RANKINGS=4;
+export const GENERATION_COVERAGE_KEYS=Object.freeze({rankings:'rankings',builds:'builds','hex-builds':'hex'});
 const hash=/^[a-f0-9]{64}$/,hero=/^[A-Za-z][A-Za-z0-9]+$/;
 const baseFields=new Set('schema contentRevision mechanicSourceRevision itemTooltipRevision version patch fetchedAt checkedAt contentCheckedAt sources cnVersion augmentVersion augmentError champions items runes spells augments patchNotes'.split(' '));
 export const pureGameSnapshot=game=>structuredClone(Object.fromEntries([...baseFields].filter(key=>Object.hasOwn(game,key)).map(key=>[key,game[key]])));
@@ -34,15 +36,37 @@ export function compareGenerationVersions(left,right){
  if(!validVersion(left)||!validVersion(right))throw Error('整套资料版本无效');
  const a=left.split('.').map(Number),b=right.split('.').map(Number);return Math.sign(a[0]-b[0]||a[1]-b[1]||a[2]-b[2]);
 }
-export const generationRelease=value=>feedHash(JSON.stringify({version:value.version,patch:value.patch,files:value.files,recipe:value.recipe}));
+export const generationRelease=value=>feedHash(JSON.stringify({version:value.version,patch:value.patch,files:value.files,recipe:value.recipe,...(value.schema===3?{coverage:value.coverage}:{})}));
 
 export function validateGenerationRecipe(value,patch){
  const key=new RegExp('^[A-Za-z][A-Za-z0-9]+:(?:top|jungle|mid|bottom|support):global:emerald_plus:'+patch.replace('.','\\.')+'$');
  if(!exact(value,['schema','baseSha256','builds','rankings','hex'])||value.schema!==1||!hash.test(value.baseSha256||'')||!sortedUnique(value.builds,5000,v=>typeof v==='string'&&key.test(v))||!sortedUnique(value.hex,1000,v=>typeof v==='string'&&hero.test(v))||!sortedUnique(value.rankings,6,v=>typeof v==='string')||value.rankings.join('\n')!==rankingKeys(patch).join('\n'))throw Error('整套资料采集范围无效');
  return value;
 }
+export function validateGenerationCoverage(value,recipe,patch){
+ if(!exact(value,['schema','rankings','builds','hex'])||value.schema!==1)throw Error('整套资料覆盖率无效');
+ for(const name of Object.values(GENERATION_COVERAGE_KEYS)){
+  const row=value[name],keys=recipe[name],allowed=new Set(keys);
+  if(!exact(row,['expected','collected','missing'])||row.expected!==keys.length||!Number.isSafeInteger(row.collected)||row.collected<0||!Array.isArray(row.missing)||row.collected+row.missing.length!==row.expected||!Array.from(row.missing).every((key,index)=>allowed.has(key)&&(index===0||row.missing[index-1]<key)))throw Error('整套资料覆盖率无效');
+ }
+ if(value.rankings.collected<GENERATION_V3_MIN_RANKINGS||value.rankings.missing.includes(rankingKey(patch,DEFAULT_BUILD_SOURCE))||value.builds.collected/value.builds.expected<GENERATION_V3_MIN_BUILD_COVERAGE||value.hex.collected/value.hex.expected<GENERATION_V3_MIN_HEX_COVERAGE)throw Error('整套资料覆盖率不足');
+ return value;
+}
+export function createGenerationCoverage(recipe,missingKeys={}){
+ return {schema:1,...Object.fromEntries(Object.entries(GENERATION_COVERAGE_KEYS).map(([dataset,scope])=>{
+  const missing=[...(missingKeys[dataset]||[])].sort(),expected=recipe[scope].length;
+  return [scope,{expected,collected:expected-missing.length,missing}];
+ }))};
+}
+const collectedKeys=(recipe,name,coverage)=>{
+ const keys=recipe[name];
+ if(coverage===undefined)return keys;
+ const missing=new Set(coverage[name].missing);
+ return keys.filter(key=>!missing.has(key));
+};
 export function validateGenerationManifest(value){
- if(!exact(value,['schema','version','patch','sequence','publishedAt','checkedAt','files','recipe','release'])||value.schema!==2||!validFeedPatch(value.patch)||!validVersion(value.version)||value.version.split('.').slice(0,2).join('.')!==value.patch||!Number.isSafeInteger(value.sequence)||value.sequence<1||!dated(value.publishedAt)||!dated(value.checkedAt)||!hash.test(value.release||'')||!exact(value.files,GENERATION_NAMES))throw Error('整套资料清单无效');
+ const v3=value?.schema===3;
+ if(!exact(value,['schema','version','patch','sequence','publishedAt','checkedAt','files','recipe','release',...(v3?['coverage']:[])])||!v3&&value.schema!==2||!validFeedPatch(value.patch)||!validVersion(value.version)||value.version.split('.').slice(0,2).join('.')!==value.patch||!Number.isSafeInteger(value.sequence)||value.sequence<1||!dated(value.publishedAt)||!dated(value.checkedAt)||!hash.test(value.release||'')||!exact(value.files,GENERATION_NAMES))throw Error('整套资料清单无效');
  let packed=0,raw=0;
  for(const name of GENERATION_NAMES){
   const file=value.files[name];
@@ -51,6 +75,7 @@ export function validateGenerationManifest(value){
  }
  if(packed>GENERATION_MAX_PACKED||raw>GENERATION_MAX_RAW)throw Error('整套资料超过总大小限制');
  validateGenerationRecipe(value.recipe,value.patch);
+ if(v3)validateGenerationCoverage(value.coverage,value.recipe,value.patch);
  if(value.recipe.baseSha256!==value.files.game.rawSha256||generationRelease(value)!==value.release)throw Error('整套资料身份不匹配');
  return value;
 }
@@ -79,15 +104,23 @@ export function createGenerationRecipe(bundle,jobs){
 }
 // This projection consumes a recipe frozen independently before collection;
 // missing entries remain missing and fail validation rather than shrinking it.
-export function projectGenerationBundle(bundle,recipe){
- return {game:bundle.game,...Object.fromEntries(DATA_FEED_NAMES.map(name=>[name,{schema:name==='builds'?2:1,entries:Object.fromEntries((name==='builds'?recipe.builds:name==='rankings'?recipe.rankings:recipe.hex).map(key=>[key,bundle[name].entries[key]]))}]))};
+export function projectGenerationBundle(bundle,recipe,{coverage}={}){
+ if(coverage!==undefined){
+  validateGenerationRecipe(recipe,bundle.game.patch);
+  validateGenerationCoverage(coverage,recipe,bundle.game.patch);
+ }
+ return {game:bundle.game,...Object.fromEntries(DATA_FEED_NAMES.map(name=>[name,{schema:name==='builds'?2:1,entries:Object.fromEntries(collectedKeys(recipe,GENERATION_COVERAGE_KEYS[name],coverage).map(key=>[key,bundle[name].entries[key]]))}]))};
 }
-export function validateGenerationBundle(bundle,recipe,{allowInvalidEquipment=false}={}){
+export function validateGenerationBundle(bundle,recipe,{allowInvalidEquipment=false,coverage}={}){
  if(!exact(bundle,GENERATION_NAMES))throw Error('整套资料文件不完整');
  const game=validateGenerationGame(bundle.game);validateGenerationRecipe(recipe,game.patch);
  if(recipe.baseSha256!==feedHash(JSON.stringify(game))||recipe.hex.join('\n')!==game.champions.map(c=>c.id).sort().join('\n'))throw Error('整套基础资料或英雄范围不匹配');
- for(const [name,expected] of [['rankings',recipe.rankings],['builds',recipe.builds],['hex-builds',recipe.hex]])if(!bundle[name]?.entries||!sameKeys(bundle[name].entries,expected)||expected.some(key=>!bundle[name].entries[key]))throw Error('整套资料未覆盖预定采集范围');
- validateFeedBundle(bundle,game,{allowInvalidEquipment});
+ if(coverage!==undefined){validateGenerationCoverage(coverage,recipe,game.patch);allowInvalidEquipment=false;}
+ for(const [name,scope] of Object.entries(GENERATION_COVERAGE_KEYS)){
+  const expected=collectedKeys(recipe,scope,coverage);
+  if(!bundle[name]?.entries||!sameKeys(bundle[name].entries,expected)||expected.some(key=>!bundle[name].entries[key]))throw Error('整套资料未覆盖预定采集范围');
+ }
+ validateFeedBundle(bundle,game,{allowInvalidEquipment,requireAllRankings:coverage===undefined});
  const expected=new Set(recipe.builds);
  for(const {champion,role} of defaultBuildJobs(game,bundle.rankings.entries,{}))if(!expected.has(buildSourceKey(champion.id,role,DEFAULT_BUILD_SOURCE,game.patch)))throw Error('整套资料缺少基础分路配置');
  const heroes=new Map(game.champions.map(c=>[c.id,c]));
@@ -95,8 +128,8 @@ export function validateGenerationBundle(bundle,recipe,{allowInvalidEquipment=fa
  for(const [id,ref] of Object.entries(bundle['hex-builds'].entries))if(ref.parserVersion!==3||!validHexReference(ref,heroes.get(id),game))throw Error('整套海克斯资料不是当前补丁有效来源');
  return bundle;
 }
-export function packGenerationBundle(bundle,recipe){
- validateGenerationBundle(bundle,recipe);const files={},assets={};let rawTotal=0,packedTotal=0;
+export function packGenerationBundle(bundle,recipe,{coverage}={}){
+ validateGenerationBundle(bundle,recipe,{coverage});const files={},assets={};let rawTotal=0,packedTotal=0;
  for(const name of GENERATION_NAMES){
   const raw=Buffer.from(JSON.stringify(bundle[name]));rawTotal+=raw.length;if(raw.length>DATA_FEED_MAX_RAW||rawTotal>GENERATION_MAX_RAW)throw Error('整套资料超过原始大小限制');
   const packed=gzipSync(raw);packedTotal+=packed.length;if(packed.length>DATA_FEED_MAX_PACKED||packedTotal>GENERATION_MAX_PACKED)throw Error('整套资料超过压缩大小限制');
@@ -108,5 +141,5 @@ export async function decodeGenerationAssets(manifest,assets,{allowInvalidEquipm
  validateGenerationManifest(manifest);const bundle={};
  for(const name of GENERATION_NAMES)bundle[name]=await decodeFeedFile(assets[manifest.files[name].sha256],manifest.files[name]);
  if(bundle.game.version!==manifest.version||bundle.game.patch!==manifest.patch)throw Error('整套资料补丁不匹配');
- return validateGenerationBundle(bundle,manifest.recipe,{allowInvalidEquipment});
+ return validateGenerationBundle(bundle,manifest.recipe,{allowInvalidEquipment,coverage:manifest.coverage});
 }

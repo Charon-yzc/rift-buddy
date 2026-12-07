@@ -59,34 +59,30 @@ test('item names are safe plain text in lists, relationships and both tooltip si
  assert.deepEqual(data,before);
 });
 
-const appSource=await fs.readFile(new URL('../src/app.mjs',import.meta.url),'utf8');
+import {createReferenceActionHandler} from '../src/controllers/reference-actions.mjs';
 function appFixture(){
  const data=fixture(),controls=new Map();let html='',listScroll=130;
  const grid={innerHTML:'',get scrollTop(){return listScroll;},set scrollTop(value){listScroll=value;},querySelectorAll:()=>ids(grid.innerHTML).map(id=>({dataset:{id}}))},counter={textContent:''};
  const detail={focus(options){assert.equal(options.preventScroll,true);},getBoundingClientRect:()=>({top:10,height:100})};
  const document={getElementById:id=>id==='item-reference-grid'?grid:id==='item-reference-detail'?detail:null,querySelector:selector=>selector==='[data-item-reference-count]'?counter:controls.get(selector)||null};
- const context=vm.createContext({data,itemReferenceView,referenceItemTiles,document,referenceItemScope:'shop',render(){html=vm.runInContext('renderReference()',context);grid.innerHTML=html;listScroll=0;},window:{innerHeight:720}});
- const start=appSource.indexOf("let referenceKind='champions'"),end=appSource.indexOf('const rankingPending=',start);
- vm.runInContext(appSource.slice(start,end),context);vm.runInContext("referenceKind='items';",context);
- const actionStart=appSource.indexOf(" if(action==='reference-item-mode')"),actionEnd=appSource.indexOf(" if(action==='reference-back')",actionStart);
- vm.runInContext('function click(action,el){'+appSource.slice(actionStart,actionEnd)+'}',context);
- const input=appSource.split('\n').find(line=>line.includes("if(event.target.id==='item-reference-search')"));
- vm.runInContext('function input(event){'+input+'}',context);
- return {context,data,grid,counter,state:()=>vm.runInContext('({mode:referenceItemMode,scope:referenceItemScope,query:referenceItemQuery,id:referenceItem})',context),html:()=>html,
-  click(action,value){let focused=false;const field=action==='reference-item-mode'?'mode':'scope';controls.set(`[data-action="${action}"][data-${field}="${value}"]`,{focus(options){assert.equal(options.preventScroll,true);focused=true;}});context.click(action,{dataset:{[field]:value}});return focused;},
-  input(value){context.input({target:{id:'item-reference-search',value}});},select(id){context.click('reference-item',{dataset:{id}});}};
+ const state={data,referenceKind:'items',referenceItemMode:'rift',referenceItemScope:'shop',referenceItemQuery:'',referenceItem:''};
+ const render=()=>{html=itemReferenceView(data,{mode:state.referenceItemMode,scope:state.referenceItemScope,query:state.referenceItemQuery,id:state.referenceItem});grid.innerHTML=html;listScroll=0;};
+ const handler=createReferenceActionHandler({state,document,window:{innerHeight:720},render});
+ return {data,grid,counter,state:()=>({mode:state.referenceItemMode,scope:state.referenceItemScope,query:state.referenceItemQuery,id:state.referenceItem}),html:()=>html,
+  async click(action,value){let focused=false;const field=action==='reference-item-mode'?'mode':'scope';controls.set(`[data-action="${action}"][data-${field}="${value}"]`,{focus(options){assert.equal(options.preventScroll,true);focused=true;}});await handler.handleClick(action,{dataset:{[field]:value}});return focused;},
+  input(value){handler.handleReferenceInput({target:{id:'item-reference-search',value}});},async select(id){await handler.handleClick('reference-item',{dataset:{id}});}};
 }
 
-test('actual scope/mode handlers retain list reading position and focus, and search updates its scoped count',()=>{
- const f=appFixture();assert.equal(f.click('reference-item-scope','all'),true);assert.equal(f.state().scope,'all');assert.equal(f.grid.scrollTop,130);
- f.grid.scrollTop=90;assert.equal(f.click('reference-item-mode','hex'),true);assert.equal(f.grid.scrollTop,90);assert.equal(f.state().mode,'hex');assert.equal(count(f.html()),11);
+test('actual scope/mode handlers retain list reading position and focus, and search updates its scoped count',async()=>{
+ const f=appFixture();assert.equal(await f.click('reference-item-scope','all'),true);assert.equal(f.state().scope,'all');assert.equal(f.grid.scrollTop,130);
+ f.grid.scrollTop=90;assert.equal(await f.click('reference-item-mode','hex'),true);assert.equal(f.grid.scrollTop,90);assert.equal(f.state().mode,'hex');assert.equal(count(f.html()),11);
  f.input('未知');assert.equal(f.counter.textContent,'2');assert.equal(f.grid.scrollTop,90);assert.deepEqual(ids(f.grid.innerHTML),['7001','7002']);
- assert.equal(f.click('reference-item-scope','shop'),true);assert.equal(count(f.html()),0);assert.equal(f.state().query,'未知');
+ assert.equal(await f.click('reference-item-scope','shop'),true);assert.equal(count(f.html()),0);assert.equal(f.state().query,'未知');
  f.input('免费');assert.equal(f.counter.textContent,'1');assert.deepEqual(ids(f.grid.innerHTML),['2001']);
- f.click('reference-item-scope','invalid');assert.equal(f.state().scope,'shop');
+ await f.click('reference-item-scope','invalid');assert.equal(f.state().scope,'shop');
 });
 
-test('actual item navigation opens a non-shop relationship without loosening the selected-mode boundary',()=>{
- const f=appFixture();f.select('5001');assert.equal(f.state().scope,'shop');assert.equal(f.state().id,'5001');assert.match(f.html(),/<b>转化成装<\/b>/);
- f.select('5002');assert.equal(f.state().id,'5002');f.select('9001');assert.equal(f.state().id,'5002');
+test('actual item navigation opens a non-shop relationship without loosening the selected-mode boundary',async()=>{
+ const f=appFixture();await f.select('5001');assert.equal(f.state().scope,'shop');assert.equal(f.state().id,'5001');assert.match(f.html(),/<b>转化成装<\/b>/);
+ await f.select('5002');assert.equal(f.state().id,'5002');await f.select('9001');assert.equal(f.state().id,'5002');
 });

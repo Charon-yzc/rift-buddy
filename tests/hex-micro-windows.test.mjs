@@ -9,18 +9,27 @@ import {guideRenderContext} from '../src/guide-render-context.mjs';
 
 const area={x:0,y:0,width:1920,height:1040};
 const root=fileURLToPath(new URL('..',import.meta.url));
-function setup(preferences={}){
+function setup(preferences={},workArea=area){
  const file=new URL('../electron/hex-micro-windows.cjs',import.meta.url),nativeRequire=createRequire(file),handlers={},windows=[],intervals=[],timers=new Map();let nextTimer=0;
  let state={selection:{mode:'hex'},hexWindows:{}},active=true,cursor={x:0,y:0},height=()=>Promise.resolve(70),saves=0,write=async next=>{state=next;};
  const value={referenceRevision:1,model:{mode:'hex',champion:{id:'Yasuo',name:'亚索'},matchId:'5',equipment:{available:true,ally:{players:[{id:'Yasuo',name:'亚索',known:true,value:300}]},enemy:{players:[]}},hexMicroRoutes:[]}};
  class Window extends EventEmitter{
-  constructor(options){super();this.options=options;this.bounds={x:options.x||0,y:options.y||0,width:options.width,height:options.height};this.visible=false;this.shows=0;this.sent=[];this.webContents=new EventEmitter();this.webContents.id=windows.length+1;this.webContents.mainFrame={};this.webContents.send=(...args)=>this.sent.push(args);this.webContents.setWindowOpenHandler=()=>{};this.webContents.executeJavaScript=()=>height();windows.push(this);}
-  getBounds(){return this.bounds;}setBounds(b){this.bounds=b;this.emit('move');}isDestroyed(){return this.destroyed===true;}isVisible(){return this.visible;}showInactive(){this.visible=true;this.shows++;}hide(){assert(!this.isDestroyed(),'must not touch a destroyed window');this.visible=false;}setAlwaysOnTop(value){this.top=value;}isAlwaysOnTop(){return !!this.top;}setIgnoreMouseEvents(value){this.ignore=value;}loadFile(){}async loadURL(url){this.url=url;}destroy(){this.destroyed=true;this.emit('closed');}
+  constructor(options){super();this.options=options;this.bounds={x:options.x||0,y:options.y||0,width:options.width,height:options.height};this.visible=false;this.shows=0;this.sent=[];this.webContents=new EventEmitter();this.webContents.id=windows.length+1;this.webContents.mainFrame={};this.webContents.send=(...args)=>this.sent.push(args);this.webContents.setWindowOpenHandler=()=>{};
+   this.tooltipDataset={};this.tooltipStyles=new Map();
+   this.webContents.executeJavaScript=code=>{
+    const nodes={b:{},p:{}};
+    const documentElement={dataset:this.tooltipDataset,style:{setProperty:(name,value)=>this.tooltipStyles.set(name,value)}};
+    vm.runInNewContext(code,{document:{documentElement,querySelector:selector=>nodes[selector],body:{getBoundingClientRect:()=>({height:70})}}});
+    this.tooltipText=[nodes.b.textContent,nodes.p.textContent].join('\n');
+    return height();
+   };windows.push(this);
+  }
+  getBounds(){return this.bounds;}setBounds(b){this.bounds=b;this.emit('move');}isDestroyed(){return this.destroyed===true;}isVisible(){return this.visible;}showInactive(){this.visible=true;this.shows++;}hide(){assert(!this.isDestroyed(),'must not touch a destroyed window');this.visible=false;}setAlwaysOnTop(value){this.top=value;}isAlwaysOnTop(){return !!this.top;}setIgnoreMouseEvents(value){this.ignore=value;}async loadFile(file){this.url=file;}async loadURL(url){this.url=url;}destroy(){this.destroyed=true;this.emit('closed');}
  }
  const electron={BrowserWindow:Window,ipcMain:{handle:(name,fn)=>{handlers[name]=fn;}},screen:{getCursorScreenPoint:()=>cursor}},timing={setInterval:fn=>{intervals.push(fn);return {unref(){}};},clearInterval(){},setTimeout:fn=>{timers.set(++nextTimer,fn);return nextTimer;},clearTimeout:id=>timers.delete(id)};
  const peek={exports:{}};vm.runInNewContext(fs.readFileSync(new URL('../electron/window-peek.cjs',import.meta.url),'utf8'),{module:peek,require:name=>name==='electron'?electron:nativeRequire(name),...timing});
  const module={exports:{}};vm.runInNewContext(fs.readFileSync(file,'utf8'),{module,require:name=>name==='electron'?electron:name==='./window-peek.cjs'?peek.exports:nativeRequire(name),...timing});
- const micro=module.exports({root,getState:()=>state,setState:async(next,base)=>{saves++;await write(next,base);},getPayload:()=>value,getArea:()=>area,getGameBounds:()=>null,getScale:()=>1,getPreferences:()=>preferences,isActive:()=>active,isQuitting:()=>false,onHide(){},onChange(){},showMain(){},diagnostic(){}});
+ const micro=module.exports({root,getState:()=>state,setState:async(next,base)=>{saves++;await write(next,base);},getPayload:()=>value,getArea:()=>workArea,getGameBounds:()=>null,getScale:()=>value.presentation?.textScale||1,getPreferences:()=>preferences,isActive:()=>active,isQuitting:()=>false,onHide(){},onChange(){},showMain(){},diagnostic(){}});
  const call=(kind,name,...args)=>{const win=windows.find(w=>w.options.webPreferences.additionalArguments?.includes('--rift-hex-window='+kind));return handlers[name]({sender:win.webContents,senderFrame:win.webContents.mainFrame},kind,...args);};
  return {micro,windows,value,handlers,call,ready:()=>windows.filter(w=>w.options.webPreferences.preload).forEach(w=>w.emit('ready-to-show')),active:v=>{active=v;},state:v=>{if(v)state=v;return state;},writer:fn=>{write=fn;},height:fn=>{height=fn;},pointer:p=>{cursor=p;intervals.forEach(fn=>fn());},timers,saveCount:()=>saves};
 }
@@ -43,7 +52,7 @@ test('full, one-line and edge controls restore the same non-activating window an
  const snapshot=()=>s.call('routes','hex-micro-bootstrap'),control=(action,p=snapshot())=>s.call('routes','hex-micro-control',action,{context:p.context,view:p.view}),win=s.windows[1],old=snapshot();
  assert.equal(await control('line'),true);assert.equal(snapshot().layout,'line');assert.equal(await control('fold',old),false);
  const line=win.bounds,p=snapshot();s.call('routes','hex-micro-regions',{context:p.context,view:p.view,rows:[]});s.pointer({x:line.x+10,y:line.y+10});assert.equal(win.ignore,true,'A fitting line stays click-through');
- s.call('routes','hex-micro-regions',{context:p.context,view:p.view,rows:[{action:'scroll-line',x:0,y:0,width:line.width,height:92}]});s.pointer({x:line.x+10,y:line.y+10});assert.equal(win.ignore,false,'A clipped line can receive scrolling');
+ s.call('routes','hex-micro-regions',{context:p.context,view:p.view,rows:[{action:'scroll-line',x:0,y:0,width:line.width,height:line.height}]});s.pointer({x:line.x+10,y:line.y+10});assert.equal(win.ignore,false,'A clipped line can receive scrolling');
 
  assert.equal(await control('fold'),true);s.ready();assert.equal(win.visible,false);
  const handle=s.windows.find(w=>w.options.webPreferences.preload?.endsWith('peek-preload.cjs'));assert(handle.visible);assert.equal(handle.options.focusable,false);
@@ -74,7 +83,12 @@ test('expanded pin order and bounded input regions survive refresh but reset wit
  assert.equal(s.call('routes','hex-micro-regions',{context:snapshot().context,view:snapshot().view,rows}),true);
  s.pointer({x:b.x+10,y:b.y+45});assert.equal(win.ignore,false);s.pointer({x:b.x+50,y:b.y+45});assert.equal(win.ignore,true);
  s.call('routes','hex-micro-regions',{context:snapshot().context,view:snapshot().view,rows:[{...rows[0],width:200,height:200}]});s.pointer({x:b.x+10,y:b.y+45});assert.equal(win.ignore,true,'An oversized region must not swallow game clicks');
- const scroll={action:'scroll',x:6,y:25,width:b.width-12,height:b.height-50};s.call('routes','hex-micro-regions',{context:snapshot().context,view:snapshot().view,rows:[scroll]});s.pointer({x:b.x+30,y:b.y+30});assert.equal(win.ignore,false,'Overflowing list receives wheel input');s.pointer({x:b.x+2,y:b.y+30});assert.equal(win.ignore,true,'The margin remains click-through');
+ const scroll={action:'scroll',x:7,y:31,width:b.width-14,height:b.height-53};
+ s.call('routes','hex-micro-regions',{context:snapshot().context,view:snapshot().view,rows:[scroll]});
+ s.pointer({x:b.x+30,y:b.y+35});assert.equal(win.ignore,false,'Overflowing list receives wheel input');
+ s.pointer({x:b.x+2,y:b.y+35});assert.equal(win.ignore,true,'The margin remains click-through');
+ s.call('routes','hex-micro-regions',{context:snapshot().context,view:snapshot().view,rows:[{...scroll,y:25}]});
+ s.pointer({x:b.x+30,y:b.y+35});assert.equal(win.ignore,true,'The earlier 25px layout cannot intercept the new title or margin');
  s.value.referenceRevision++;s.micro.publish();assert.equal(snapshot().expanded,true);assert.equal(snapshot().routes[0].id,'r4');
  const prior=snapshot();s.value.model.selection={id:'Yasuo',role:'top',mode:'hex'};s.value.model.source='changed source';s.micro.publish();assert.notEqual(snapshot().interactionContext,prior.interactionContext);assert.equal(snapshot().interactionContext,guideRenderContext(s.value));
  assert.equal(await s.call('routes','hex-micro-control','pin',{context:prior.context,view:prior.view,id:'r0'}),false,'Forwarding paint identity must not weaken the main-process view check');
@@ -84,10 +98,61 @@ test('expanded pin order and bounded input regions survive refresh but reset wit
  await s.call('routes','hex-micro-control','hide');assert.equal(await control('expand'),false);s.micro.destroy();
 });
 
+test('the 28px route header keeps the scroll viewport actionable at every text scale',async()=>{
+ for(const [scale,workArea] of [[1,area],[1.1,area],[1.25,{...area,width:320,height:236}]]){
+  const s=setup({},workArea);
+  try{
+   s.value.presentation={theme:'daylight',textScale:scale};
+   s.value.model.hexMicroRoutes=Array.from({length:20},(_,i)=>({
+    id:'r'+i,augments:Array(8).fill({}),items:Array(6).fill({})
+   }));
+   s.micro.show();s.ready();
+   const win=s.windows[1],snapshot=()=>s.call('routes','hex-micro-bootstrap');
+   const control=action=>{const {context,view}=snapshot();return s.call('routes','hex-micro-control',action,{context,view});};
+   const regions=rows=>{const {context,view}=snapshot();return s.call('routes','hex-micro-regions',{context,view,rows});};
+   const point=(x,y)=>s.pointer({x:win.bounds.x+x,y:win.bounds.y+y});
+   const viewport=()=>{
+    const {width,height}=win.bounds;
+    // getBoundingClientRect() includes the transformed 28px header, 1px
+    // border and asymmetric 2px/1px insets. The visible expand control is 20px.
+    return {action:'scroll',x:7*scale,y:31*scale,width:width-14*scale,height:height-53*scale};
+   };
+   for(const expanded of [false,true]){
+    if(expanded)assert.equal(await control('expand'),true);
+    const rect=viewport();
+    assert.equal(regions([rect]),true);
+    point(rect.x+1,rect.y+1);assert.equal(win.ignore,false);
+    point(rect.x+rect.width-1,rect.y+1);assert.equal(win.ignore,false);
+    point(rect.x-1,rect.y+1);assert.equal(win.ignore,true);
+    point(rect.x+rect.width+1,rect.y+1);assert.equal(win.ignore,true);
+    point(rect.x+1,rect.y-1);assert.equal(win.ignore,true,'The gap above the list passes clicks through');
+    point(rect.x+1,rect.y+rect.height+1);assert.equal(win.ignore,true);
+    point(rect.x+1,27*scale);assert.equal(win.ignore,false,'The full visual header remains draggable');
+    assert.equal(regions([{...rect,width:rect.width+6*scale}]),true);
+    point(rect.x+1,rect.y+1);assert.equal(win.ignore,true,'An overwide report cannot capture clicks');
+    const expand={action:'expand',x:rect.x,y:rect.y+rect.height,width:24*scale,height:20*scale};
+    const pin={action:'pin',id:'r1',x:rect.x,y:rect.y+9*scale,width:16*scale,height:26*scale};
+    assert.equal(regions(expanded?[expand,pin]:[expand]),true);
+    point(expand.x+1,expand.y+1);assert.equal(win.ignore,false,'The expand control remains actionable');
+    if(expanded){
+     point(pin.x+1,pin.y+1);assert.equal(win.ignore,false,'A pin within the scroll viewport remains actionable');
+     point(pin.x+pin.width+1,pin.y+1);assert.equal(win.ignore,true);
+    }
+   }
+   assert.equal(await control('line'),true);
+   const {width,height}=win.bounds;
+   assert.equal(regions([{action:'scroll-line',x:0,y:0,width,height}]),true);
+   point(10,45*scale);assert.equal(win.ignore,false,'A clipped compact line keeps wheel input');
+   assert.equal(regions([]),true);
+   point(10,45*scale);assert.equal(win.ignore,true);
+  }finally{s.micro.destroy();}
+ }
+});
+
 test('narrow upgrade hovers distinguish suggested, prepared and held equipment before clipping the description',async()=>{
  for(const [equipmentState,expected]of [['suggested','若购买，'],['prepared','方案装备，非已购确认。'],['held','已装备，仍需触发。']]){
   const s=setup();s.value.model.hexMicroRoutes=[{id:'upgrade',kind:'item-synergy',patch:'16.21',equipmentState,augments:[{id:1318,name:'升级：中娅',core:true,owned:true,brief:'长说明'.repeat(100)}],items:[{id:3157,name:'中娅沙漏',core:true,brief:'长说明'.repeat(100)}]}];s.micro.show();s.ready();const payload=s.call('routes','hex-micro-bootstrap');
-  for(const [kind,id]of [['augment',1318],['item',3157]]){assert.equal(await s.call('routes','hex-micro-hover',{kind,id,route:'upgrade',context:payload.context,rect:{x:3,y:10,width:32,height:32}}),true);const html=decodeURIComponent(s.windows[2].url.split(',').slice(1).join(','));assert(html.includes(expected));if(equipmentState==='suggested')assert(!html.includes('方案装备未视作已购'));}
+  for(const [kind,id]of [['augment',1318],['item',3157]]){assert.equal(await s.call('routes','hex-micro-hover',{kind,id,route:'upgrade',context:payload.context,rect:{x:3,y:10,width:32,height:32}}),true);const text=s.windows[2].tooltipText;assert(text.includes(expected));if(equipmentState==='suggested')assert(!text.includes('方案装备未视作已购'));}
   s.micro.destroy();
  }
 });
@@ -112,6 +177,40 @@ test('tooltip survives unchanged observer bounds; body clicks pass through and d
  assert.throws(()=>s.handlers['hex-micro-control']({sender:{},senderFrame:{}},'routes','hide'),/不允许/);s.micro.destroy();
 });
 
+test('micro and its strict tooltip use the current theme and size on live updates and reuse',async()=>{
+ const s=setup();
+ try{
+  s.value.presentation={theme:'hextech',textScale:1};
+  s.micro.show();s.ready();
+  const snapshot=()=>s.call('economy','hex-micro-bootstrap');
+  const request=()=>s.call('economy','hex-micro-hover',{...hover,context:snapshot().context});
+  assert.equal(snapshot().presentation.theme,'hextech');
+  assert.equal(await request(),true);
+  const tip=s.windows.at(-1),before={...tip.bounds};
+  assert.equal(tip.tooltipDataset.theme,'hextech');
+  assert.equal(tip.tooltipStyles.get('--text-scale'),1);
+
+  s.value.presentation={theme:'daylight',textScale:1.25};s.micro.publish();
+  await tick();
+  assert.equal(snapshot().presentation.textScale,1.25);
+  assert.equal(s.windows[0].sent.findLast(([channel])=>channel==='hex-micro-update')[1].presentation.theme,'daylight');
+  assert.equal(tip.tooltipDataset.theme,'daylight');
+  assert.equal(tip.tooltipStyles.get('--rb-accent'),'#245bb4');
+  assert.equal(tip.tooltipStyles.get('--rb-ours'),'#087c80');
+  assert.equal(tip.tooltipStyles.get('--text-scale'),1.25);
+  assert.equal(tip.shows,1);
+  assert.deepEqual({...tip.bounds},{...before,width:300});
+
+  await s.call('economy','hex-micro-hover',null);
+  s.value.presentation={theme:'deep-gold',textScale:1.1};s.micro.publish();
+  assert.equal(await request(),true);
+  assert.equal(s.windows.at(-1),tip);
+  assert.equal(tip.tooltipDataset.theme,'deep-gold');
+  assert.equal(tip.tooltipStyles.get('--text-scale'),1.1);
+  assert.equal(tip.bounds.width,264);
+ }finally{s.micro.destroy();}
+});
+
 test('an inventory refresh between pressing and releasing an economy control leaves the same layout actionable',async()=>{
  const s=setup();s.micro.show();s.ready();
  const p=s.call('economy','hex-micro-bootstrap');
@@ -125,6 +224,32 @@ test('an inventory refresh between pressing and releasing an economy control lea
  s.micro.destroy();
 });
 
+test('the explicit Hex route option is independent of Rift equipment and respects a player-closed window',async()=>{
+ const preferences={guideEquipment:false,guideEconomy:true,guideHexRoutes:false};
+ const s=setup(preferences);
+ try{
+  s.micro.show();s.ready();
+  assert.equal(s.windows.length,1);
+  preferences.guideHexRoutes=true;
+  s.micro.resume();s.ready();
+  const [economy,routes]=s.windows;
+  assert.equal(routes.visible,true);
+  preferences.guideHexRoutes=false;
+  s.micro.publish();
+  assert.equal(routes.visible,false);
+  assert.equal(economy.visible,true);
+  preferences.guideHexRoutes=true;
+  s.micro.resume();
+  assert.equal(routes.visible,true);
+  await s.call('routes','hex-micro-control','hide');
+  preferences.guideHexRoutes=false;
+  s.micro.publish();
+  preferences.guideHexRoutes=true;
+  s.micro.resume();
+  assert.equal(routes.visible,false);
+ }finally{s.micro.destroy();}
+});
+
 test('economy hover resolves the player in the selected side and slot when champions repeat',async()=>{
  const s=setup();
  try{
@@ -134,7 +259,7 @@ test('economy hover resolves the player in the selected side and slot when champ
   s.micro.show();s.ready();const {context}=s.call('economy','hex-micro-bootstrap');
   for(const [side,index,cost] of [['ally',0,300],['ally',1,900],['enemy',0,650]]){
    assert.equal(await s.call('economy','hex-micro-hover',{...hover,side,index,context}),true);
-   assert.match(decodeURIComponent(s.windows.at(-1).url),new RegExp(`${cost} 金`));
+   assert.match(s.windows.at(-1).tooltipText,new RegExp(`${cost} 金`));
   }
   for(const index of [-1,2,5])assert.equal(await s.call('economy','hex-micro-hover',{...hover,index,context}),false);
  }finally{s.micro.destroy();}
@@ -201,31 +326,29 @@ test('reopening the real compact guide restores its saved display and clamps dis
  for(const [saved,displays,x] of [
   [{x:2100,y:100,width:320,height:236},[area,{...area,x:1920}],2100],
   [{x:-1700,y:100,width:320,height:236},[area,{...area,x:-1920}],-1700],
-  [{x:2100,y:100,width:320,height:236},[area],1600],
-  [undefined,[area],1588]
+  [{x:2100,y:100,width:320,height:236},[area],bounds=>area.width-bounds.width],
+  [undefined,[area],bounds=>area.width-bounds.width-12]
  ]){
-  const s=guideOwner({mode:'rift',compactBounds:saved,displays});try{s.guide.show();s.ready();assert.equal(s.legacy().bounds.x,x);assert.equal(s.legacy().bounds.y,saved?100:56);}finally{s.guide.destroy();}
+  const s=guideOwner({mode:'rift',compactBounds:saved,displays});try{s.guide.show();s.ready();const {bounds}=s.legacy();assert.equal(bounds.x,typeof x==='function'?x(bounds):x);assert.equal(bounds.y,saved?100:56);}finally{s.guide.destroy();}
  }
 });
 
-test('Hex manual preview and game use only two micro windows and preserve independent close through reconnect',async()=>{
+test('Hex manual preview and game suppress the obsolete top-right routes micro window and preserve economy close through reconnect',async()=>{
  const s=guideOwner();try{
-  s.guide.show();s.ready();assert.equal(s.legacy(),undefined);assert.equal(s.micro().length,2);
+  s.guide.show();s.ready();assert.equal(s.legacy(),undefined);assert.equal(s.micro().length,1);
   await s.guide.phase('GameStart',true);s.ready();assert(s.micro().every(w=>w.isVisible()));
   s.current(null);
   await s.guide.phase('Offline',false);s.guide.publish();s.restore();s.ready();assert.equal(s.legacy(),undefined);
   assert(s.micro().every(w=>w.isVisible()),'disconnect during first loading must retain micro windows');
-  await assert.rejects(s.call(s.micro()[1],'hex-micro-control','routes','main'),/不支持/);
   s.current({id:'Yasuo',mode:'hex'});
-  await s.guide.phase('InProgress',true);s.ready();assert.equal(s.micro().length,2);assert(s.micro().every(w=>w.isVisible()));assert.equal(s.legacy(),undefined);
+  await s.guide.phase('InProgress',true);s.ready();assert.equal(s.micro().length,1);assert(s.micro().every(w=>w.isVisible()));assert.equal(s.legacy(),undefined);
   s.restore();s.ready();assert.equal(s.legacy(),undefined);
-  const [economy,routes]=s.micro();
+  const [economy]=s.micro();
   await s.call(economy,'hex-micro-control','economy','hide');
   s.current(null);
-  await s.guide.phase('Offline',false);s.guide.publish();assert(routes.isVisible());assert(!economy.isVisible());assert.equal(s.legacy(),undefined);
+  await s.guide.phase('Offline',false);s.guide.publish();assert(!economy.isVisible());assert.equal(s.legacy(),undefined);
   s.current({id:'Yasuo',mode:'hex'});
-  await s.guide.phase('Reconnect',true);assert(routes.isVisible());assert(!economy.isVisible());
-  await s.call(routes,'hex-micro-control','routes','hide');
+  await s.guide.phase('Reconnect',true);assert(!economy.isVisible());
   await s.guide.phase('GameStart',true);await s.guide.phase('InProgress',true);s.ready();assert(!s.guide.isVisible(),'same-game reconnect must preserve manual hide');
  }finally{s.guide.destroy();}
 });
@@ -247,7 +370,7 @@ test('Hex game exits hide overlays; a subsequent explicit preview works even aft
 test('a manual Hex reference during an actual Rift game remains compact without reopening Rift windows',async()=>{
  const s=guideOwner();try{
   s.current({id:'Ashe',mode:'rift'});await s.guide.phase('InProgress',true);s.guide.show();s.ready();
-  assert.equal(s.legacy(),undefined);assert.equal(s.micro().length,2);assert(s.micro().every(w=>w.isVisible()));
+  assert.equal(s.legacy(),undefined);assert.equal(s.micro().length,1);assert(s.micro().every(w=>w.isVisible()));
   await s.guide.phase('Offline',false);s.guide.publish();assert.equal(s.legacy(),undefined);assert(s.micro().every(w=>w.isVisible()));
  }finally{s.guide.destroy();}
 });

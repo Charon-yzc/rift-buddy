@@ -1,0 +1,82 @@
+html, body { margin: 0; background: transparent; overflow: hidden; user-select: none; }
+#hex-hud-root *, #hex-hud-root { box-sizing: border-box; }
+
+.hud-card { display: flex; flex-direction: column; max-height: 100vh; overflow: hidden; border-radius: 8px; }
+.hud-head { flex: none; -webkit-app-region: drag; cursor: grab; }
+.hud-head:active { cursor: grabbing; }
+.hud-head-title { display: flex; align-items: center; gap: 6px; }
+.hud-control {
+  flex: none;
+  min-height: 23px;
+  padding: 0 6px;
+  border: 1px solid var(--hud-border);
+  border-radius: 4px;
+  background: var(--hud-header);
+  color: var(--hud-ink);
+  font: 650 var(--fs-meta)/1 var(--rb-font-sans);
+  cursor: pointer;
+}
+.hud-control:hover, .hud-control:focus-visible { border-color: var(--rb-accent); }
+.hud-head .hud-control { -webkit-app-region: no-drag; cursor: pointer; }
+.hud-remove { width: 25px; height: 25px; padding: 0; font-size: var(--fs-title); }
+.hud-augs { min-height: 0; overflow-y: auto; padding: 7px 8px; }
+.hud-aug-list { display: grid; gap: 5px; }
+.hud-aug {
+  --rarity: var(--hud-border);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 35px;
+  padding: 3px 5px;
+  border: 1px solid var(--hud-border-pass);
+  border-left: 3px solid var(--rarity);
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--rarity) 8%, var(--hud-header));
+}
+.r-prismatic { --rarity: var(--rb-hex-prismatic); }
+.r-gold { --rarity: var(--rb-hex-gold); }
+.r-silver { --rarity: var(--rb-hex-silver); }
+.hud-aug img { width: 24px; height: 24px; border-radius: 4px; flex: none; background: var(--rb-rune-disc); }
+.hud-aug-name { flex: 1; min-width: 0; overflow-wrap: anywhere; font: 700 var(--fs-body)/1.35 var(--rb-font-sans); }
+.hud-aug-tier {
+  flex: none;
+  min-width: 1.5em;
+  padding: 1px 4px;
+  border-radius: 4px;
+  text-align: center;
+  font: 800 var(--fs-meta)/1.35 var(--rb-font-mono);
+  background: color-mix(in srgb, var(--tier) 22%, var(--hud-header));
+  color: color-mix(in srgb, var(--tier) 52%, var(--hud-ink));
+}
+.tier-s { --tier: var(--rb-hex-gold); }
+.tier-a { --tier: var(--rb-ours); }
+.tier-b { --tier: var(--rb-hex-silver); }
+.tier-c { --tier: var(--rb-danger); }
+.hud-hints, .hud-gear { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--hud-border-pass); }
+.hud-next, .hud-gear, .hud-items { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
+.hud-next { font-size: var(--fs-meta); line-height: 1.4; }
+.hud-next span, .hud-next small, .hud-gear-label { color: var(--hud-muted); font-size: var(--fs-meta); }
+.hud-next img { width: 20px; height: 20px; border-radius: 3px; }
+.hud-next b, .hud-cue { overflow-wrap: anywhere; }
+.hud-next small { flex-basis: 100%; }
+.hud-cue { margin: 3px 0 0; font-size: var(--fs-meta); line-height: 1.4; }
+.hud-gear { justify-content: space-between; }
+.hud-gear-label { font-weight: 600; }
+.hud-item { position: relative; }
+.hud-item img { width: 25px; height: 25px; display: block; border: 1px solid var(--hud-border); border-radius: 4px; }
+.hud-item.is-sig img { border: 2px solid var(--rb-accent); }
+.hud-item.is-sig::after {
+  content: "配";
+  position: absolute;
+  right: -1px;
+  bottom: -1px;
+  padding: 0 2px;
+  border-radius: 3px;
+  background: var(--hud-header);
+  color: var(--hud-ink);
+  font: 700 var(--fs-meta)/1.1 var(--rb-font-sans);
+}
+@media (forced-colors: active) {
+  .hud-aug, .hud-aug-tier, .hud-item img { border: 1px solid CanvasText; }
+  .hud-control { color: ButtonText; border-color: ButtonText; }
+}

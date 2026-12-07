@@ -16,6 +16,10 @@ const plain=value=>value&&typeof value==='object'&&!Array.isArray(value)&&[Objec
 const numeric=value=>(typeof value==='number'||typeof value==='string'&&value.trim()!=='')&&Number.isFinite(Number(value));
 const fail=message=>{throw new Error('筛选树：'+message);};
 const safeText=value=>typeof value==='string'&&value.length>0&&value.length<=160&&!/[\u0000-\u001f\u007f-\u009f]/.test(value);
+const invalidFilter=Object.freeze({valid:false,mode:'all',rules:Object.freeze([]),tree:null});
+const compiledFilters=new WeakSet([invalidFilter]);
+
+class BudgetExceededError extends Error {}
 
 // Return a fresh whitelisted JSON object. Never compile expressions or execute imported text.
 export function validateHistoryFilterTree(tree){
@@ -23,45 +27,58 @@ export function validateHistoryFilterTree(tree){
  function visit(node,depth){
   if(depth>HISTORY_FILTER_LIMITS.depth||++count>HISTORY_FILTER_LIMITS.nodes)fail('超过深度或节点上限');
   if(!plain(node)||seen.has(node))fail('节点格式不正确或存在循环');seen.add(node);
-  const type=Object.hasOwn(node,'type')?node.type:'rule',keys=type==='and'||type==='or'?['type','children']:type==='not'?['type','child']:type==='scope'?['type','scope','player','quantifier','child']:type==='rule'?['type','field','operator','value','scope','player','quantifier','measure','minQuantity','slot']:[];
+  const hasType=Object.hasOwn(node,'type'),type=hasType?node.type:'rule';
+  const keys=type==='and'||type==='or'?['type','children']:type==='not'?['type','child']:type==='scope'?['type','scope','player','quantifier','child']:type==='rule'?['type','field','operator','value','scope','player','quantifier','measure','minQuantity','slot']:[];
   if(!keys.length||Object.keys(node).some(key=>!keys.includes(key)))fail('包含未知节点或字段');
   if(type==='and'||type==='or'){
-   if(!Array.isArray(node.children)||!node.children.length||node.children.length>HISTORY_FILTER_LIMITS.children)fail('AND / OR 需要 1–20 个子条件');
-   return {type,children:node.children.map(child=>visit(child,depth+1))};
+   const children=node.children;
+   if(!Array.isArray(children))fail('AND / OR 需要 1–20 个子条件');
+   const length=children.length;
+   if(!length||length>HISTORY_FILTER_LIMITS.children)fail('AND / OR 需要 1–20 个子条件');
+   const validChildren=[];
+   for(let i=0;i<length;i++){
+    if(!Object.hasOwn(children,i))fail('缺少子条件');
+    validChildren.push(visit(children[i],depth+1));
+   }
+   return {type,children:validChildren};
   }
   if(type==='not')return {type,child:visit(node.child,depth+1)};
-  const result=type==='scope'?{type}:node.type?{type:'rule'}:{};
+  const result=hasType?{type}:{};
   for(const key of ['scope','player','quantifier'])if(Object.hasOwn(node,key)){
-   if(key==='scope'&&!SCOPES.has(node[key])||key==='player'&&!safeText(node[key])||key==='quantifier'&&!['any','all'].includes(node[key]))fail('玩家范围不正确');
-   result[key]=node[key];
+   const value=node[key];
+   if(key==='scope'&&!SCOPES.has(value)||key==='player'&&!safeText(value)||key==='quantifier'&&!['any','all'].includes(value))fail('玩家范围不正确');
+   result[key]=value;
   }
-  if(['named','player'].includes(node.scope)&&!safeText(node.player))fail('指定玩家需要完整标识');
+  if(['named','player'].includes(result.scope)&&!safeText(result.player))fail('指定玩家需要完整标识');
   if(type==='scope'){
-   if(!SCOPES.has(node.scope))fail('缺少玩家范围');
+   if(!SCOPES.has(result.scope))fail('缺少玩家范围');
    result.child=visit(node.child,depth+1);return result;
   }
-  if(!Object.hasOwn(RULE_FIELDS,node.field)||!OPERATORS.has(node.operator))fail('条件或比较方式不正确');
-  result.field=node.field;result.operator=node.operator;
-  const list=Object.hasOwn(LIST_FIELDS,node.field);
-  if(TEXT_FIELDS.has(node.field)){
-   if(!safeText(node.value)||!['=','!='].includes(node.operator))fail('文字条件需要非空文字和 = / !=');
-   result.value=node.value;
-  }else if(BOOLEAN_FIELDS.has(node.field)){
-   if(![true,false,'true','false',0,1,'0','1'].includes(node.value)||!['=','!='].includes(node.operator))fail('布尔条件需要 true / false');
-   result.value=[true,'true',1,'1'].includes(node.value);
+  const {field,operator,value}=node;
+  if(typeof field!=='string'||!Object.hasOwn(RULE_FIELDS,field)||!OPERATORS.has(operator))fail('条件或比较方式不正确');
+  result.field=field;result.operator=operator;
+  const list=Object.hasOwn(LIST_FIELDS,field);
+  if(TEXT_FIELDS.has(field)){
+   if(!safeText(value)||!['=','!='].includes(operator))fail('文字条件需要非空文字和 = / !=');
+   result.value=value;
+  }else if(BOOLEAN_FIELDS.has(field)){
+   if(![true,false,'true','false',0,1,'0','1'].includes(value)||!['=','!='].includes(operator))fail('布尔条件需要 true / false');
+   result.value=[true,'true',1,'1'].includes(value);
   }else{
-   if(!numeric(node.value))fail('数值必须是有限数字');result.value=Number(node.value);
-   if(list&&(!Number.isSafeInteger(result.value)||result.value<=0||!['=','!='].includes(node.operator)))fail('装备、符文、强化和技能需要有效 ID 和 = / !=');
+   if(!numeric(value))fail('数值必须是有限数字');result.value=Number(value);
+   if(list&&(!Number.isSafeInteger(result.value)||result.value<=0||!['=','!='].includes(operator)))fail('装备、符文、强化和技能需要有效 ID 和 = / !=');
   }
   if(Object.hasOwn(node,'measure')){
-   if(!MEASURES.has(node.measure)||node.measure!=='value'&&(list||TEXT_FIELDS.has(node.field)||BOOLEAN_FIELDS.has(node.field)||GAME_FIELDS.has(node.field)||['kp','dgr','champion'].includes(node.field)))fail('此条件不支持占比');
-   result.measure=node.measure;
+   const measure=node.measure;
+   if(!MEASURES.has(measure)||measure!=='value'&&(list||TEXT_FIELDS.has(field)||BOOLEAN_FIELDS.has(field)||GAME_FIELDS.has(field)||['kp','dgr','champion'].includes(field)))fail('此条件不支持占比');
+   result.measure=measure;
   }
   for(const key of ['minQuantity','slot'])if(Object.hasOwn(node,key)){
-   if(!list||!numeric(node[key])||!Number.isSafeInteger(Number(node[key])))fail('数量或槽位不正确');
-   const value=Number(node[key]);
-   if(key==='minQuantity'&&(value<1||value>30)||key==='slot'&&(value< -1||value>SLOT_LIMITS[node.field]))fail('数量或槽位超出范围');
-   result[key]=value;
+   const input=node[key];
+   if(!list||!numeric(input)||!Number.isSafeInteger(Number(input)))fail('数量或槽位不正确');
+   const normalized=Number(input);
+   if(key==='minQuantity'&&(normalized<1||normalized>30)||key==='slot'&&(normalized< -1||normalized>SLOT_LIMITS[field]))fail('数量或槽位超出范围');
+   result[key]=normalized;
   }
   return result;
  }
@@ -74,8 +91,47 @@ export function parseHistoryFilterTree(value){
  return validateHistoryFilterTree(tree);
 }
 
+function freezeFilterTree(node){
+ if(node.children){
+  for(const child of node.children)freezeFilterTree(child);
+  Object.freeze(node.children);
+ }else if(node.child)freezeFilterTree(node.child);
+ return Object.freeze(node);
+}
+
+export function compileHistoryFilter(advanced={}){
+ if(compiledFilters.has(advanced))return advanced;
+ try{
+  if(!plain(advanced))return invalidFilter;
+  const {rules=[],mode='all',tree=null}=advanced;
+  if(!Array.isArray(rules)||!['all','any'].includes(mode))return invalidFilter;
+  const length=rules.length;
+  if(length>HISTORY_FILTER_LIMITS.rules)return invalidFilter;
+  const validRules=[];
+  for(let i=0;i<length;i++){
+   if(!Object.hasOwn(rules,i))return invalidFilter;
+   const validated=validateHistoryFilterTree(rules[i]);
+   if(validated===null)return invalidFilter;
+   validRules.push(freezeFilterTree(validated));
+  }
+  const validTree=validateHistoryFilterTree(tree);
+  const compiled=Object.freeze({valid:true,mode,rules:Object.freeze(validRules),tree:validTree&&freezeFilterTree(validTree)});
+  compiledFilters.add(compiled);
+  return compiled;
+ }catch{return invalidFilter;}
+}
+
 // Three-valued evaluation keeps unknown data unknown even underneath NOT.
-const combine=(values,all)=>all?values.includes(false)?false:values.includes(null)?null:true:values.includes(true)?true:values.includes(null)?null:false;
+function combine(items,all,evaluateItem){
+ const decisiveValue=!all;
+ let unknown=false;
+ for(const item of items){
+  const value=evaluateItem(item);
+  if(value===decisiveValue)return value;
+  if(value===null)unknown=true;
+ }
+ return unknown?null:all;
+}
 const teamKnown=player=>typeof player?.team==='string'&&!!player.team&&!player.team.endsWith('unknown');
 function selectedPlayers(game,node,context){
  const participants=game.participants||[],scope=node.scope||'self',pool=context.players||participants;
@@ -120,8 +176,8 @@ function participantMatch(game,player,rule){
  return compare(value,rule.operator,rule.value);
 }
 function evaluate(game,node,context,budget){
- if(--budget.left<0)fail('嵌套玩家范围的计算量超过上限');
- if(node.type==='and'||node.type==='or')return combine(node.children.map(child=>evaluate(game,child,context,budget)),node.type==='and');
+ if(--budget.left<0)throw new BudgetExceededError('嵌套玩家范围的计算量超过上限');
+ if(node.type==='and'||node.type==='or')return combine(node.children,node.type==='and',child=>evaluate(game,child,context,budget));
  if(node.type==='not'){const value=evaluate(game,node.child,context,budget);return value===null?null:!value;}
  if(node.type!=='scope'&&GAME_FIELDS.has(node.field)){
   const value=node.field==='matched'?(game.gameType?game.gameType==='MATCHED_GAME':null):game[node.field];
@@ -129,18 +185,26 @@ function evaluate(game,node,context,budget){
  }
  if(node.type!=='scope'&&!node.scope&&context.participant)return participantMatch(game,context.participant,node);
  const players=selectedPlayers(game,node,context),all=node.quantifier==='all'||['everyone','all'].includes(node.scope);
- if(!players.length||all&&game.completeTeams===false&&node.scope!=='self'&&!['named','player'].includes(node.scope))return null;
- const values=players.map(participant=>node.type==='scope'?evaluate(game,node.child,{participant,players},budget):participantMatch(game,participant,node));
- const value=combine(values,all);
- return value===false&&game.completeTeams===false&&node.scope&&node.scope!=='self'&&!['named','player'].includes(node.scope)?null:value;
+ if(!players.length)return null;
+ const value=combine(players,all,participant=>node.type==='scope'?evaluate(game,node.child,{participant,players},budget):participantMatch(game,participant,node));
+ const incomplete=game.completeTeams===false&&node.scope&&!['self','named','player'].includes(node.scope);
+ return incomplete&&value===all?null:value;
 }
-export function matchesRules(game,advanced={}){
- if(!plain(advanced))return false;
- const {rules=[],mode='all',tree=null}=advanced;
- if(!Array.isArray(rules)||rules.length>HISTORY_FILTER_LIMITS.rules||!['all','any'].includes(mode))return false;
+const evaluationResult=(value,budgetExceeded=false)=>({matched:value===true,unknown:value===null,budgetExceeded});
+
+export function evaluateHistoryFilter(game,compiledOrAdvanced){
+ const {valid,mode,rules,tree}=compileHistoryFilter(compiledOrAdvanced);
+ if(!valid)return evaluationResult(false);
+ const budget={left:HISTORY_FILTER_LIMITS.operations};
+ const evaluateRule=rule=>evaluate(game,rule,{},budget);
  try{
-  const budget={left:HISTORY_FILTER_LIMITS.operations};
-  const flat=rules.length?combine(rules.map(rule=>evaluate(game,validateHistoryFilterTree(rule),{},budget)),mode==='all'):true;
-  return flat===true&&(tree===null||evaluate(game,validateHistoryFilterTree(tree),{},budget)===true);
- }catch{return false;}
+  const flat=rules.length?combine(rules,mode==='all',evaluateRule):true;
+  if(flat===false||tree===null)return evaluationResult(flat);
+  const treeValue=evaluateRule(tree);
+  return evaluationResult(treeValue===true?flat:treeValue);
+ }catch(error){return evaluationResult(false,error instanceof BudgetExceededError);}
+}
+
+export function matchesRules(game,advanced={}){
+ return evaluateHistoryFilter(game,advanced).matched;
 }

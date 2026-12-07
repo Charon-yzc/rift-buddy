@@ -21,9 +21,9 @@ function cursorInBounds(cursor,bounds,margin=2){
      &&cursor.y>=bounds.y-m&&cursor.y<=bounds.y+bounds.height+m;
 }
 
-module.exports=function createGuideWindow({root,getState,setState,getModel,getGameId=()=>getState()?.match?.gameId||null,isQuitting,showMain,showHexSource=()=>{},getReference=()=>null,referenceRevision=()=>0,diagnostic,resetHexRound=()=>undefined,currentSelection=()=>null,prepareCurrent=async()=>false,getPreferences=()=>({}),setPresentation=async()=>{throw Error('界面设置暂不可用');},adjustPlan=()=>{throw Error('方案调整暂不可用');}}){
+module.exports=function createGuideWindow({root,getState,setState,getModel,getGameId=()=>getState()?.match?.gameId||null,isQuitting,showMain,showHexSource=()=>{},getReference=()=>null,referenceRevision=()=>0,diagnostic,resetHexRound=()=>undefined,resetHexHudPlacement=restore=>restore(),currentSelection=()=>null,prepareCurrent=async()=>false,getPreferences=()=>({}),setPresentation=async()=>{throw Error('界面设置暂不可用');},adjustPlan=()=>{throw Error('方案调整暂不可用');}}){
  const {BrowserWindow,ipcMain,screen,clipboard}=require('electron');
- let win=null,phase='Offline',lastConnectedPhase='Offline',lastGameId=null,connected=false,hotkeyAvailable=false,interactionHotkeyAvailable=false,lastPublished='',boundsTimer,adjusting=false,visibilityRequested=false,hoverHeader=false;
+ let win=null,phase='Offline',lastConnectedPhase='Offline',lastGameId=null,connected=false,hotkeyAvailable=false,interactionHotkeyAvailable=false,lastPublished='',boundsTimer,hoverPoll=null,adjusting=false,visibilityRequested=false,hoverHeader=false;
  let pointerPending=null,pointerSerial=0,pointerPass=false;
  let gameBounds=null,displayEpoch=0,activeFamily=null,passiveDisplay=false,autoShowGame=null,autoShowPending=false,equipmentRequested=false,hexWasInGame=false,publishedModel=null;
  const isHex=()=>getState()?.selection?.mode==='hex';
@@ -33,8 +33,9 @@ module.exports=function createGuideWindow({root,getState,setState,getModel,getGa
  const usesEconomy=()=>!isHex()&&currentSelection()?.mode==='rift'&&currentSelection()?.id===getState()?.selection?.id&&(inGame(phase)||!connected&&inGame(lastConnectedPhase));
  const ended=()=>['WaitingForStats','PreEndOfGame','EndOfGame'].includes(phase);
  const workArea=()=>screen.getDisplayMatching(gameBounds||win?.getBounds()||getState()?.compactBounds||getState()?.bounds||screen.getPrimaryDisplay().bounds).workArea;
- const peek=require('./window-peek.cjs')({root,getWindow:()=>win,getArea:workArea,title:'本局指引',onRestore:()=>{if(usesHexMicro()||getPreferences().guideEquipment===false)return;displayEpoch++;visibilityRequested=true;equipmentRequested=true;win?.showInactive();inputMode();publish();}});
- const resize=require('./window-resize.cjs')({getWindow:()=>win,getArea:workArea,getLimits:area=>guideWindowLimits('compact',area,stripScale()),onStart:()=>{clearTimeout(boundsTimer);boundsTimer=null;hoverHeader=true;inputMode();},onEnd:rememberBounds});
+ const getPresentation=()=>getPreferences().presentation;
+ const peek=require('./window-peek.cjs')({root,getWindow:()=>win,getArea:workArea,getPresentation,title:'本局指引',onRestore:()=>{if(usesHexMicro()||getPreferences().guideEquipment===false)return;displayEpoch++;visibilityRequested=true;equipmentRequested=true;win?.showInactive();inputMode();publish();}});
+ const resize=require('./window-resize.cjs')({getWindow:()=>win,getArea:workArea,getLimits:area=>guideWindowLimits('compact',area,stripScale()),onStart:()=>{clearTimeout(boundsTimer);boundsTimer=null;hoverHeader=true;inputMode();stopHoverPoll();},onEnd:()=>{rememberBounds();syncHoverPoll();}});
  async function rememberBounds(){clearTimeout(boundsTimer);boundsTimer=null;if(!win||win.isDestroyed()||!getState())return;await save({...getState(),compactBounds:win.getBounds()});}
  function fit(recover=false){if(!win||win.isDestroyed()||resize.active()||boundsTimer)return;const area=workArea(),current=win.getBounds();
   const b=compactGuidePlacement(recover?null:getState()?.compactBounds||current,area,gameBounds,stripScale()),l=guideWindowLimits('compact',area,stripScale());adjusting=true;win.setMinimumSize(l.minWidth,l.minHeight);if(['x','y','width','height'].some(k=>Math.abs(current[k]-b[k])>2))win.setBounds(b);adjusting=false;}
@@ -43,21 +44,44 @@ module.exports=function createGuideWindow({root,getState,setState,getModel,getGa
  const needsAutoShow=()=>autoShowPending&&phase!=='GameStart'&&getPreferences().guideAutoShow!==false;
 const mousePassThrough=()=>!!(getState()?.clickThrough&&(['InProgress','Reconnect'].includes(phase)||!connected&&publishedModel?.live?.matched)&&interactionHotkeyAvailable);
 const shouldIgnore=()=>resolveGuideIgnoreMouse(mousePassThrough(),hoverHeader);
-const inputMode=()=>{const currentPass=mousePassThrough();if(currentPass!==pointerPass){pointerPass=currentPass;pointerSerial++;}if(win&&!win.isDestroyed()){const ball=isBall(),strip=isStrip(),ignore=strip||ball?false:shouldIgnore(),pass=strip||ball?true:mousePassThrough(),focusable=!pass&&!passiveDisplay;win.setIgnoreMouseEvents(ignore,{forward:true});if(win.isFocusable?.()!==focusable)win.setFocusable(focusable);if(ignore&&win.isFocused())win.blur();}};
-const payload=()=>{let model=null;try{model=getModel();}catch(error){diagnostic(`guide model failed ${error.message}`);}publishedModel=model;return {model,referenceRevision:referenceRevision(),phase,connected,hotkeyAvailable,interactionHotkeyAvailable,mousePassThrough:mousePassThrough(),ball:isBall(),strip:isStrip(),presentation:getPreferences().presentation,current:currentSelection()};};
-const skill=createSkillWindow({isActive:()=>getState()?.selection?.mode==='rift'&&!usesHexMicro()&&getPreferences().guideSkills!==false,root,getState,setState,getPayload:payload,getArea:workArea,getGameBounds:()=>gameBounds,getScale:stripScale,isQuitting,diagnostic,onChange:()=>publish()});
-const jungle=createJungleWindow({isActive:()=>getState()?.selection?.mode==='rift'&&!usesHexMicro()&&getPreferences().guideJungle!==false,root,getState,setState,getPayload:payload,getArea:workArea,getGameBounds:()=>gameBounds,getScale:stripScale,isQuitting,diagnostic,onChange:()=>publish()});
-const micro=createHexMicroWindows({root,getState,setState,getPayload:payload,getArea:workArea,getGameBounds:()=>gameBounds,getScale:stripScale,getPreferences,isActive:()=>visibilityRequested&&(usesHexMicro()||usesEconomy()),isQuitting,diagnostic,onChange:()=>publish(),onHide:()=>{displayEpoch++;autoShowPending=false;if(!micro.requested())visibilityRequested=false;}});
+const shouldHoverPoll=()=>!!(win&&!win.isDestroyed()&&win.isVisible()&&!win.isMinimized?.()&&!isBall()&&!isStrip()&&mousePassThrough()&&!resize.active());
+function pollGuideHover(){
+ try{
+  if(!shouldHoverPoll()){stopHoverPoll();return;}
+  const b=win.getBounds(),p=screen.getCursorScreenPoint();
+  if(!cursorInBounds(p,b,0)){if(hoverHeader){hoverHeader=false;inputMode();}return;}
+  if(pointerPending&&Date.now()-pointerPending.sentAt<=500)return;
+  pointerPending=null;
+  const zoom=win.webContents.getZoomFactor();
+  // Hit-test the rendered title bar and resize grip in CSS coordinates. The
+  // window's border, text scale and renderer zoom all affect their offsets.
+  pointerPending={id:++pointerSerial,epoch:displayEpoch,pass:pointerPass,bounds:b,cursor:p,sentAt:Date.now()};
+  win.webContents.send('guide-pointer',{id:pointerPending.id,x:(p.x-b.x)/zoom,y:(p.y-b.y)/zoom});
+ }catch{}
+}
+function stopHoverPoll(){if(hoverPoll!==null){clearInterval(hoverPoll);hoverPoll=null;}}
+function syncHoverPoll(){
+ const active=shouldHoverPoll();
+ if(active&&hoverPoll===null){hoverPoll=setInterval(pollGuideHover,120);hoverPoll.unref?.();}
+ else if(!active&&hoverPoll!==null)stopHoverPoll();
+ return active;
+}
+const inputMode=()=>{const currentPass=mousePassThrough();if(currentPass!==pointerPass){pointerPass=currentPass;pointerSerial++;}if(win&&!win.isDestroyed()){const ball=isBall(),strip=isStrip(),ignore=strip||ball?false:shouldIgnore(),pass=strip||ball?true:mousePassThrough(),focusable=!pass&&!passiveDisplay;win.setIgnoreMouseEvents(ignore,{forward:true});if(win.isFocusable?.()!==focusable)win.setFocusable(focusable);if(ignore&&win.isFocused())win.blur();}syncHoverPoll();};
+const payload=()=>{let model=null;try{model=getModel();}catch(error){diagnostic(`guide model failed ${error.message}`);}publishedModel=model;return {model,referenceRevision:referenceRevision(),phase,connected,hotkeyAvailable,interactionHotkeyAvailable,mousePassThrough:mousePassThrough(),ball:isBall(),strip:isStrip(),presentation:getPresentation(),current:currentSelection()};};
+const skill=createSkillWindow({isActive:()=>getState()?.selection?.mode==='rift'&&!usesHexMicro()&&getPreferences().guideSkills!==false,root,getState,setState,getPayload:payload,getPresentation,getArea:workArea,getGameBounds:()=>gameBounds,getScale:stripScale,isQuitting,diagnostic,onChange:()=>publish()});
+const jungle=createJungleWindow({isActive:()=>getState()?.selection?.mode==='rift'&&!usesHexMicro()&&getPreferences().guideJungle!==false,root,getState,setState,getPayload:payload,getPresentation,getArea:workArea,getGameBounds:()=>gameBounds,getScale:stripScale,isQuitting,diagnostic,onChange:()=>publish()});
+const microPreferences=()=>{const prefs=getPreferences();return {...prefs,guideHexRoutes:prefs.guideHexRoutes===true};};
+const micro=createHexMicroWindows({root,getState,setState,getPayload:payload,getArea:workArea,getGameBounds:()=>gameBounds,getScale:stripScale,getPreferences:microPreferences,isActive:()=>visibilityRequested&&(usesHexMicro()||usesEconomy()),isQuitting,diagnostic,onChange:()=>publish(),onHide:()=>{displayEpoch++;autoShowPending=false;if(!micro.requested())visibilityRequested=false;}});
  let previousFeatures={...getPreferences()};
- function suppressLegacy(){peek.unfold();resize.cancel();hoverHeader=false;if(win&&!win.isDestroyed()){if(lastPublished){lastPublished='';win.webContents.send('guide-update',{model:null});}win.hide();}skill.hide();jungle.hide();}
+ function suppressLegacy(){peek.unfold();resize.cancel();hoverHeader=false;if(win&&!win.isDestroyed()){if(lastPublished){lastPublished='';win.webContents.send('guide-update',{model:null,presentation:getPresentation()});}win.hide();}skill.hide();jungle.hide();}
  function publish(){
   const value=payload(),family=usesHexMicro()?'hex':'rift';
   const preferences={...getPreferences()},restored=key=>previousFeatures[key]===false&&preferences[key]!==false;
-  const changes={economy:restored('guideEconomy'),gear:restored('guideEquipment'),skills:restored('guideSkills'),jungle:restored('guideJungle')};previousFeatures=preferences;
+  const changes={economy:restored('guideEconomy'),routes:previousFeatures.guideHexRoutes!==true&&preferences.guideHexRoutes===true,gear:restored('guideEquipment'),skills:restored('guideSkills'),jungle:restored('guideJungle')};previousFeatures=preferences;
   // A preference opt-out suppresses an existing display intent; enabling it
   // restores that intent once. Polling never overrides a player's close.
   if(visibilityRequested){
-   if((changes.economy||changes.gear)&&(usesHexMicro()||usesEconomy()))micro.resume(value);
+   if((changes.economy||changes.routes&&family==='hex')&&(usesHexMicro()||usesEconomy()))micro.resume(value);
    if(family==='rift'){if(changes.skills)skill.show();if(changes.jungle)jungle.show();if(changes.gear&&equipmentRequested)showEquipment(true);}
   }
   // A missing selection can precede the phase notification on a failed read.
@@ -90,7 +114,7 @@ const micro=createHexMicroWindows({root,getState,setState,getPayload:payload,get
   win.webContents.on('will-navigate',(event,url)=>{if(url!==pathToFileURL(path.join(root,'src/guide.html')).href)event.preventDefault();});
   win.webContents.on('render-process-gone',(_e,detail)=>diagnostic(`guide renderer gone ${detail.reason}`));
   win.webContents.on('did-fail-load',(_e,code)=>diagnostic(`guide load failed ${code}`));
-  const created=win;win.once('ready-to-show',()=>{if(created!==win||created.isDestroyed())return;if(visibilityRequested&&equipmentRequested&&!usesHexMicro()&&getPreferences().guideEquipment!==false)created.showInactive();diagnostic(`guide-ready visible=${created.isVisible()}`);});
+  const created=win;win.once('ready-to-show',()=>{if(created!==win||created.isDestroyed())return;if(visibilityRequested&&equipmentRequested&&!usesHexMicro()&&getPreferences().guideEquipment!==false){created.showInactive();syncHoverPoll();}diagnostic(`guide-ready visible=${created.isVisible()}`);});
   win.webContents.on('did-finish-load',()=>{
    pointerPending=null;pointerSerial++;hoverHeader=false;inputMode();
    diagnostic('guide loaded');
@@ -99,37 +123,30 @@ const micro=createHexMicroWindows({root,getState,setState,getPayload:payload,get
   win.on('close',event=>{if(!isQuitting()){event.preventDefault();hide();}});
   const remember=()=>{if(adjusting||isBall()||resize.active())return;clearTimeout(boundsTimer);boundsTimer=setTimeout(()=>rememberBounds().catch(error=>diagnostic('guide placement not saved '+error.message)),350);};
   win.on('move',remember);win.on('resize',remember);
-  // Retain the OS cursor fallback, using the same real header/grip DOM hit
-  // test as mousemove. One query is in flight; late replies must still match
-  // the current display, pass-through mode, bounds and OS cursor.
-  const hoverPoll=setInterval(()=>{
-   try{
-    if(!win||win.isDestroyed()||!win.isVisible()||isBall()||isStrip()||!mousePassThrough()||resize.active())return;
-    const b=win.getBounds(),p=screen.getCursorScreenPoint();
-    if(!cursorInBounds(p,b,0)){if(hoverHeader){hoverHeader=false;inputMode();}return;}
-    if(pointerPending)return;
-    const zoom=win.webContents.getZoomFactor();
-    pointerPending={id:++pointerSerial,epoch:displayEpoch,pass:pointerPass,bounds:b,cursor:p};
-    win.webContents.send('guide-pointer',{id:pointerPending.id,x:(p.x-b.x)/zoom,y:(p.y-b.y)/zoom});
-   }catch{}
-  },120);
-  if(hoverPoll.unref)hoverPoll.unref();
-  win.on('closed',()=>{peek.destroy();clearTimeout(boundsTimer);clearInterval(hoverPoll);win=null;lastPublished='';});win.loadFile(path.join(root,'src/guide.html'));
+  win.on('show',syncHoverPoll);
+  win.on('hide',syncHoverPoll);
+  win.on('minimize',syncHoverPoll);
+  win.on('restore',syncHoverPoll);
+  win.on('closed',()=>{peek.destroy();clearTimeout(boundsTimer);boundsTimer=null;stopHoverPoll();win=null;lastPublished='';});win.loadFile(path.join(root,'src/guide.html'));
  }
- function hideGear(){displayEpoch++;peek.unfold();resize.cancel();autoShowPending=false;equipmentRequested=false;hoverHeader=false;win?.hide();}
+ function hideGear(){displayEpoch++;peek.unfold();resize.cancel();autoShowPending=false;equipmentRequested=false;hoverHeader=false;win?.hide();syncHoverPoll();}
  function hide(){hideGear();visibilityRequested=false;skill.hide();jungle.hide();micro.hide();}
- function showEquipment(automatic=false){if(automatic)passiveDisplay=true;if(getPreferences().guideEquipment===false){win?.hide();return;}if(!win)create();else{inputMode();if(!automatic&&win.isMinimized())win.restore();fit();win.showInactive();}}
+ function showEquipment(automatic=false){if(automatic)passiveDisplay=true;if(getPreferences().guideEquipment===false){win?.hide();syncHoverPoll();return;}if(!win)create();else{inputMode();if(!automatic&&win.isMinimized())win.restore();fit();win.showInactive();syncHoverPoll();}}
  function showLegacy(automatic=false){equipmentRequested=true;if(usesEconomy())micro.show(payload());else micro.suspend();skill.show();jungle.show();showEquipment(automatic);}
  function show(automatic=false){displayEpoch++;peek.unfold();autoShowPending=false;visibilityRequested=true;hoverHeader=false;passiveDisplay=automatic;activeFamily=usesHexMicro()?'hex':'rift';if(usesHexMicro()){suppressLegacy();micro.show(payload());}else{showLegacy(automatic);}publish();return payload();}
- async function recover(reset=false){const epoch=++displayEpoch,identity=getState()?.selection?.mode,gameId=getState()?.match?.gameId;peek.unfold();resize.cancel();clearTimeout(boundsTimer);boundsTimer=null;const current=getState();
-  if(usesHexMicro()){
-   await micro.reset(async()=>{if(epoch!==displayEpoch||!usesHexMicro()||gameId!==getState()?.match?.gameId)return;const latest=getState();if(latest)await save({...latest,hexWindows:undefined});});
-   if(epoch!==displayEpoch||!usesHexMicro()||gameId!==getState()?.match?.gameId)return payload();
-   show();micro.fit();return payload();
-  }
-  if(current)await save({...current,ball:false,strip:false,collapsed:false,compact:true,compactBounds:undefined,stripBounds:undefined,bounds:undefined,jungleWidget:{...current.jungleWidget,...(reset?{enabled:true}:{}),offset:undefined,size:undefined},skillWidget:{...current.skillWidget,...(reset?{enabled:true}:{}),offset:undefined,size:undefined}});
-  if(epoch!==displayEpoch||identity!==getState()?.selection?.mode||gameId!==getState()?.match?.gameId)return payload();
-  show();applyMode();fit(true);skill.reset();jungle.reset();return payload();
+ async function recover(reset=false){const epoch=++displayEpoch,identity=getState()?.selection?.mode,gameId=getState()?.match?.gameId;peek.unfold();resize.cancel();clearTimeout(boundsTimer);boundsTimer=null;
+  return resetHexHudPlacement(async()=>{
+   const current=getState();
+   if(epoch!==displayEpoch||identity!==current?.selection?.mode||gameId!==current?.match?.gameId)return payload();
+   if(usesHexMicro()){
+    await micro.reset(async()=>{if(epoch!==displayEpoch||!usesHexMicro()||gameId!==getState()?.match?.gameId)return;const latest=getState();if(latest)await save({...latest,hexWindows:undefined});});
+    if(epoch!==displayEpoch||!usesHexMicro()||gameId!==getState()?.match?.gameId)return payload();
+    show();micro.fit();return payload();
+   }
+   if(current)await save({...current,ball:false,strip:false,collapsed:false,compact:true,compactBounds:undefined,stripBounds:undefined,bounds:undefined,jungleWidget:{...current.jungleWidget,...(reset?{enabled:true}:{}),offset:undefined,size:undefined},skillWidget:{...current.skillWidget,...(reset?{enabled:true}:{}),offset:undefined,size:undefined}});
+   if(epoch!==displayEpoch||identity!==getState()?.selection?.mode||gameId!==getState()?.match?.gameId)return payload();
+   show();applyMode();fit(true);skill.reset();jungle.reset();return payload();
+  });
  }
  // Observation can position overlays, never restore or raise a window over a
  // foreground game. Exclusive fullscreen must not trigger a focus tug-of-war.
@@ -166,6 +183,7 @@ const micro=createHexMicroWindows({root,getState,setState,getPayload:payload,get
   if(action==='layout'){if(value!=='compact')throw Error('详情窗口已移除');await save({...current,compact:true,ball:false,strip:false,collapsed:false});applyMode();return payload();}
   if(action==='jungle-widget'){await save({...current,jungleWidget:{...current.jungleWidget,enabled:current.jungleWidget?.enabled===false}});if(getState()?.jungleWidget?.enabled===false)jungle.hide();else jungle.show();return payload();}
   if(action==='skill-widget'){await save({...current,skillWidget:{...current.skillWidget,enabled:current.skillWidget?.enabled===false}});if(getState()?.skillWidget?.enabled===false)skill.hide();else skill.show();return payload();}
+  if(action==='focus-skill')return current.selection.mode==='rift'&&current.skillWidget?.enabled!==false&&win.isVisible()&&!passiveDisplay&&!mousePassThrough()&&skill.activate()?payload():false;
   if(['collapse','ball','strip'].includes(action))throw Error('详情窗口已移除');
   if(action==='opacity'){if(![0.65,0.85,1].includes(value))throw Error('透明度格式不正确');const result=await save({...current,opacity:value});win.setOpacity(value);return result;}
   if(action==='interaction'){await interact();return payload();}
@@ -249,7 +267,7 @@ const micro=createHexMicroWindows({root,getState,setState,getPayload:payload,get
   const equipment=peek.active()?peek.info?.():win&&!win.isDestroyed()?{bounds:win.getBounds(),visible:win.isVisible(),minimized:win.isMinimized(),collapsed:getState()?.collapsed===true,ball:isBall(),strip:isStrip(),clickThrough:!isBall()&&!isStrip()&&shouldIgnore()}:null;
   return {...equipment,...common,skill:skill.info(),jungle:jungle.info()};
  }
- return {show,hide,recover,setGameBounds,toggle,publish,interact,phase:changePhase,needsAutoShow,windowInfo,setHotkey:value=>{hotkeyAvailable=!!value;},setInteractionHotkey:value=>{interactionHotkeyAvailable=!!value;inputMode();publish();},destroy:()=>{for(const event of ['display-added','display-removed','display-metrics-changed'])screen.removeListener(event,displayChanged);peek.destroy();skill.destroy();jungle.destroy();micro.destroy();win?.destroy();},isVisible:()=>micro.visible()||peek.visible()||!!win?.isVisible()||skill.visible()||jungle.visible(),window:()=>win};
+ return {show,hide,recover,setGameBounds,getGameBounds:()=>gameBounds,toggle,publish,interact,phase:changePhase,needsAutoShow,windowInfo,setHotkey:value=>{hotkeyAvailable=!!value;},setInteractionHotkey:value=>{interactionHotkeyAvailable=!!value;inputMode();publish();},destroy:()=>{for(const event of ['display-added','display-removed','display-metrics-changed'])screen.removeListener(event,displayChanged);clearTimeout(boundsTimer);boundsTimer=null;stopHoverPoll();peek.destroy();skill.destroy();jungle.destroy();micro.destroy();if(win&&!win.isDestroyed())win.destroy();win=null;for(const name of ['guide-bootstrap','guide-reference','guide-hover','guide-control'])ipcMain.removeHandler?.(name);},isVisible:()=>micro.visible()||peek.visible()||!!win?.isVisible()||skill.visible()||jungle.visible(),window:()=>win};
 };
 module.exports.resolveGuideIgnoreMouse=resolveGuideIgnoreMouse;
 module.exports.cursorInBounds=cursorInBounds;

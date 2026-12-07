@@ -29,5 +29,16 @@ export async function publishCommunityData({publicRoot,keyFile,game,catalog,hexR
  const bytes=Buffer.from(JSON.stringify(manifest)),envelope={keyId,payload:bytes.toString('base64'),signature:sign(null,bytes,key).toString('base64')};
  verifyCommunityEnvelope(envelope,{keys});decodeCommunityData(manifest,packed,game);
  const file=path.join(assetRoot,manifest.file);try{await fs.writeFile(file,packed,{flag:'wx',mode:0o644});}catch(e){if(e.code!=='EEXIST')throw e;const s=await fs.lstat(file);if(!s.isFile()||s.isSymbolicLink()||feedHash(await fs.readFile(file))!==hash)throw Error('既有社区资产不一致');}await fs.chmod(file,0o644);
- await write(destination,envelope,{mode:0o644});return manifest;
+ await write(destination,envelope,{mode:0o644});
+ const cleanupErrors=[];
+ const entries=await fs.readdir(assetRoot,{withFileTypes:true}).catch(error=>{
+  cleanupErrors.push({operation:'readdir',code:error.code||'UNKNOWN'});
+  return [];
+ });
+ for(const entry of entries){
+  if(!entry.isFile()||entry.name===manifest.file||!/^[a-f0-9]{64}\.json\.gz$/.test(entry.name))continue;
+  try{await fs.unlink(path.join(assetRoot,entry.name));}
+  catch(error){if(error.code!=='ENOENT')cleanupErrors.push({operation:'unlink',file:entry.name,code:error.code||'UNKNOWN'});}
+ }
+ return cleanupErrors.length?{...manifest,cleanupErrors}:manifest;
 }

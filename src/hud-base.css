@@ -1,0 +1,95 @@
+/* Standalone windows load only the shared palette and their own surface styles. */
+@layer tokens, base, layout, components, themes, overrides, features, shell, a11y;
+@import url("./tokens.css") layer(tokens);
+@import url("./themes.css");
+
+@layer base {
+  :where(html.hud-window, .hud-window body) {
+    margin: 0;
+    background: transparent;
+    font-family: var(--rb-font-sans);
+    font-size: var(--fs-body);
+  }
+  :where(.hud-window small, .hud-window sub, .hud-window sup) {font-size: var(--fs-meta)}
+}
+
+@layer components {
+  .hud-surface {
+    box-sizing: border-box;
+    background: var(--hud-bg, #07121c);
+    color-scheme: only dark;
+    color: var(--hud-ink);
+    border: 1px solid var(--hud-border);
+    border-radius: var(--rb-radius-sm);
+    box-shadow: var(--hud-shadow);
+    font-variant-numeric: tabular-nums;
+  }
+  :where(.pass-through, .passive) .hud-surface, .hud-surface.pass-through {
+    background: var(--hud-bg-pass);
+    border-color: var(--hud-border-pass);
+  }
+  :root[data-theme="daylight"] .hud-surface {
+    --rb-scrollbar-thumb: var(--hud-muted);
+    --rb-scrollbar-track: #192a38;
+  }
+  .hud-numbers {font-family: var(--rb-font-mono); font-variant-numeric: tabular-nums}
+  .hud-bar {
+    box-sizing: border-box;
+    height: 28px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 0 9px;
+    background: var(--hud-header);
+    color: var(--hud-ink);
+    border-bottom: 1px solid var(--hud-border-pass);
+    font-size: var(--fs-meta);
+    font-weight: 700;
+  }
+  .hud-stripe {
+    width: 3px;
+    height: 13px;
+    flex: none;
+    border-radius: 2px;
+    background: var(--rb-accent);
+  }
+  .hud-stripe.ally {background: var(--rb-ours)}
+  .hud-stripe.hex {background: var(--rb-hex-prismatic)}
+  .hud-pill, .rb-origin-badge, .rb-honest-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border: 1px solid var(--hud-border);
+    border-radius: 4px;
+    color: var(--hud-muted);
+    font-size: var(--fs-meta);
+    line-height: 1.4;
+  }
+  .hud-pill {
+    background: color-mix(in srgb, var(--rb-ours) 16%, var(--hud-bg));
+    border-color: color-mix(in srgb, var(--rb-ours) 55%, var(--hud-border));
+    color: color-mix(in srgb, var(--rb-ours) 50%, var(--hud-ink));
+  }
+  .rb-honest-pill {border-style: dashed}
+}
+
+@layer a11y {
+  @media (prefers-reduced-motion: reduce) {
+    :where(.hud-surface, .hud-bar, .hud-pill, .hud-scroll) {
+      animation: none;
+      transition: none;
+      scroll-behavior: auto;
+    }
+  }
+  @media (forced-colors: active) {
+    .hud-surface, .hud-bar, .hud-pill, .rb-origin-badge, .rb-honest-pill {
+      background: Canvas;
+      color: CanvasText;
+      border-color: CanvasText;
+      box-shadow: none;
+    }
+    .hud-stripe {border-inline-start: 3px solid Highlight}
+    .hud-surface :focus-visible {outline: 2px solid Highlight}
+  }
+}

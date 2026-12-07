@@ -1,12 +1,12 @@
 data.riftbuddy.dpdns.org {
  root * /srv/rift-buddy-data
- @manifest path /v1/patches/*/latest.json /v2/latest.json /national/v1/latest.json
+ @manifest path /v1/patches/*/latest.json /v2/latest.json /v3/latest.json /national/v1/latest.json /hex-rankings/v1/latest.json /hex-items/v1/latest.json /pairs/v1/latest.json /builds-extra/v1/latest.json /builds-extra/v2/latest.json /abilities/v1/latest.json /community-radar/v1/latest.json /health/v1/status.json
  header @manifest Cache-Control "no-cache"
- @assets path /v1/assets/*.json.gz /v2/assets/*.json.gz
+ @assets path /v1/assets/*.json.gz /v2/assets/*.json.gz /v3/assets/*.json.gz /hex-items/v1/assets/*.json.gz /pairs/v1/assets/*.json.gz /builds-extra/v1/assets/*.json.gz /builds-extra/v2/assets/*.json.gz /abilities/v1/assets/*.json.gz /community-radar/v1/assets/*.json.gz
  header @assets Cache-Control "public, max-age=31536000, immutable"
  @public {
   method GET HEAD
-  path /v1/patches/*/latest.json /v1/assets/*.json.gz /v2/latest.json /v2/assets/*.json.gz /national/v1/latest.json
+  path /v1/patches/*/latest.json /v1/assets/*.json.gz /v2/latest.json /v2/assets/*.json.gz /v3/latest.json /v3/assets/*.json.gz /national/v1/latest.json /hex-rankings/v1/latest.json /hex-items/v1/latest.json /hex-items/v1/assets/*.json.gz /pairs/v1/latest.json /builds-extra/v1/latest.json /builds-extra/v2/latest.json /abilities/v1/latest.json /community-radar/v1/latest.json /pairs/v1/assets/*.json.gz /builds-extra/v1/assets/*.json.gz /builds-extra/v2/assets/*.json.gz /abilities/v1/assets/*.json.gz /community-radar/v1/assets/*.json.gz /health/v1/status.json
  }
  handle @public {
   file_server

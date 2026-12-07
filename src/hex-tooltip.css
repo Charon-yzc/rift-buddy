@@ -1,0 +1,14 @@
+html, body { margin: 0; background: transparent; }
+.hex-tooltip {
+  padding: 7px 9px;
+  border-inline-start: 3px solid var(--rb-hex-prismatic);
+  border-radius: 6px;
+  font: var(--fs-meta)/1.45 var(--rb-font-sans);
+  overflow-wrap: anywhere;
+}
+.hex-tooltip b { display: block; color: var(--hud-ink); margin-bottom: 3px; font-size: var(--fs-body); }
+.hex-tooltip p { margin: 0; color: var(--hud-muted); }
+@media (forced-colors: active) {
+  .hex-tooltip { background: Canvas; border-color: CanvasText; box-shadow: none; }
+  .hex-tooltip b, .hex-tooltip p { color: CanvasText; }
+}

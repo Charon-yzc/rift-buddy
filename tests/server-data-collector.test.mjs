@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {loadServerSeed,collectServerData} from '../services/server-data-collector.mjs';
+import {loadServerSeed,collectServerData,pruneServerBuilds} from '../services/server-data-collector.mjs';
 import {stageServerData,loadServerData} from '../services/server-data-store.mjs';
 import {buildSourceKey,DEFAULT_BUILD_SOURCE} from '../src/core/build-source.mjs';
 import {rankingKey} from '../src/core/rankings.mjs';
@@ -98,4 +98,37 @@ test('unavailable pool patch uses one index request, keeps observations and allo
  const result=await collectServerData({root,seedRoot,network:bounded,providers,collectHexPools:true});
  assert.equal(result.state,'ok');assert.equal(requests,1);assert.equal(heroRequests,0);const optional=result.datasets['hex-pools'];assert.equal(optional.optional,true);assert.equal(optional.state,'partial');assert.equal(optional.checked,0);assert.equal(optional.failed,1);assert.equal(optional.skipped,seed.game.champions.length);assert.match(optional.errors[0].message,new RegExp(seed.game.patch.replace('.','\\.')));
  assert.equal(result.release,first.pointer.release);assert.deepEqual((await loadServerData(root)).bundle['hex-builds'],seed['hex-builds']);
+});
+
+test('collector prunes superseded and multi-patch historical builds while retaining latest previous-patch fallbacks',async t=>{
+ const root=await temporary(t);
+ const [season,minor]=seed.game.patch.split('.').map(Number);
+ const prevPatch=`${season}.${minor-1}`,ancientPatch=`${season}.${minor-2}`;
+ const polluted=structuredClone(seed);
+ const sampleEntries=Object.values(seed.builds.entries);
+ const heroA=sampleEntries[0],heroB=sampleEntries[1];
+ const extraRole=['top','jungle','mid','bottom','support'].find(r=>r!==heroB.role&&!seed.builds.entries[buildSourceKey(heroB.champion,r,DEFAULT_BUILD_SOURCE,seed.game.patch)]);
+ const olderSameSlot={...structuredClone(heroA),patch:prevPatch};
+ const ancientSameSlot={...structuredClone(heroA),patch:ancientPatch};
+ const fallbackPrevOnly={...structuredClone(heroB),role:extraRole,patch:prevPatch};
+ const ancientOffMeta={...structuredClone(heroB),role:extraRole,patch:ancientPatch};
+ const fallbackPrevKey=buildSourceKey(fallbackPrevOnly.champion,fallbackPrevOnly.role,DEFAULT_BUILD_SOURCE,prevPatch);
+ polluted.builds.entries[buildSourceKey(olderSameSlot.champion,olderSameSlot.role,DEFAULT_BUILD_SOURCE,prevPatch)]=olderSameSlot;
+ polluted.builds.entries[buildSourceKey(ancientSameSlot.champion,ancientSameSlot.role,DEFAULT_BUILD_SOURCE,ancientPatch)]=ancientSameSlot;
+ polluted.builds.entries[fallbackPrevKey]=fallbackPrevOnly;
+ polluted.builds.entries[buildSourceKey(ancientOffMeta.champion,ancientOffMeta.role,DEFAULT_BUILD_SOURCE,ancientPatch)]=ancientOffMeta;
+ const pruned=pruneServerBuilds(polluted.builds.entries,seed.game);
+ assert.equal(Object.hasOwn(pruned,buildSourceKey(heroA.champion,heroA.role,DEFAULT_BUILD_SOURCE,seed.game.patch)),true);
+ assert.equal(Object.hasOwn(pruned,buildSourceKey(olderSameSlot.champion,olderSameSlot.role,DEFAULT_BUILD_SOURCE,prevPatch)),false);
+ assert.equal(Object.hasOwn(pruned,buildSourceKey(ancientSameSlot.champion,ancientSameSlot.role,DEFAULT_BUILD_SOURCE,ancientPatch)),false);
+ assert.equal(Object.hasOwn(pruned,fallbackPrevKey),true);
+ assert.equal(Object.hasOwn(pruned,buildSourceKey(ancientOffMeta.champion,ancientOffMeta.role,DEFAULT_BUILD_SOURCE,ancientPatch)),false);
+ // Full collection run retains ONLY current-patch builds on disk (zero obsolete patch bloat).
+ await stageServerData(root,polluted);
+ const result=await collectServerData({root,seedRoot,network,providers:sources()});
+ assert.equal(result.state,'ok');
+ const saved=(await loadServerData(root)).bundle.builds.entries;
+ assert.equal(Object.keys(saved).length,Object.keys(seed.builds.entries).length);
+ assert.equal(Object.hasOwn(saved,fallbackPrevKey),false);
+ assert.equal(Object.values(saved).every(ref=>ref.patch===seed.game.patch),true);
 });

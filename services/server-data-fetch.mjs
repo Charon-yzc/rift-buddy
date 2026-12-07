@@ -37,16 +37,20 @@ export function createServerDataFetch({transport=fetch,intervalMs=1500,maxBytes=
    const timeout=AbortSignal.timeout(Math.max(1,Math.min(40000,deadline-now())));
    const signal=options.signal?AbortSignal.any([options.signal,timeout]):timeout;
    nextStart=now()+intervalMs;requests++;
+   const recordFailure=reason=>{
+    const count=(failures.get(source)||0)+1;failures.set(source,count);
+    if(count>=3)blocked.set(source,reason);
+   };
+   let status;
    try{
     const response=await transport(url.href,{method:'GET',redirect:'error',signal});
-    if(response.status===403||response.status===429){
-     blocked.set(source,'HTTP '+response.status);await response.body?.cancel();
-     throw failure('来源返回 '+response.status+'，本轮停止访问该来源','SOURCE_PAUSED');
+    status=response.status;
+    if(status===403||status===429){
+     blocked.set(source,'HTTP '+status);await response.body?.cancel().catch(()=>{});
+     throw failure('来源返回 '+status+'，本轮停止访问该来源','SOURCE_PAUSED');
     }
-    if(response.status>=500){
-     const count=(failures.get(source)||0)+1;failures.set(source,count);
-     if(count>=3)blocked.set(source,'连续三次服务错误');
-    }else failures.set(source,0);
+    if(status>=500)recordFailure('连续三次服务错误');
+    else if(status>=400)failures.set(source,0);
     const advertised=Number(response.headers.get('content-length'));
     if(advertised>limit||advertised>maxBytes-bytes){await response.body?.cancel();throw failure('资料响应超过大小上限','RESPONSE_LIMIT');}
     const reader=response.body?.getReader(),parts=[];let size=0;
@@ -58,9 +62,10 @@ export function createServerDataFetch({transport=fetch,intervalMs=1500,maxBytes=
       parts.push(part.value);
      }
     }finally{if(reader){await reader.cancel().catch(()=>{});reader.releaseLock();}}
-    return new Response([204,205,304].includes(response.status)?null:Buffer.concat(parts),{status:response.status,headers:response.headers});
+    if(status<400)failures.set(source,0);
+    return new Response([204,205,304].includes(status)?null:Buffer.concat(parts),{status,headers:response.headers});
    }catch(error){
-    if(!error.code){const count=(failures.get(source)||0)+1;failures.set(source,count);if(count>=3)blocked.set(source,'连续三次连接错误');}
+    if((status===undefined||status<400)&&error.code!=='RESPONSE_LIMIT'&&!options.signal?.aborted)recordFailure('连续三次连接错误');
     throw error;
    }
   });
