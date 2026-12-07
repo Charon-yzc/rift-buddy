@@ -6,6 +6,7 @@ import {fingerprint} from './catalog-review.mjs';
 import {selectedOpponentBuild} from './opponent-build-source.mjs';
 import {validReferenceForUse} from './builds.mjs';
 import {normalizeBuildSource} from './build-source.mjs';
+import {championById,runeMap} from './client-dictionary.mjs';
 
 export const MATCHUP_PREPARATION_PATCH='16.20';
 export const MATCHUP_PREPARATION_REVIEWED_AT='2026-10-09';
@@ -41,7 +42,7 @@ const runeTriggers={
  8230:'风暴掠袭者的狂涌需要在 3 秒内对一名英雄造成相当于其 25% 最大生命值的伤害；达不到伤害门槛时不能依赖加速撤离，移速也不能解除击退或定身。',
 };
 function triggerNotes(page,data){
- const rune=data.runes.flatMap(t=>t.slots.flatMap(s=>s.runes)).find(r=>r.id===page.selectedPerkIds[0]);
+ const rune=runeMap(data.runes).get(page.selectedPerkIds[0]);
  const notes=[runeTriggers[page.selectedPerkIds[0]]||clean(rune?.shortDesc||rune?.longDesc).slice(0,260)];
  if(has(page,8473))notes.push('骸骨镀层针对触发后的短时间多段伤害，可能先被消耗掉；不覆盖整场战斗。');
  if(has(page,8444))notes.push('复苏之风用于受到英雄伤害后的续航，不能代替即时抗爆发或躲避控制。');
@@ -79,7 +80,7 @@ function matchingRule(rules,eligible,tags,role){return rules.filter(r=>(!r.role|
 // configuration. Use complete same-role source choices, never invented pages.
 export function contextualPreparationChoices({data,selection,build,enemies=[]}={}){
  if(!build?.reference||!build.runePage||build.reference.patch!==data.patch||build.loadoutId!=='default'||selection.sharedEquipment||selection.readOnly)return [];
- const threats=enemies.filter(enemy=>enemy.champion&&data.champions.some(champion=>champion.id===enemy.champion)).map(enemy=>({...enemy,hero:data.champions.find(champion=>champion.id===enemy.champion),weight:1+(enemy.roleWeights?.[selection.role]??(enemy.role===selection.role?1:0))}));
+ const threats=enemies.filter(enemy=>enemy.champion&&championById(data.champions,enemy.champion)).map(enemy=>({...enemy,hero:championById(data.champions,enemy.champion),weight:1+(enemy.roleWeights?.[selection.role]??(enemy.role===selection.role?1:0))}));
  if(!threats.length)return [];
  const evaluate=(rules,eligible)=>{
   const hits=threats.map(enemy=>({enemy,rule:matchingRule(rules,eligible,enemyPressures(enemy.hero),selection.role)})).filter(row=>row.rule);
@@ -98,14 +99,23 @@ export function contextualPreparationChoices({data,selection,build,enemies=[]}={
 function sourcePage(option,ref){return {...option,kind:option.source==='OP.GG'?ref?.opponent?'OP.GG 所选对手完整页':'OP.GG 同位置完整页':option.source==='个人自选'?'个人自选，无统计样本':'机制完整页',patch:option.patch||MATCHUP_PREPARATION_PATCH,opponent:option.source==='OP.GG'?ref?.opponent:null,samples:option.samples||0};}
 function coreSelection(data,selection,core,index){
  const next={...selection,variant:'default',loadoutId:'default',coreIndex:index,coreId:'core-'+core.items.join('-'),coreAuto:undefined,laterIds:[]};
- const b=getBuild(data.champions.find(c=>c.id===selection.id),selection.role,data,next);
+ const b=getBuild(championById(data.champions,selection.id),selection.role,data,next);
  if(!b.reference||b.selectedCoreId!==next.coreId||!core.items.every(id=>b.items.some(i=>Number(i.id)===id)))return null;
  return {selection:{...next,runeId:b.selectedRuneId,skillId:b.selectedSkillId||undefined},build:b};
 }
 
+const prepCaches=new WeakMap();
 export function matchupPreparation({data,selection,enemyIds=[],targetId='',publicContext='',build=null}={}){
- const enemy=publicMatchupOpponent(data,enemyIds,targetId),champion=data?.champions.find(c=>c.id===selection?.id);
+ const enemy=publicMatchupOpponent(data,enemyIds,targetId),champion=championById(data?.champions,selection?.id);
  if(!enemy||!champion||selection.mode!=='rift')return null;
+ let cache=Array.isArray(data?.champions)?prepCaches.get(data.champions):null;
+ const deps=[data.version,data.patch,data.items,data.runes,data.builds,data.buildSources,JSON.stringify(normalizeBuildSource(data.buildSource))];
+ if(!cache||deps.some((v,i)=>v!==cache.deps[i])){
+  cache={deps,entries:new Map()};
+  if(Array.isArray(data?.champions))prepCaches.set(data.champions,cache);
+ }
+ const cacheKey=build?JSON.stringify([selection,enemyIds,targetId,publicContext,build.selectedRuneId,build.selectedCoreId,build.loadoutId,build.items?.map(i=>i.id),build.runePage?.selectedPerkIds]):null;
+ if(cacheKey&&cache.entries.has(cacheKey))return cache.entries.get(cacheKey);
  const b=build||getBuild(champion,selection.role,data,selection),tags=enemyPressures(enemy),mechanism=matchupPlan({data,champion,role:selection.role,enemyId:enemy.id});
  const candidate=selectedOpponentBuild(data,champion.id,selection.role,enemy.id),scoped=validReferenceForUse(candidate,champion,selection.role,data,{allowOlder:true,opponent:enemy.id})?candidate:null;
  const choiceSelection=scoped?{...selection,sourceOpponent:enemy.id,variant:'default',loadoutId:'default'}:{...selection};
@@ -128,9 +138,11 @@ export function matchupPreparation({data,selection,enemyIds=[],targetId='',publi
   cores.push({id,index,items:core.items.map(id=>data.items[id]),title:rule?.title||'同位置常用核心路线',why:rule?.why||'当前没有命中专门的对位装备取舍；保留常用核心或按实际局势比较其他路线。',cost:[rule?.cost||'当前三件来源不代表固定后期六件，核心与符文样本不是联合统计。',mechanism?.equipmentCondition,'选择核心会清除旧的后期装备计划。'].filter(Boolean).join(' '),source:{...core,kind:scoped?'OP.GG 所选对手核心':base.reference.source,patch:base.reference.patch,opponent:scoped?.opponent,samples:core.samples||0},selected:b.selectedCoreId===id&&b.loadoutId==='default'&&(!scoped||b.sourceOpponent===enemy.id),switchesLoadout:b.loadoutId!=='default',page:preview.build.runePage,priority:preview.build.priority,selection:preview.selection});
  }
  const skills=choices.skillChoices.filter(o=>o.source==='OP.GG').slice(0,3).map(o=>({...o,selected:b.selectedSkillId===o.id&&(!scoped||b.sourceOpponent===enemy.id),source:sourcePage(o,choices.reference),selection:{...choiceSelection,skillId:o.id}}));
- return {context,sourceScoped:!!scoped,sourceFilter:normalizeBuildSource(data.buildSource),sourcePatch:scoped?.patch,enemy:{id:enemy.id,name:enemy.name},champion:{id:champion.id,name:champion.name},role:selection.role,current:{page:b.runePage,runeName:b.selectedRune?.name,coreId:b.selectedCoreId,loadoutId:b.loadoutId,items:b.items.filter(item=>!item.tags?.includes("Boots")).slice(0,3),triggers:b.runePage?triggerNotes(b.runePage,data):[]},runes,cores,skills,
+ const result={context,sourceScoped:!!scoped,sourceFilter:normalizeBuildSource(data.buildSource),sourcePatch:scoped?.patch,enemy:{id:enemy.id,name:enemy.name},champion:{id:champion.id,name:champion.name},role:selection.role,current:{page:b.runePage,runeName:b.selectedRune?.name,coreId:b.selectedCoreId,loadoutId:b.loadoutId,items:b.items.filter(item=>!item.tags?.includes("Boots")).slice(0,3),triggers:b.runePage?triggerNotes(b.runePage,data):[]},runes,cores,skills,
   patch:MATCHUP_PREPARATION_PATCH,reviewedAt:MATCHUP_PREPARATION_REVIEWED_AT,stale:data.patch!==MATCHUP_PREPARATION_PATCH,sourceUrl:base?.reference?.sourceUrl||null,
   sourceNote:scoped?`OP.GG 对 ${enemy.name} 的条件统计；每套完整符文、核心与加点各有自己的样本。用途和代价仍按机制整理，不代表统计最优、联合配置胜率或三人组合胜率，也不推断敌方实际分路。`:'取舍按英雄、装备和符文机制整理；完整页与核心取自当前英雄位置的数据。来源样本不是针对所选对手的样本，也不是符文与核心联合胜率。',sourceUrls:[`https://ddragon.leagueoflegends.com/cdn/${encodeURIComponent(data.version)}/data/zh_CN/champion/${enemy.id}.json`,`https://ddragon.leagueoflegends.com/cdn/${encodeURIComponent(data.version)}/data/zh_CN/runesReforged.json`,`https://ddragon.leagueoflegends.com/cdn/${encodeURIComponent(data.version)}/data/zh_CN/item.json`]};
+ if(cacheKey){if(cache.entries.size>=16)cache.entries.delete(cache.entries.keys().next().value);cache.entries.set(cacheKey,result);}
+ return result;
 }
 
 export function selectMatchupPreparation({data,selection,enemyIds,targetId,publicContext,context,kind,id}={}){

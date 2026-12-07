@@ -323,7 +323,7 @@ test('community publication retains the active asset on failure and prunes super
 });
 
 async function localFixture(t){
- const root=await fs.mkdtemp(path.join(os.tmpdir(),'rift-phase0-local-'));
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'rift-phase0-local-')));
  t.after(()=>fs.rm(root,{force:true,recursive:true}));
  return root;
 }

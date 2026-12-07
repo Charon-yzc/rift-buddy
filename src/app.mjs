@@ -1,4 +1,5 @@
 import {createFeedbackUI} from './feedback-view.mjs';
+import {championById} from './core/client-dictionary.mjs';
 import {hexAugmentDetail} from './core/hex-augment-detail.mjs';
 import {renderHexRankingsTabs,renderHexChampionsRanking,renderHexAugmentsRanking} from './hex-rankings-view.mjs';
 import {renderHexRadar} from './hex-radar-view.mjs';
@@ -658,7 +659,7 @@ const captureChampionReferenceFocus=()=>referenceFocus.captureChampionReferenceF
 const restoreChampionReferenceFocus=focus=>referenceFocus.restoreChampionReferenceFocus(focus);
 const captureRuneReferenceFocus=()=>referenceFocus.captureRuneReferenceFocus();
 const restoreRuneReferenceFocus=focus=>referenceFocus.restoreRuneReferenceFocus(focus);
-const champ=id=>data.champions.find(c=>c.id===id);
+const champ=id=>championById(data.champions,id);
 const roleName=id=>ROLES.find(r=>r.id===id)?.name||id;
 const assignedPlayerRole=()=>CLIENT_POSITION_ROLES[String(client.session?.myTeam?.find(p=>p.cellId===client.session.localPlayerCellId)?.assignedPosition||'').toUpperCase()];
 const rarityName={kSilver:'白银',kGold:'黄金',kPrismatic:'棱彩'};
@@ -992,6 +993,7 @@ function render(){
  if(itemReference&&renderedItemReference&&itemReference.every((value,index)=>value===renderedItemReference[index]))return;
  const keptScroll=captureScroll(app);
  const sidebarPosition=captureSidebarPosition();
+ if(route!=='ongoing'&&typeof ongoingPaint!=='undefined'&&ongoingPaint){clearTimeout(ongoingPaint);ongoingPaint=null;}
  const content=route==='ongoing'?ongoingGameView(ongoing.state,data):route==='history'?matchHistoryView(history.state,data):route==='draft'?renderDraft():route==='room'?renderRoom():route==='builds'?renderLibrary():route==='reference'?renderReference():route==='rankings'?rankingContent():route==='patches'?'<div data-vue-route="patches"></div>':route==='hex'?renderHex():route==='favorites'?renderFavorites():renderSettings();
  historyTooltips.close();ongoingTooltips.close();replacingApp=true;let routeRender;
  try{routeRender=vueRoutes.render(app,shell+content+'</main></div></div>',{route,props:route==='favorites'?{data,favorites:saved.favorites}:route==='history'?currentHistoryCards():route==='builds'?{data,query:libraryQuery,role:libraryRole}:route==='patches'?{data,patch:patchVersion,query:patchQuery}:undefined});}finally{replacingApp=false;}
@@ -2832,9 +2834,9 @@ document.addEventListener('change',event=>{
   else{const next=changeCompanionPlan(data,buildSelection(),field,el.value);Object.assign(buildView,next);renderBuild();}
  }catch(error){toast(error.message,true);if(el.dataset.runeSurface==='companion')render();else renderBuild();}
 },true);
-function positionFitTooltip(event){const number=event.target.closest?.('.lineup-fit-number'),tip=number?.querySelector('.lineup-fit-hover');if(!tip||dismissedFitTooltip===number)return;dismissedFitTooltip=null;for(const open of document.querySelectorAll('.lineup-fit-hover:popover-open'))if(open!==tip)open.hidePopover();if(!tip.matches(':popover-open'))tip.showPopover();const bounds=number.getBoundingClientRect(),width=tip.offsetWidth||230,height=tip.offsetHeight||230;tip.style.left=Math.max(8,Math.min(innerWidth-width-8,bounds.right-width))+'px';tip.style.top=Math.max(8,Math.min(innerHeight-height-8,bounds.bottom+6))+'px';}
+function positionFitTooltip(event){const number=event.target.closest?.('.lineup-fit-number'),tip=number?.querySelector('.lineup-fit-hover');if(!tip||dismissedFitTooltip===number)return;dismissedFitTooltip=null;for(const open of document.querySelectorAll('.lineup-fit-hover:popover-open'))if(open!==tip)open.hidePopover();if(tip.matches(':popover-open'))return;tip.showPopover();const bounds=number.getBoundingClientRect(),width=tip.offsetWidth||230,height=tip.offsetHeight||230;tip.style.left=Math.max(8,Math.min(innerWidth-width-8,bounds.right-width))+'px';tip.style.top=Math.max(8,Math.min(innerHeight-height-8,bounds.bottom+6))+'px';}
 let dismissedFitTooltip=null;
-document.addEventListener('pointerover',positionFitTooltip);document.addEventListener('pointermove',positionFitTooltip);document.addEventListener('focusin',positionFitTooltip);
+document.addEventListener('pointerover',positionFitTooltip);document.addEventListener('focusin',positionFitTooltip);
 function hideFitTooltip(event){const number=event.target.closest?.('.lineup-fit-number');if(number&&!number.contains(event.relatedTarget)){if(dismissedFitTooltip===number)dismissedFitTooltip=null;number.querySelector('.lineup-fit-hover')?.hidePopover();}}
 document.addEventListener('pointerout',hideFitTooltip);document.addEventListener('focusout',hideFitTooltip);
 document.addEventListener('keydown',event=>{
@@ -2848,7 +2850,8 @@ document.addEventListener('input',event=>{referenceActions.handleReferenceInput(
 document.addEventListener('error',event=>{const img=event.target;if(img.tagName!=='IMG')return;if(img.dataset.fallback){const url=img.dataset.fallback;delete img.dataset.fallback;img.src=url;}else{img.style.visibility='hidden';}},true);
 window.addEventListener('unhandledrejection',event=>{toast(event.reason?.message||'操作失败，请重试',true);event.preventDefault();});
 let stopDataUpdates;
-window.addEventListener('pagehide',()=>{if(appUpdateStart?.waitingSource)appUpdateStart=null;stopDataUpdates?.();dataState.dispose();});
+function clearAppTimers(){for(const timer of [ongoingPaint,autoRecommendTimer,toastTimer,externalStateTimer,roomShareTimer,roomQuietTimer])clearTimeout(timer);ongoingPaint=null;}
+window.addEventListener('pagehide',()=>{if(appUpdateStart?.waitingSource)appUpdateStart=null;if(typeof clearAppTimers==='function')clearAppTimers();stopDataUpdates?.();dataState.dispose();});
 try{api.onHexRound?.(acceptHexRound);api.onHexScanResult?.(res=>{if(res?.slots?.length)render();});stopDataUpdates=api.onData?.(acceptSharedData);boot=await api.bootstrap();if(boot.appUpdate)appUpdate={...boot.appUpdate,incrementalFailed:Boolean(boot.appUpdate.incrementalFailed)};saved=boot.state;try{dataState.bootstrap({data:boot.data,revision:boot.dataRevision||0});}finally{boot.data=null;}savedBase=structuredClone(saved);stateRevision=boot.stateRevision||0;stateRecovery=saved.recovery||null;
  history.state.streamer=saved.preferences.ongoing?.streamer===true;
  ongoing.configure(saved.preferences.ongoing||{}).catch(()=>{});

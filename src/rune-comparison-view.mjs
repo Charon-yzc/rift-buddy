@@ -1,12 +1,13 @@
 import {escape as e,gameDescription} from './ui.mjs';
 import {SHARDS} from './core/builds.mjs';
+import {runeMap} from './core/client-dictionary.mjs';
 
 // Compare complete pages against what the user currently selected. Secondary
 // rune ordering has no gameplay meaning; shard positions do.
 export function runeComparisonView(page,current,data){
  const next=page?.selectedPerkIds,base=current?.selectedPerkIds;
  if(next?.length!==9||base?.length!==9)return '';
- const runes=new Map((data?.runes||[]).flatMap(t=>t.slots.flatMap(s=>s.runes.map(r=>[r.id,r]))));
+ const runes=runeMap(data?.runes);
  const added=next.slice(0,6).filter(id=>!base.slice(0,6).includes(id)),removed=base.slice(0,6).filter(id=>!next.slice(0,6).includes(id));
  const label=id=>{const rune=runes.get(id);return `<span title="${e(gameDescription(rune?.longDesc||rune?.shortDesc||''))}">${e(rune?.name||'符文 '+id)}</span>`;};
  const shards=next.slice(6).flatMap((id,i)=>id===base[i+6]?[]:[`${['进攻','灵活','防御'][i]}碎片：${SHARDS[base[i+6]]||base[i+6]} → ${SHARDS[id]||id}`]);

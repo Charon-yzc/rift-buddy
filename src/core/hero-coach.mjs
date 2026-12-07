@@ -7,6 +7,7 @@
 import {matchupPlan} from './matchup-plans.mjs';
 import {rolePlay,genericRolePlay} from './role-plays.mjs';
 import {profile} from './rules.mjs';
+import {championById} from './client-dictionary.mjs';
 export const HERO_PLAYS_PATCH='16.20';
 export const HERO_PLAYS={
  Yone:['用Q补刀并积累旋风，Q3在手再考虑前压；W命中英雄获得的护盾可帮助换血。','先给E本体留安全落点，优先接队友控制再用R；持续普攻与Q后按时回身。','Q3或队友控制 → E接近 → 普攻穿插Q/W → 安全回身','E回身点可能被守，R空了不要把理论整套伤害当成进场保证。'],
@@ -183,14 +184,15 @@ export const HERO_PLAYS={
  Zoe:['Q先拉远再改向目标增加直线飞行距离，技能后安全普攻兑现被动；E气泡命中等待昏睡后再接高伤害。','E睡眠给队友爆发窗口，R改角度发Q但先检查必回的起点；拾W法术碎片时不为一次技能走进控制区。','E命中 → 等待昏睡 → Q拉远/改向 → R调整射程 → 强化普攻','R一秒后回原处不能当永久逃生；提前低伤害唤醒会浪费睡眠增伤窗口，W必须有实际碎片才能用对应技能。'],
  Zyra:['W种子放在Q/E可激活处，Q远程植物消耗、E短程植物减速；刷野让植物与范围技能处理营地，自己注意植物寿命与位置。','E禁锢后Q种植物并R覆盖交战区激怒植物、延迟击飞；也可用植物与E守己方核心前的入口。','W种子 → E激活植物/禁锢 → Q → R覆盖植物与敌人','植物会被击杀且不能跟随远处追击；R击飞有延迟，敌人离圈就可能避开，种子没被技能覆盖不会自动变植物。']
 };
-const clean=value=>String(value||'').replace(/<[^>]*>/g,'').replace(/\s+/g,' ').trim();
+const cleanCache=new Map();
+const clean=value=>{const raw=String(value||'');if(raw.length<=4000){const hit=cleanCache.get(raw);if(hit!==undefined)return hit;}const out=raw.replace(/<[^>]*>/g,'').replace(/\s+/g,' ').trim();if(raw.length<=4000){if(cleanCache.size>=512)cleanCache.delete(cleanCache.keys().next().value);cleanCache.set(raw,out);}return out;};
 const roles={jungle:'刷野时留意技能的范围、续航与对同一目标的收益；路线由队友兵线、自己状态和公开资源决定。',support:'保护与先手先看搭档距离；自己有控制不代表搭档能立刻接上。',top:'短换血先保留退路，处理边线时确认资源与队友是否需要你。',mid:'技能兼顾兵线与消耗，游走前先确认兵线和同行队友。',bottom:'技能换血与持续普攻分开考虑，优先保证自己能安全攻击。'};
 export function heroCoach({data,champion,role,priority='',enemyId=null,stage='opening',combo=null,focus='teamfight',ownSkills=null}={}){
- const hero=typeof champion==='string'?data?.champions?.find(c=>c.id===champion):champion;if(!hero)return null;
+ const hero=typeof champion==='string'?championById(data?.champions,champion):champion;if(!hero)return null;
  const plan=HERO_PLAYS[hero.id],book=hero.mechanics;
  const keys=[...new Set([...String(priority||'').replace(/[^QWER]/g,''),'Q','W','E','R'])];
  const skills=keys.map(key=>({key,...book?.spells?.[['Q','W','E','R'].indexOf(key)]})).filter(s=>s.name).map(s=>({key:s.key,name:s.name,description:clean(s.description),cooldown:Array.isArray(s.cooldown)?[...new Set(s.cooldown.filter(Number.isFinite))]:[]}));
- const enemy=data?.champions?.find(c=>c.id===enemyId),enemyPlan=enemy&&HERO_PLAYS[enemy.id];
+ const enemy=championById(data?.champions,enemyId),enemyPlan=enemy&&HERO_PLAYS[enemy.id];
  const matchup=matchupPlan({data,champion:hero,role,enemyId,combo,focus,stage,ownPlan:plan,enemyPlan});
  const task=rolePlay(hero.id,role,stage)||genericRolePlay(role,stage),phase=stage==='opening'?'opening':stage==='later'?'later':'key';
  // Do not import a main-role economy task into support or jungle. Solo-lane

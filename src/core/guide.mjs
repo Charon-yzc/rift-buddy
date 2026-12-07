@@ -29,6 +29,7 @@ import {ultimateReference} from './combat-models.mjs';
 import {objectiveRhythm,powerWindows} from './live-rhythm.mjs';
 import {heroCoach} from './hero-coach.mjs';
 import {validateCustomRunePage} from './rune-page.mjs';
+import {championById,championByKey,runeNameMap,augmentById} from './client-dictionary.mjs';
 
 const conditions=['ad','ap','control','heal','burst'];
 const knownLevel=n=>Number.isInteger(n)&&n>=1&&n<=30;
@@ -158,19 +159,19 @@ const clean=v=>String(v??'').replace(/<br\s*\/?>/gi,'\n').replace(/<[^>]+>/g,'')
 const item=i=>({id:String(i.id),name:i.name,cost:i.gold.total,description:clean(i.description),...(i.purchaseBase?{purchaseBase:{id:String(i.purchaseBase.id),name:i.purchaseBase.name,cost:i.purchaseBase.gold.total}}:{})});
 export function createGuideModel(data,value,live=null,current=null){
  const guide=validateGuideState(value);if(!guide)return null;
- const s=guide.selection,hexReady=s.mode==='hex'&&isCurrentHexData(data),hexReadable=s.mode==='hex'&&isReadableHexData(data),champion=data.champions.find(c=>c.id===s.id);
+ const s=guide.selection,hexReady=s.mode==='hex'&&isCurrentHexData(data),hexReadable=s.mode==='hex'&&isReadableHexData(data),champion=championById(data.champions,s.id);
  if(!champion)throw Error('当前资料没有这位英雄，请重新选择');
  const build=getBuild(champion,s.role,data,s);
- if(s.sourceOpponent&&s.threatId&&s.sourceOpponent!==s.threatId)build.selectionWarnings.push(`配置来源仍筛选对 ${data.champions.find(c=>c.id===s.sourceOpponent)?.name||s.sourceOpponent}，当前关注 ${data.champions.find(c=>c.id===s.threatId)?.name||s.threatId}；请在助手刷新并选择新参考，已有装备与符文不会自动更改。`);
+ if(s.sourceOpponent&&s.threatId&&s.sourceOpponent!==s.threatId)build.selectionWarnings.push(`配置来源仍筛选对 ${championById(data.champions,s.sourceOpponent)?.name||s.sourceOpponent}，当前关注 ${championById(data.champions,s.threatId)?.name||s.threatId}；请在助手刷新并选择新参考，已有装备与符文不会自动更改。`);
  const preparedRoute=build.items.map(item);
  const mismatch=guideMismatch(s,current),liveStatus=mismatch?{matched:false,kind:mismatch,reason:mismatch==='role'?'当前位置已变化，请换入当前英雄与位置':'当前选择与这份方案不同，请重新确认'}:liveGuideStatus(live,s),matched=liveStatus.matched;
  const inventoryKnown=matched&&live.inventoryKnown!==false,inventory=inventoryKnown&&Array.isArray(live?.inventory)?live.inventory:[];
- const runeNames=new Map(data.runes.flatMap(t=>t.slots.flatMap(slot=>slot.runes.map(r=>[r.id,r.name]))));
+ const runeNames=runeNameMap(data.runes);
  const referenceIds=build.reference?.augmentIds||[];
  const augmentIds=s.augmentIds.length?s.augmentIds:s.mode==='hex'&&!hexReady?[]:referenceIds.slice(0,5);
  const augmentRecord=id=>{
   if(s.mode==='hex'&&!hexReady&&!hexReadable)return null;
-  const a=hexAugmentReference(data.augments.find(a=>a.id===id),{patch:data.patch,mode:s.mode});
+  const a=hexAugmentReference(augmentById(data.augments,id),{patch:data.patch,mode:s.mode});
   return a?{id:a.id,name:a.name,rarity:a.rarity,description:a.description,status:a.descriptionStatus||'complete',...(a.review?{review:a.review}:{})}:null;
  };
  const augments=augmentIds.map(augmentRecord).filter(Boolean);
@@ -185,7 +186,7 @@ export function createGuideModel(data,value,live=null,current=null){
  const microRoutes=(paired.length?[...paired,...remaining].slice(0,30):hexReady?hexMicroFallback({data,hero:s.id,items:preparedRoute,augments:[...ownedAugments.map(a=>({...a,owned:true})),...augments]}):hexReadable?hexMicroFallback({data,hero:s.id,items:preparedRoute,augments:actualAugments,reference:build.reference,build}):[]).map(route=>({
   ...route,
   card:hexRouteCard(route,build),
-  augments:route.augments.map(augment=>({...augment,rarity:data.augments.find(entry=>entry.id===augment.id)?.rarity}))
+  augments:route.augments.map(augment=>({...augment,rarity:augmentById(data.augments,augment.id)?.rarity}))
  }));
  const formalRole=current?.formalRole||(['top','jungle','mid','bottom','support'].includes(matched&&live?.position)?live.position:null);
  const bottomQuestEligible=live?.queueId!==480&&(!formalRole||formalRole==='bottom');
@@ -222,7 +223,7 @@ export function createGuideModel(data,value,live=null,current=null){
  const skillAdvice=build.unavailable||s.mode==='hex'&&!hexReady?{next:null,base:null,changed:false,priority:null,reason:build.configurationNote||'当前模式技能规则待核，请以局内为准。',caution:''}:recommendSkill({champion:champion.id,role:s.role,priority:build.priority,first:build.first,order:build.skillOrder,live:liveModel,signals:situation.signals,custom:!!s.customSkillOrder||!!build.combo||build.loadoutId!=='default'||!!s.skillId&&s.skillId!==build.skillChoices[0]?.id,reviewed:!situation.stale});
  const nextCandidate=situation.candidates.find(c=>c.id===next?.id);
  const nextReason=nextCandidate?.reason||`${chosen?'保留你选择的回城目标。'+(pinned?'当前公开数据不再触发这项自动建议，你仍可手动保留或更换。':''):'继续你选择的成装方案。'}${targetPlan?.credit?`已持有组件抵扣约 ${targetPlan.credit} 金，优先利用已有投入。`:''}`;
- const ownChampion=data.champions.find(c=>c.id===s.id);
+ const ownChampion=champion;
  const enemySnapshots=matched&&Array.isArray(live.enemies)?live.enemies:[];
  const allySnapshots=matched&&Array.isArray(live.allies)?live.allies:[];
  const duelOptions=matched?{
@@ -237,7 +238,7 @@ export function createGuideModel(data,value,live=null,current=null){
   const computed=aggregateCombatStats(ownChampion,live.level,live.inventory||[],data,{attackType:live.attackType,mode:s.mode});
   const panel=applyLivePanel(ownChampion,live.level,live.stats,computed),ownAgg=panel.agg;
   const duels=enemySnapshots.map(target=>{
-   const enemyChampion=data.champions.find(c=>c.id===target.id);
+   const enemyChampion=championById(data.champions,target.id);
    if(!enemyChampion||target.itemsKnown===false||!Number.isInteger(target.level)||target.level<1||target.level>18)return null;
    const book=data.spellbook&&Object.keys(data.spellbook).length?data.spellbook:null;
    return duel(ownChampion,live.level,ownAgg,live.skills,enemyChampion,target.level,data,target.items||[],book);
@@ -258,7 +259,7 @@ export function createGuideModel(data,value,live=null,current=null){
  const customDuel=matched&&ownChampion&&guide.duelPick?.own&&guide.duelPick?.foe?(()=>{
   const book=data.spellbook&&Object.keys(data.spellbook).length?data.spellbook:null;
   const foeSnap=enemySnapshots.find(t=>t.id===guide.duelPick.foe);
-  const foeChamp=foeSnap&&data.champions.find(c=>c.id===foeSnap.id);
+  const foeChamp=foeSnap&&championById(data.champions,foeSnap.id);
   if(!foeChamp||foeSnap.itemsKnown===false||!knownLevel(foeSnap.level))return {pick:{...guide.duelPick},unresolved:true};
   const foeLevel=foeSnap.level;
   const foeIssue=combatRangeIssue(s.mode,null,foeLevel);
@@ -274,7 +275,7 @@ export function createGuideModel(data,value,live=null,current=null){
    ownSkills=live.skills;ownSelf=true;
   }else{
    const allySnap=allySnapshots.find(a=>a.id===guide.duelPick.own);
-   ownChamp=allySnap&&data.champions.find(c=>c.id===allySnap.id);
+   ownChamp=allySnap&&championById(data.champions,allySnap.id);
    if(!ownChamp||allySnap.itemsKnown===false||!knownLevel(allySnap.level))return {pick:{...guide.duelPick},unresolved:true};
    ownLevel=allySnap.level;
    const ownIssue=combatRangeIssue(s.mode,ownLevel,foeLevel);
@@ -302,7 +303,7 @@ export function createGuideModel(data,value,live=null,current=null){
   live:liveModel,nextSkill:skillAdvice.next,skillAdvice,situation,nextReason,nextCaution:nextCandidate?.caution||'静态价格与合成条件以游戏商店为准。',liveAdvice:guide.liveAdvice,automaticTarget:!!(!chosen&&suggested&&suggested.id===next?.id),
   priority:build.priority,first:build.first,skillOrder:build.skillOrder,skillNote:build.selectedSkill?.when,skillMechanism:build.skillMechanism,attributePlan:build.attributePlan,skillTitle:build.selectedSkill?.name,skillPatch:build.selectedSkill?.patch,skillStale:build.selectedSkill?.stale,skillSources:build.selectedSkill?.sources,skillReference:build.selectedSkill?.reference,skillSourceUrl:build.selectedSkill?.sourceUrl,skillSource:build.selectedSkill?.source||'机制整理',summoners:build.summoners.map(id=>({id,name:data.spells[id].name})),
   runes:build.runePage?.selectedPerkIds.map(id=>({id,name:runeNames.get(id)||SHARDS[id]}))||[],
-  title:build.title,sourceOpponentName:s.sourceOpponent?(data.champions.find(c=>c.id===s.sourceOpponent)?.name||s.sourceOpponent):null,runeTitle:build.selectedRune?.name||null,combo:build.combo,comboConfirmed:current?.comboKnown===true&&!mismatch,selectionWarnings:build.selectionWarnings,tips:build.tips,adjustments:build.adjustments,source:build.source,sourceNote:build.sourceNote,configurationNote:build.configurationNote,configurationSources:build.configurationSources,sourceUrl:build.reference?.sourceUrl||null,fetchedAt:build.reference?.fetchedAt||null,
+  title:build.title,sourceOpponentName:s.sourceOpponent?(championById(data.champions,s.sourceOpponent)?.name||s.sourceOpponent):null,runeTitle:build.selectedRune?.name||null,combo:build.combo,comboConfirmed:current?.comboKnown===true&&!mismatch,selectionWarnings:build.selectionWarnings,tips:build.tips,adjustments:build.adjustments,source:build.source,sourceNote:build.sourceNote,configurationNote:build.configurationNote,configurationSources:build.configurationSources,sourceUrl:build.reference?.sourceUrl||null,fetchedAt:build.reference?.fetchedAt||null,
   buildOrigin:{label:build.reference?'OP.GG':build.sharedEquipment?'队友出装':build.source==='资料待更新'?build.source:'人工参考',patch:build.displayRulesPatch==='来源版本未单独记录'?null:build.displayRulesPatch||build.rulesPatch,stale:build.referenceStale||build.stale},
   rulesDate:build.rulesDate,stale:build.stale,status:dataStatus(data,build),stage:guide.stage||'auto',stageHint:comboStage(build.combo,liveModel,guide.stage||'auto'),support:build.support,augments,ownedAugments,hexMicroRoutes:microRoutes,hexMicroPending:!hexReady?HEX_DATA_PENDING:'该英雄的配套路线尚待核对；可在主界面查看单项强化与装备来源。',hexRoutes,augmentKind:s.augmentIds.length?'我的强化备选':'英雄强化参考',hexDecision:hexChoices?{reroll:hexChoices.reroll,set:hexChoices.set}:null,comparison:hexChoices?.rows||(s.mode==='hex'&&!hexReady?[]:compareAugments({champion,options:s.compareIds,owned:s.ownedAugmentIds,augments:data.augments,buildKey:build.key,patch:data.patch,mode:s.mode})),
   collapsed:guide.collapsed,clickThrough:guide.clickThrough,opacity:guide.opacity,imageOverrides:data.imageOverrides||{}};
@@ -310,7 +311,7 @@ export function createGuideModel(data,value,live=null,current=null){
 export function currentPlayerSelection(session,champions,slots=[]){
  if(!session||!Number.isInteger(session.localPlayerCellId))return null;
  const player=session.myTeam?.find(p=>p.cellId===session.localPlayerCellId);
- const champion=champions.find(c=>c.key===player?.championId);if(!champion)return null;
+ const champion=championByKey(champions,player?.championId);if(!champion)return null;
  const assigned=CLIENT_POSITION_ROLES[String(player.assignedPosition||'').toUpperCase()];
  const manual=slots.find(s=>s.champion===champion.id&&(s.manualPosition||!s.automaticPosition&&!Number.isInteger(s.clientCellId)));
  const bound=slots.find(s=>s.champion===champion.id&&s.clientCellId===session.localPlayerCellId);

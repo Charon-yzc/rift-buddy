@@ -3,7 +3,7 @@
 export const BUILD_REGIONS=[{id:'global',name:'全球'},{id:'kr',name:'韩国'}];
 export const BUILD_TIERS=[{id:'gold_plus',name:'黄金及以上'},{id:'emerald_plus',name:'翡翠及以上'},{id:'diamond_plus',name:'钻石及以上'}];
 export const DEFAULT_BUILD_SOURCE=Object.freeze({region:'global',tier:'emerald_plus'});
-export function validBuildSource(source){return !!source&&BUILD_REGIONS.some(r=>r.id===source.region)&&BUILD_TIERS.some(t=>t.id===source.tier);}
+export function validBuildSource(source){return !!(source&&(source.region==='global'||source.region==='kr')&&(source.tier==='gold_plus'||source.tier==='emerald_plus'||source.tier==='diamond_plus'));}
 export function normalizeBuildSource(source){return validBuildSource(source)?{region:source.region,tier:source.tier}:{...DEFAULT_BUILD_SOURCE};}
 export function requireBuildSource(source){if(!validBuildSource(source))throw Error('出装来源筛选不受支持');return {region:source.region,tier:source.tier};}
 export function sameBuildSource(a,b){return validBuildSource(a)&&validBuildSource(b)&&a.region===b.region&&a.tier===b.tier;}
@@ -28,8 +28,11 @@ export function collectBuildSources(data){
 }
 export function projectBuildSources(entries,source,patch){
  const selected=normalizeBuildSource(source),result={};
- for(const ref of Object.values(entries||{}))if(ref.scope===undefined&&ref.opponent===undefined&&sameBuildSource(ref,selected)&&[0,-1].includes(patchOrder(ref.patch,patch))){
-  const key=`${ref.champion}:${ref.role}`;if(preferBuildReference(ref,result[key]))result[key]=ref;
+ for(const ref of Object.values(entries||{}))if(ref.scope===undefined&&ref.opponent===undefined&&sameBuildSource(ref,selected)){
+  const order=patchOrder(ref.patch,patch);
+  if(order===0||order===-1){
+   const key=`${ref.champion}:${ref.role}`;if(preferBuildReference(ref,result[key]))result[key]=ref;
+  }
  }
  return result;
 }
@@ -41,5 +44,21 @@ export function selectBuildSource(data,source){
 export function selectedBuildReference(data,champion,role){
  const selected=normalizeBuildSource(data.buildSource),candidate=data.builds?.[`${champion}:${role}`];
  if(candidate?.scope===undefined&&candidate?.opponent===undefined&&sameBuildSource(candidate,selected))return candidate;
- return projectBuildSources(collectBuildSources(data),selected,data.patch)[`${champion}:${role}`];
+ let byPatch=null;
+ const visit=source=>{
+  if(!source)return;
+  for(const k in source){
+   const ref=source[k];
+   if(!ref||ref.champion!==champion||ref.role!==role||ref.scope!==undefined||ref.opponent!==undefined||!sameBuildSource(ref,selected))continue;
+   const order=patchOrder(ref.patch,data.patch);
+   if(order!==0&&order!==-1)continue;
+   byPatch??=new Map();
+   if(preferBuildReference(ref,byPatch.get(ref.patch)))byPatch.set(ref.patch,ref);
+  }
+ };
+ visit(data.buildSources);visit(data.builds);
+ if(!byPatch)return undefined;
+ let best;
+ for(const ref of byPatch.values())if(preferBuildReference(ref,best))best=ref;
+ return best;
 }

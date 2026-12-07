@@ -6,6 +6,7 @@ import {itemSourceConflict,itemSourceDescriptions} from './core/item-source-conf
 import {hexAugmentReference} from './core/hex-augment-reference.mjs';
 import {isCurrentHexData,isReadableHexData} from './core/hex-data-current.mjs';
 import {tooltipPlacement} from './core/window-placement.mjs';
+import {runeIndex,augmentById} from './core/client-dictionary.mjs';
 const numbers=value=>String(value).split(/(\d+(?:\.\d+)?(?:%|秒|金币|金)?)/g).map((part,index)=>index%2?`<strong>${e(part)}</strong>`:e(part)).join('');
 export function gameTooltipView(data,kind,id,{mode='rift',image=asset,compact=false,brief='',poolStatus='',hidePartialNote=false}={}){
  let name,description,meta='',partial=false,changes=[],basic='',modeDetail=null,sourceConflict=null;
@@ -20,14 +21,14 @@ export function gameTooltipView(data,kind,id,{mode='rift',image=asset,compact=fa
   meta=[modeDetail?'海克斯参数':sourceConflict?'峡谷资料':'峡谷',data.patch,Number.isFinite(item.gold?.total)?(modeDetail||sourceConflict&&mode==='hex'?'基础标价 ':'')+item.gold.total+' 金':''].filter(Boolean).join(' · ');
   changes=itemPatchNotes(data,id).filter(row=>compareBuildPatches(row.patch,data.patch)<=0).slice(0,2);
  }else if(kind==='rune'){
-  const rune=data.runes.flatMap(tree=>tree.slots.flatMap(slot=>slot.runes)).find(rune=>String(rune.id)===String(id));if(!rune)return '';
+  const rune=runeIndex(data.runes).byStringId.get(String(id));if(!rune)return '';
   name=rune.name;description=rune.longDesc||rune.shortDesc;meta=data.patch;
  }else if(kind==='spell'){
   const spell=data.spells[id];if(!spell)return '';
   name=spell.name;description=spell.description;meta=[data.patch,spell.cooldownBurn?'冷却 '+spell.cooldownBurn+' 秒':''].filter(Boolean).join(' · ');
  }else if(kind==='augment'){
   if(mode!=='hex'||!isCurrentHexData(data)&&!isReadableHexData(data))return '';
-  const augment=hexAugmentReference(data.augments.find(a=>String(a.id)===String(id)),{patch:data.patch});if(!augment)return '';
+  const augment=hexAugmentReference(augmentById(data.augments,id),{patch:data.patch});if(!augment)return '';
   name=augment.name;description=augment.description;partial=augment.descriptionStatus!=='complete';meta=[data.patch,poolStatus].filter(Boolean).join(' · ');
  }else return '';
  const conflict=sourceConflict?.status==='conflict'?'<p class="game-tooltip-note">两份峡谷来源的触发描述不一致，实际触发待核。</p>':sourceConflict?'<p class="game-tooltip-note">装备来源内容或版本待重新核对，实际触发待核。</p>':'';

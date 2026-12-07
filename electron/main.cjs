@@ -26,8 +26,8 @@ const {createRoomCoordinator}=require('./kernel/room-coordinator.cjs');
 const {projectRendererData}=require('./kernel/data-projection.cjs');
 const preparationLedger=createPreparationLedger();
 const sharedDataFields=new Map();
-function appWindows(){return [win,companion?.getWindow()].filter(w=>w&&!w.isDestroyed());}
-function publishWindows(channel,value,exclude){for(const window of appWindows())if(window.webContents!==exclude)window.webContents.send(channel,value);}
+function appWindows(){return [win,companion?.getWindow()].filter(w=>w&&!w.isDestroyed()&&w.webContents&&!w.webContents.isDestroyed?.());}
+function publishWindows(channel,value,exclude){for(const window of appWindows())if(window.webContents!==exclude)try{window.webContents.send(channel,value);}catch{}}
 const getPresentation=()=>state?.preferences?.presentation;
 function publishHudPresentation(){
  guide?.publish();
@@ -1419,7 +1419,7 @@ async function boot(){
 }
 if(lock)app.whenReady().then(boot).catch(error=>{diagnostic(`startup error ${error.message}`);dialog.showErrorBox('开黑搭子启动失败',error.message);app.quit();});
 app.on('window-all-closed',()=>{if(!tray||quitting)app.quit();});
-app.on('will-quit',()=>{lcuEvents?.disconnect();postgameLifecycle?.dispose();postgame?.destroy();hexScanner?.destroy();mainRelease.cancel();mainPeek.destroy();clearInterval(statusTimer);clearInterval(liveTimer);clearTimeout(dataFeedStartup);clearInterval(dataFeedTimer);roomUsagePublisher?.dispose();windowObserver?.stop();companion?.destroy();guide?.destroy();try{roomService?.leave();}catch{}globalShortcut.unregisterAll();});
+app.on('will-quit',()=>{lcuEvents?.disconnect();postgameLifecycle?.dispose();postgame?.destroy();hexScanner?.destroy();mainRelease.cancel();mainPeek.destroy();clearInterval(statusTimer);clearInterval(liveTimer);clearTimeout(dataFeedStartup);clearInterval(dataFeedTimer);roomUsagePublisher?.dispose();windowObserver?.stop();companion?.destroy();guide?.destroy();try{roomService?.leave();}catch{}try{tray?.destroy?.();}catch{}globalShortcut.unregisterAll();});
 app.on('before-quit',event=>{
  if(cleanupDone||!helper)return;
  event.preventDefault();if(cleaningUp)return;cleaningUp=true;quitting=true;windowObserver?.stop();postgameLifecycle?.dispose();

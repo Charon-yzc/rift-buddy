@@ -87,12 +87,39 @@ function Await-WinRT($op, $resultType) {
   $task.Wait()
   return $task.Result
 }
-$engine = $null
-try {
-  $zh = [Windows.Globalization.Language]::new('zh-Hans-CN')
-  if ([Windows.Media.Ocr.OcrEngine]::IsLanguageSupported($zh)) { $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($zh) }
-} catch {}
-if (-not $engine) { $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages() }
+function New-ChineseOcrEngine {
+  foreach ($tag in @('zh-Hans-CN','zh-CN','zh-Hans','zh-SG','zh-Hant-TW','zh-TW','zh-HK')) {
+    try {
+      $lang = [Windows.Globalization.Language]::new($tag)
+      if ([Windows.Media.Ocr.OcrEngine]::IsLanguageSupported($lang)) {
+        $candidate = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($lang)
+        if ($null -ne $candidate) { return $candidate }
+      }
+    } catch {}
+  }
+  try {
+    $fallback = $null
+    foreach ($lang in [Windows.Media.Ocr.OcrEngine]::AvailableRecognizerLanguages) {
+      if ($null -eq $lang) { continue }
+      $t = [string]$lang.LanguageTag
+      if ($t -match '^(?i)(zh-Hans|zh-CN)') {
+        $candidate = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($lang)
+        if ($null -ne $candidate) { return $candidate }
+      }
+      if ($null -eq $fallback -and $t -match '^(?i)zh($|-)') { $fallback = $lang }
+    }
+    if ($null -ne $fallback) {
+      $candidate = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($fallback)
+      if ($null -ne $candidate) { return $candidate }
+    }
+  } catch {}
+  try {
+    $profile = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+    if ($null -ne $profile -and ([string]$profile.RecognizerLanguage.LanguageTag) -match '^(?i)zh($|-)') { return $profile }
+  } catch {}
+  return $null
+}
+$engine = New-ChineseOcrEngine
 $out = @()
 foreach ($f in $Files) {
   if (-not $engine -or -not (Test-Path -LiteralPath $f)) { $out += ''; continue }
@@ -129,12 +156,39 @@ function Await-WinRT($op, $resultType) {
   $task.Wait()
   return $task.Result
 }
-$engine = $null
-try {
-  $zh = [Windows.Globalization.Language]::new('zh-Hans-CN')
-  if ([Windows.Media.Ocr.OcrEngine]::IsLanguageSupported($zh)) { $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($zh) }
-} catch {}
-if (-not $engine) { try { $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages() } catch {} }
+function New-ChineseOcrEngine {
+  foreach ($tag in @('zh-Hans-CN','zh-CN','zh-Hans','zh-SG','zh-Hant-TW','zh-TW','zh-HK')) {
+    try {
+      $lang = [Windows.Globalization.Language]::new($tag)
+      if ([Windows.Media.Ocr.OcrEngine]::IsLanguageSupported($lang)) {
+        $candidate = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($lang)
+        if ($null -ne $candidate) { return $candidate }
+      }
+    } catch {}
+  }
+  try {
+    $fallback = $null
+    foreach ($lang in [Windows.Media.Ocr.OcrEngine]::AvailableRecognizerLanguages) {
+      if ($null -eq $lang) { continue }
+      $t = [string]$lang.LanguageTag
+      if ($t -match '^(?i)(zh-Hans|zh-CN)') {
+        $candidate = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($lang)
+        if ($null -ne $candidate) { return $candidate }
+      }
+      if ($null -eq $fallback -and $t -match '^(?i)zh($|-)') { $fallback = $lang }
+    }
+    if ($null -ne $fallback) {
+      $candidate = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($fallback)
+      if ($null -ne $candidate) { return $candidate }
+    }
+  } catch {}
+  try {
+    $profile = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+    if ($null -ne $profile -and ([string]$profile.RecognizerLanguage.LanguageTag) -match '^(?i)zh($|-)') { return $profile }
+  } catch {}
+  return $null
+}
+$engine = New-ChineseOcrEngine
 $language = if ($engine) { $engine.RecognizerLanguage.LanguageTag } else { '' }
 [Console]::Out.WriteLine('READY ' + (ConvertTo-Json -InputObject @{engine = ($null -ne $engine); language = $language} -Compress))
 [Console]::Out.Flush()

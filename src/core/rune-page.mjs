@@ -1,13 +1,32 @@
 export const SHARD_ROWS=[[5008,5005,5007],[5008,5010,5001],[5011,5013,5001]];
+const SHARD_SETS=SHARD_ROWS.map(row=>new Set(row));
+const treeIndexes=new WeakMap();
+
+function getTreeIndex(trees){
+ if(!Array.isArray(trees))return null;
+ let cached=treeIndexes.get(trees);
+ if(cached&&cached.length===trees.length&&trees.every((t,i)=>t===cached.refs[i]))return cached.map;
+ const map=new Map();
+ for(const tree of trees){
+  if(!tree||!Array.isArray(tree.slots))continue;
+  const slotSets=tree.slots.map(s=>new Set(Array.isArray(s?.runes)?s.runes.map(r=>r?.id):[]));
+  const firstSlotOf=new Map();
+  for(let i=0;i<slotSets.length;i++)for(const id of slotSets[i])if(!firstSlotOf.has(id))firstSlotOf.set(id,i);
+  map.set(tree.id,{slotSets,firstSlotOf});
+ }
+ treeIndexes.set(trees,{length:trees.length,refs:trees.slice(),map});
+ return map;
+}
 
 export function validateRunePage(page,trees){
  if(!page||!Array.isArray(page.selectedPerkIds)||page.selectedPerkIds.length!==9)return false;
- const primary=trees.find(t=>t.id===page.primaryStyleId),secondary=trees.find(t=>t.id===page.subStyleId);
- if(!primary||!secondary||primary.id===secondary.id)return false;
- const ids=page.selectedPerkIds;
- if(!primary.slots.every((s,i)=>s.runes.some(r=>r.id===ids[i])))return false;
- const a=secondary.slots.findIndex(s=>s.runes.some(r=>r.id===ids[4])),b=secondary.slots.findIndex(s=>s.runes.some(r=>r.id===ids[5]));
- return a>0&&b>0&&a!==b&&SHARD_ROWS.every((allowed,i)=>allowed.includes(ids[i+6]));
+ const index=getTreeIndex(trees);if(!index)return false;
+ const primary=index.get(page.primaryStyleId),secondary=index.get(page.subStyleId);
+ if(!primary||!secondary||page.primaryStyleId===page.subStyleId)return false;
+ const ids=page.selectedPerkIds,pSlots=primary.slotSets;
+ for(let i=0;i<pSlots.length;i++)if(!pSlots[i].has(ids[i]))return false;
+ const a=secondary.firstSlotOf.get(ids[4])??-1,b=secondary.firstSlotOf.get(ids[5])??-1;
+ return a>0&&b>0&&a!==b&&SHARD_SETS[0].has(ids[6])&&SHARD_SETS[1].has(ids[7])&&SHARD_SETS[2].has(ids[8]);
 }
 
 // Storage validates bounded structure without silently replacing a future or

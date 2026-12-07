@@ -18,6 +18,7 @@ import {creativeMemberCombo,validateCreativePlan} from './creative-plan.mjs';
 import {catalogEntryRevision,catalogPlanGroups,catalogPlanCurrent} from './catalog-choice.mjs';
 import {fallbackMemberPlay} from './plan-stages.mjs';
 import {validateRunePage,validateCustomRunePage} from './rune-page.mjs';
+import {championById,championIdMap,runeIndex,runeNameMap} from './client-dictionary.mjs';
 import {validHexPoolRecord,validHexAugmentStats} from './hex-pool-evidence.mjs';
 import {isCurrentHexData,isReadableHexData,HEX_DATA_PENDING} from './hex-data-current.mjs';
 export {validateRunePage} from './rune-page.mjs';
@@ -29,6 +30,10 @@ export function isFreshBuildReference(ref,patch,mode='rift',now=Date.now()){
 }
 const rune = (primary,secondary,ids,shards=[5008,5008,5001])=>({primaryStyleId:primary,subStyleId:secondary,selectedPerkIds:[...ids,...shards]});
 const ENERGY_USERS=new Set('Akali Ambessa Kennen LeeSin Shen Zed'.split(' '));
+const ALL_COMBOS=[...TRIOS,...DUOS];
+const DEFAULT_RUNE_PLAN_LIST=Object.values(RUNE_PLANS);
+const cloneRunePage=page=>({...page,selectedPerkIds:[...page.selectedPerkIds]});
+const cloneTemplate=tmpl=>({...tmpl,items:[...tmpl.items],late:[...tmpl.late],start:[...tmpl.start],runes:cloneRunePage(tmpl.runes)});
 export const SHARDS={5008:'适应之力',5005:'攻击速度',5007:'技能急速',5001:'成长生命值',5010:'移动速度',5011:'生命值',5013:'韧性与减速抗性'};
 export function featuredRuneOptions(options,limit=3){
  const source=options.filter(o=>o.source==='OP.GG'),pool=source.length?source:options,selected=[],keystones=new Set(),families=new Set();
@@ -83,7 +88,7 @@ export function validReference(ref,champion,role,data,{allowOlder=false,opponent
  return !!(ref&&ref.schema===1&&ref.champion===champion.id&&ref.role===role&&usableBuildPatch(ref.patch,data.patch,allowOlder)&&
   (opponent?validOpponentScope(ref,champion,role,opponent,data):ref.scope===undefined&&ref.opponent===undefined)&&
   validBuildSource(ref)&&Array.isArray(ref.core)&&ref.core.length&&
-  ref.core.every(c=>c&&Array.isArray(c.items)&&c.items.length===3&&c.items.every((id,i)=>Number.isSafeInteger(id)&&id>0&&(older||relaxedEquipment||data.items[id]?.maps?.['11']&&!itemConflicts(id,c.items.slice(0,i)))))&&
+  ref.core.every(c=>c&&Array.isArray(c.items)&&c.items.length===3&&c.items.every((id,i)=>Number.isSafeInteger(id)&&id>0&&(older||relaxedEquipment||data.items[id]?.maps?.['11']&&(i===0||!itemConflicts(id,c.items.slice(0,i))))))&&
   validSourceMetadata(ref,data,older)&&validSourceRows(ref.core,data,'11',older||relaxedEquipment)&&validSourceRows(ref.boots,data,'11',older||relaxedEquipment)&&validSourceRows(ref.start,data,'11',older||relaxedEquipment)&&Array.isArray(ref.later)&&ref.later.every(rows=>validSourceRows(rows,data,'11',older||relaxedEquipment))&&(older?storedRunePage(ref.runePage):validateRunePage(ref.runePage,data.runes))&&
   (ref.runeOptions===undefined||Array.isArray(ref.runeOptions)&&ref.runeOptions.length>0&&ref.runeOptions.length<=18&&ref.runeOptions.every(o=>o&&typeof o.id==='string'&&/^[a-z0-9-]{1,150}$/.test(o.id)&&Number.isFinite(o.samples)&&o.samples>=0&&(older?storedRunePage(o.page):validateRunePage(o.page,data.runes))))&&
   validSourceSummonerOptions(ref.sourceSummonerOptions,data,{older})&&
@@ -129,22 +134,65 @@ export function validCurrentHexReference(ref,champion,data){
 // Position eligibility may come from an existing validated source, even when
 // the local mechanism profile has not yet declared that secondary position.
 // Keep evidence from other saved regions for eligibility, not for strength.
+const roleEvidenceCache=new WeakMap();
+const rankedRolesCache=new WeakMap();
 export function buildRoleEvidence(data){
- const champions=new Map(data.champions.map(c=>[c.id,c])),seen=new Set(),result=[];
+ const buildsObj=data.builds||null,sourcesObj=data.buildSources||null;
+ const buildsVals=buildsObj?Object.values(buildsObj):[],sourcesVals=sourcesObj?Object.values(sourcesObj):[];
+ const cached=Array.isArray(data.champions)?roleEvidenceCache.get(data.champions):null;
+ if(cached&&cached.patch===data.patch&&cached.items===data.items&&cached.runes===data.runes&&cached.spells===data.spells&&cached.buildsObj===buildsObj&&cached.sourcesObj===sourcesObj&&cached.buildsVals.length===buildsVals.length&&cached.sourcesVals.length===sourcesVals.length&&buildsVals.every((v,i)=>v===cached.buildsVals[i]&&v?.patch===cached.buildsPatches[i])&&sourcesVals.every((v,i)=>v===cached.sourcesVals[i]&&v?.patch===cached.sourcesPatches[i])){
+  return cached.result.map(entry=>({...entry}));
+ }
+ const champions=championIdMap(data.champions),seen=new Set(),result=[];
  for(const ref of Object.values(collectBuildSources(data))){
   const champion=champions.get(ref.champion),key=ref.champion+':'+ref.role;
   if(!champion||seen.has(key)||!validReferenceForUse(ref,champion,ref.role,data,{allowOlder:true}))continue;
   seen.add(key);result.push({champion:ref.champion,role:ref.role,patch:ref.patch,region:ref.region,tier:ref.tier});
  }
- return result;
+ if(Array.isArray(data.champions)){
+  roleEvidenceCache.set(data.champions,{
+   patch:data.patch,items:data.items,runes:data.runes,spells:data.spells,buildsObj,sourcesObj,
+   buildsVals,buildsPatches:buildsVals.map(v=>v?.patch),
+   sourcesVals,sourcesPatches:sourcesVals.map(v=>v?.patch),
+   result,
+  });
+ }
+ return result.map(entry=>({...entry}));
 }
 // Compare only positions from the currently selected, validated source. A
 // missing/old position is not a zero-sample position and remains a fallback.
 export function rankedClientRoles(data){
- const result={};
+ const selected=normalizeBuildSource(data.buildSource),buildsObj=data.builds||null,vals=buildsObj?Object.values(buildsObj):[];
+ const cached=Array.isArray(data.champions)?rankedRolesCache.get(data.champions):null;
+ if(cached&&cached.patch===data.patch&&cached.region===selected.region&&cached.tier===selected.tier&&cached.items===data.items&&cached.runes===data.runes&&cached.spells===data.spells&&cached.buildsObj===buildsObj&&cached.vals.length===vals.length&&vals.every((v,i)=>v===cached.vals[i]&&v?.roleSamples===cached.samples[i]&&v?.patch===cached.patches[i])){
+  const clone={};
+  for(let i=0;i<cached.entries.length;i++){const [id,roles]=cached.entries[i];clone[id]=[...roles];}
+  return clone;
+ }
+ const champions=championIdMap(data.champions),byChampion=new Map();
+ for(let i=0;i<vals.length;i++){
+  const ref=vals[i];
+  if(!ref||!Number.isSafeInteger(ref.roleSamples)||ref.roleSamples<=0||!sameBuildSource(ref,selected))continue;
+  const champion=champions.get(ref.champion);
+  if(!champion||!validReferenceForUse(ref,champion,ref.role,data))continue;
+  let rows=byChampion.get(champion.id);
+  if(!rows){rows=[];byChampion.set(champion.id,rows);}
+  rows.push(ref);
+ }
+ const result={},entries=[];
  for(const champion of data.champions){
-  const rows=Object.values(data.builds||{}).filter(ref=>ref?.champion===champion.id&&sameBuildSource(ref,normalizeBuildSource(data.buildSource))&&validReferenceForUse(ref,champion,ref.role,data)&&Number.isSafeInteger(ref.roleSamples)&&ref.roleSamples>0);
-  if(rows.length&&rows.every(ref=>ref.region===rows[0].region&&ref.tier===rows[0].tier))result[champion.id]=rows.sort((a,b)=>b.roleSamples-a.roleSamples||a.role.localeCompare(b.role)).map(ref=>ref.role);
+  const rows=byChampion.get(champion.id);
+  if(rows?.length&&rows.every(ref=>ref.region===rows[0].region&&ref.tier===rows[0].tier)){
+   const sorted=rows.sort((a,b)=>b.roleSamples-a.roleSamples||a.role.localeCompare(b.role)).map(ref=>ref.role);
+   result[champion.id]=sorted;
+   entries.push([champion.id,[...sorted]]);
+  }
+ }
+ if(Array.isArray(data.champions)){
+  rankedRolesCache.set(data.champions,{
+   patch:data.patch,region:selected.region,tier:selected.tier,items:data.items,runes:data.runes,spells:data.spells,
+   buildsObj,vals,samples:vals.map(v=>v?.roleSamples),patches:vals.map(v=>v?.patch),entries,
+  });
  }
  return result;
 }
@@ -173,7 +221,7 @@ export function getBuild(champion,role,data,{mode='rift',variant='default',condi
  coreIndex=Number.isInteger(coreIndex)&&coreIndex>=0?coreIndex:0;
  if(!Array.isArray(conditions))conditions=[];
  const p=profile(champion,mode==='hex'?undefined:role);let key=p.build;
- const mechanismRunePage=page=>{const adjusted=structuredClone(page);if(p.manaFree)adjusted.selectedPerkIds=adjusted.selectedPerkIds.map(id=>id===8226?8275:id===8009&&!ENERGY_USERS.has(champion.id)?9111:id);return adjusted;};
+ const mechanismRunePage=page=>{const adjusted=cloneRunePage(page);if(p.manaFree)adjusted.selectedPerkIds=adjusted.selectedPerkIds.map(id=>id===8226?8275:id===8009&&!ENERGY_USERS.has(champion.id)?9111:id);return adjusted;};
  if(champion.id==='Ashe'&&role==='support'&&mode==='rift')key='pokeSupport';
  // Solo-lane Karma/Zilean need an AP route; selected dedicated loadouts still override this base.
  if(['Karma','Zilean'].includes(champion.id)&&role==='mid')key='mage';
@@ -181,7 +229,7 @@ export function getBuild(champion,role,data,{mode='rift',variant='default',condi
  if(variant==='tank')key=role==='support'?'supportTank':'tank';
  const availableLoadoutItem=id=>{const i=data.items[id],base=data.items[i?.specialRecipe],purchase=i?.inStore&&i.gold?.purchasable!==false?i:base;return i?.maps?.['11']&&purchase?.maps?.['11']&&purchase.inStore&&purchase.gold?.purchasable!==false&&!i.requiredAlly&&!purchase.requiredAlly&&(!i.requiredChampion||i.requiredChampion===champion.id)&&(!purchase.requiredChampion||purchase.requiredChampion===champion.id);};
  const creative=mode==='rift'&&creativePlan?.id===comboId?creativeMemberCombo(creativePlan,champion.id,role):null;
- const duo=creative||(mode==='rift'?[...TRIOS,...DUOS].find(d=>d.id===comboId&&comboLoadout(d,champion,role)!==null):null);
+ const duo=creative||(mode==='rift'&&comboId?ALL_COMBOS.find(d=>d.id===comboId&&comboLoadout(d,champion,role)!==null):null);
  const play=creative?(creative.play||fallbackMemberPlay(creative,data,champion.id,role)):duoPlay(duo,data,{champion:champion.id,role});
  if(play){play.currentPatch=data.patch;play.stale=Object.values(play.stages).some(stage=>(stage.patch||play.patch)!==data.patch);}
  const preferred=comboLoadout(duo,champion,role);
@@ -199,7 +247,7 @@ export function getBuild(champion,role,data,{mode='rift',variant='default',condi
  // preserve their original samples and validate each row at display time.
  const scopedRef=scoped&&validReferenceForUse(scoped,champion,role,data,{allowOlder:true,opponent:sourceOpponent})?scoped:null;
  const standardRef=scopedRef||((mode==='rift'?validReferenceForUse(generic,champion,role,data,{allowOlder:true}):validReference(generic,champion,role,data,{allowOlder:true}))?generic:null);
- const referenceLabel=ref=>buildSourceLabel(ref)+(ref?.opponent?' · 对 '+(data.champions.find(c=>c.id===ref.opponent)?.name||ref.opponent)+' 的来源参考':'');
+ const referenceLabel=ref=>buildSourceLabel(ref)+(ref?.opponent?' · 对 '+(championById(data.champions,ref.opponent)?.name||ref.opponent)+' 的来源参考':'');
  const preferredLoadout=availableLoadouts.find(c=>c.id===preferred);
  const historicStatus=reviewedId&&data.catalogInfo?.status?.[reviewedId];
  const unchangedAutomatic=mode==='rift'&&variant==='default'&&coreAuto===true&&!sharedEquipmentBase&&!coreId&&!sourceOpponent&&!laterIds?.length&&(!loadoutId||loadoutId==='auto')&&historicStatus?.historicalCompatible===true&&historicStatus.historicalPatch===data.patch&&(!creative||catalogPlanCurrent(creativePlan,data.catalog,data.catalogInfo?.status,data.patch));
@@ -212,7 +260,7 @@ export function getBuild(champion,role,data,{mode='rift',variant='default',condi
  if(unchangedAutomatic&&preferredLoadout&&config===preferredLoadout)selectionWarnings.push('组合整理于旧版；已审技能来源指纹一致。普通装备效果、任务与视野按当前规则核对；原配置不代表当前版本统计。');
  if(config&&(loadoutId===config.id||automaticOptional)){const unavailable=[...config.late,...(config.early||[])].filter(id=>!availableLoadoutItem(id));if(unavailable.length)selectionWarnings.push(`玩法核心和符文保留；旧的过渡或后期备选 ${unavailable.map(id=>data.items[id]?.name||`#${id}`).join('、')} 当前不可购买，已跳过。${automaticOptional?'该已审技能配合不要求固定装备；':'请核对这些装备是否为配合必要条件，再选择其他装备。'}`);}
  if(creative?.archetype==='shared'&&!config)selectionWarnings.push('当前行动路线没有适用的专用配置，个人准备使用普通位置参考；可在“配置玩法”主动选择，已有个人选择优先保留。');
- if(mode==='rift'&&sourceOpponent&&!scopedRef)selectionWarnings.push(`原对 ${data.champions.find(c=>c.id===sourceOpponent)?.name||sourceOpponent} 的来源参考在当前筛选下暂不可用，保留原选择，暂显示普通同位置配置；可刷新对手参考或恢复普通来源。`);
+ if(mode==='rift'&&sourceOpponent&&!scopedRef)selectionWarnings.push(`原对 ${championById(data.champions,sourceOpponent)?.name||sourceOpponent} 的来源参考在当前筛选下暂不可用，保留原选择，暂显示普通同位置配置；可刷新对手参考或恢复普通来源。`);
  if(currentReferencePreferred)selectionWarnings.push(`原组合配装版本或依赖资料待复核，当前先展示${standardRef?` ${standardRef.patch} 同位置统计参考`:'同位置基础参考'}；组合专用配装可在“配置玩法”主动选择，统计不代表组合适配已经验证。`);
  if(comboId&&!duo)selectionWarnings.push('原组合已移出当前库，或不适用于这个英雄位置；请重新确认玩法。');
  if(duo?.patch&&duo.patch!==data.patch)selectionWarnings.push(`这套组合整理于 ${duo.patch}，当前资料 ${data.patch}；${creative?'旧版配合说明保留，机制待复核':'机制与专用配置待复核'}。`);
@@ -224,14 +272,14 @@ export function getBuild(champion,role,data,{mode='rift',variant='default',condi
  if(requested!=='default'&&!config)selectionWarnings.push('原玩法不适用于当前英雄或位置，已使用通用配置。');
  if(config)key=config.base;
  if(config&&data.catalogInfo?.loadoutStatus?.[config.id]?.stale)selectionWarnings.push('这套专用配置关联的资料已变化，请在资料依赖复核中检查后再使用。');
- const t=structuredClone(templates[key]||templates.mage);
+ const t=cloneTemplate(templates[key]||templates.mage);
  if(p.manaFree&&key==='mage'&&!config){
   t.items=[...templates.apAssassin.items];t.late=[...templates.apAssassin.late];t.name='无蓝耗法术基础方案';
   t.tips='核心按法强与生存机制整理，不购买无法利用的法力上限。按自己技能的实际命中、进入与退出条件使用装备，未验证最优路线。';
  }
  if(champion.id==='Samira'||champion.id==='Nilah'){t.items=[6676,3031,3072];t.late=[3036,3026];t.runes=rune(8000,8100,[8010,9111,9103,8014,8139,8135],[5005,5008,5001]);}
  if(champion.id==='Yasuo'||champion.id==='Yone')t.runes=rune(8000,8400,[8008,9111,9104,8299,8444,8451],[5005,5008,5001]);
- if(config){t.items=[...config.items];t.boots=config.boots;t.late=(loadoutId===config.id||automaticOptional)?config.late.filter(availableLoadoutItem):[...config.late];t.name=config.name;t.tips=configurationText(config,config.why);t.runes=structuredClone(runePlans[config.runes[0]].page);}
+ if(config){t.items=[...config.items];t.boots=config.boots;t.late=(loadoutId===config.id||automaticOptional)?config.late.filter(availableLoadoutItem):[...config.late];t.name=config.name;t.tips=configurationText(config,config.why);t.runes=cloneRunePage(runePlans[config.runes[0]].page);}
  t.runes=mechanismRunePage(t.runes);
  const support=role==='support'&&mode==='rift';
  bottomQuestPlan=bottomQuestPlan===true&&role==='bottom'&&mode==='rift';
@@ -273,7 +321,7 @@ export function getBuild(champion,role,data,{mode='rift',variant='default',condi
  let unavailableCore=[],conflictingCore=[];
  if(ref){
   const core=ref.core[Math.max(0,Math.min(ref.core.length-1,coreIndex))];
-  t.items=[...core.items];if(ref.runePage)t.runes=structuredClone(ref.runePage);t.late=[];
+  t.items=[...core.items];if(ref.runePage)t.runes=cloneRunePage(ref.runePage);t.late=[];
   if(mode==='rift'||hexSourceOnly){const checked=checkCore(core);t.items=checked.items;unavailableCore=checked.unavailable;conflictingCore=checked.conflicting;}
   t.boots=ref.boots[0]?.items?.[0]||null;
   if(ref.start[0]?.items?.length)t.start=[...ref.start[0].items];
@@ -321,7 +369,7 @@ export function getBuild(champion,role,data,{mode='rift',variant='default',condi
  const seen=new Set();const equipment=sequence.map(resolve).filter(i=>{if(!i||seen.has(i.id))return false;seen.add(i.id);return true;});
  const sourceCoreChanged=!!ref&&(unavailableCore.length>0||conflictingCore.length>0||ref.core[coreIndex].items.some(id=>!equipment.some(item=>Number(item.id)===id)));
  const runeOptions=[],runeSeen=new Set();
- const addRune=(option)=>{const page=option.source==='OP.GG'?structuredClone(option.page):mechanismRunePage(option.page);
+ const addRune=(option)=>{const page=option.source==='OP.GG'?cloneRunePage(option.page):mechanismRunePage(option.page);
   if(!validateRunePage(page,data.runes)||runeMechanicIssue(champion.id,page))return;const identity=page.selectedPerkIds.join('-');if(runeSeen.has(identity))return;runeSeen.add(identity);runeOptions.push({...option,page});};
  const addMechanisms=()=>{if(!p.reviewed&&!config)return;const plans=config?.runes?[...config.runes]:champion.id==='DrMundo'&&key==='tank'?(role==='jungle'?['fleet','phase','grasp']:['grasp','phase']):mechanismRuneKeys(key,champion,role);if(config&&champion.id==='DrMundo'&&key==='tank')plans.push('phase');for(const id of plans){
   if(['aftershock','glacial'].includes(id)&&['DrMundo'].includes(champion.id))continue;
@@ -331,18 +379,18 @@ export function getBuild(champion,role,data,{mode='rift',variant='default',condi
   if(!standardRef)return;
   const options=standardRef.runeOptions||[{id:`source-${standardRef.runePage.selectedPerkIds.join('-')}`,samples:standardRef.runeSamples||0,page:standardRef.runePage}];
   if(!options.length)return;
-  const keystones=data.runes.flatMap(tree=>tree.slots[0].runes),plans=Object.values(runePlans);
+  const rIdx=runeIndex(data.runes),plans=runePlans===RUNE_PLANS?DEFAULT_RUNE_PLAN_LIST:Object.values(runePlans);
   const descriptions=new Map(),label=referenceLabel(standardRef);
   for(const option of options){
    const id=option.page.selectedPerkIds[0];
    let description=descriptions.get(id);
    if(!description){
-    const name=keystones.find(r=>r.id===id)?.name||'来源符文';
+    const name=rIdx.keystones.get(id)?.name||'来源符文';
     const explanation=plans.find(plan=>plan.page.selectedPerkIds[0]===id)?.when;
     description={name,when:(explanation?runeText(explanation)+' ':'')+(config?`${label}同英雄同位置参考，未验证适合这套娱乐组合。`:`${label}完整方案；按对线与打法选择。`)};
     descriptions.set(id,description);
    }
-   const secondary=data.runes.find(tree=>tree.id===option.page.subStyleId);
+   const secondary=rIdx.treesById.get(option.page.subStyleId);
    addRune({...option,patch:standardRef.patch,name:`${description.name} · ${secondary?.name||''}`,when:description.when,source:'OP.GG'});
   }
  };
@@ -419,11 +467,11 @@ export function getBuild(champion,role,data,{mode='rift',variant='default',condi
  };
 }
 export function buildAsText(build, champion, data) {
- const runeNames=new Map(data.runes.flatMap(t=>t.slots.flatMap(s=>s.runes.map(r=>[r.id,r.name]))));
+ const runeNames=runeNameMap(data.runes);
  return [
   `${champion.name} · ${build.title} · 资料 ${data.version}`,
   build.combo?`组合：${build.combo.title}；${build.combo.plan}`:'',
-  build.combo?.origin==='creative'?`原分工：${build.combo.creativePlan.ordered.map(m=>(data.champions.find(c=>c.id===m.champion)?.name||m.champion)+' '+m.job).join('；')}\n顺序：${build.combo.steps.join(' → ')}\n行动窗口：${build.combo.window}\n保存资料 ${build.combo.dataVersion}；规则 ${build.combo.rulesVersion}；${build.combo.creativePlan.archetype==='curated'?'原保存的整理套路':'创意机制说明'}，未经对局验证。`:'',
+  build.combo?.origin==='creative'?`原分工：${build.combo.creativePlan.ordered.map(m=>(championById(data.champions,m.champion)?.name||m.champion)+' '+m.job).join('；')}\n顺序：${build.combo.steps.join(' → ')}\n行动窗口：${build.combo.window}\n保存资料 ${build.combo.dataVersion}；规则 ${build.combo.rulesVersion}；${build.combo.creativePlan.archetype==='curated'?'原保存的整理套路':'创意机制说明'}，未经对局验证。`:'',
   build.combo?.play?duoPlayText(build.combo.play):'',
   `出门购买：${build.start.map(i=>i.name).join('、')}`,
   build.granted?.length?`位置任务：${build.granted.map(i=>i.name).join('、')}由峡谷辅助任务自动给予，以客户端正式位置为准。`:'',

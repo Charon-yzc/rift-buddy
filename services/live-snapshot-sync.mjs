@@ -148,8 +148,8 @@ async function writeAsset(directory, name, bytes, file) {
 
 async function removeCacheDirectory(directory) {
   const stat = await fs.lstat(directory).catch(() => null);
-  if (!stat?.isDirectory()) return;
-  for (const name of CACHE_FILES) await fs.unlink(path.join(directory, name)).catch(() => {});
+  if (!stat?.isDirectory() || stat.isSymbolicLink()) return;
+  await Promise.all(CACHE_FILES.map(name => fs.unlink(path.join(directory, name)).catch(() => {})));
   await fs.rmdir(directory).catch(() => {});
 }
 
@@ -157,17 +157,15 @@ async function writeCache(cacheDir, { envelope, manifest, assets, pairs, hexItem
   await fs.mkdir(cacheDir, { recursive: true });
   const directory = await fs.mkdtemp(path.join(cacheDir, 'snapshot-'));
   try {
-    for (const name of ['game', 'hex-builds']) {
-      const file = manifest.files[name];
-      const raw = await unzip(assets[file.sha256], { maxOutputLength: file.rawBytes });
-      await writeAsset(directory, name + '.json', raw, file);
-    }
-    if (pairs) {
-      await writeAsset(directory, 'pair-statistics.json', pairs.raw, pairs.file);
-    }
-    if (hexItems) {
-      await writeAsset(directory, 'hex-items.json', hexItems.raw, hexItems.file);
-    }
+    await Promise.all([
+      ...['game', 'hex-builds'].map(async name => {
+        const file = manifest.files[name];
+        const raw = await unzip(assets[file.sha256], { maxOutputLength: file.rawBytes });
+        await writeAsset(directory, name + '.json', raw, file);
+      }),
+      ...(pairs ? [writeAsset(directory, 'pair-statistics.json', pairs.raw, pairs.file)] : []),
+      ...(hexItems ? [writeAsset(directory, 'hex-items.json', hexItems.raw, hexItems.file)] : []),
+    ]);
     // Publishing this pointer commits the complete snapshot in one rename.
     await atomicJSON(path.join(cacheDir, 'meta.json'), {
       schema: 1, directory: path.basename(directory), release: manifest.release, envelope,

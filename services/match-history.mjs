@@ -32,6 +32,21 @@ const OPERATION_DEADLINE_MS=8000;
 // a session change, bypasses and drops it.
 const LIST_CACHE_MS=60000,LIST_CACHE_MAX=12;
 const USAGE_DISCOVERY_MS=60_000;
+const SERVER_LIST=Object.entries(SGP_SERVERS).map(([id,s])=>({id,name:s.name}));
+const objectJsonBytes=new WeakMap();
+function jsonBytesOf(obj){
+ if(!obj||typeof obj!=='object')return JSON.stringify(obj??null).length*2;
+ let b=objectJsonBytes.get(obj);
+ if(b===undefined){b=JSON.stringify(obj).length*2;objectJsonBytes.set(obj,b);}
+ return b;
+}
+function estimateEntryBytes(entry){
+ let b=objectJsonBytes.get(entry);
+ if(b!==undefined)return b;
+ b=128+(entry.raw?jsonBytesOf(entry.raw):0)+(entry.game?jsonBytesOf(entry.game):0)+(entry.timeline?jsonBytesOf(entry.timeline):0);
+ objectJsonBytes.set(entry,b);
+ return b;
+}
 export function createMatchHistoryService({discover=discoverClient,request=lcuRequest,sgp=sgpRequest,aliases=riotAliasRequest,installPath=()=>'',now=Date.now,operationDeadlineMs=OPERATION_DEADLINE_MS}={}){
  let connection='',epoch=0,running=0,clearGeneration=0,sessionId=crypto.randomBytes(16).toString('hex'),rosterCache=null,gsmCache=null,discovery=null,discoveredAt=0,usageScan=null,usageReplay=null,usageRevision=0,foreground=0;const waiting=[],lowWaiting=[],idleWaiters=[],handles=new Map(),cache=new Map(),cacheBytes=new Map(),tokens=new Map(),listCache=new Map();let totalCacheBytes=0;
  const preferredSource=new Map(),failedSource=new Map();
@@ -84,7 +99,7 @@ export function createMatchHistoryService({discover=discoverClient,request=lcuRe
  }
  async function check(c){if(c.epoch!==epoch||connection!==c.key)fail('账号或客户端会话已变化，请重新加载战绩');let own;try{own=await request(c.auth,'/lol-summoner/v1/current-summoner');}catch{if(c.epoch===epoch)clear();fail('客户端会话已变化，请重新加载战绩');}if(own?.puuid!==c.own.puuid||c.epoch!==epoch||connection!==c.key){if(c.epoch===epoch)clear();fail('账号或客户端会话已变化，请重新加载战绩');}}
  async function checkUsage(c){if(c.epoch!==epoch||connection!==c.key)fail('英雄统计会话已变化，请重新读取');const verified=await context(clearGeneration,true,true);if(c.epoch!==verified.epoch||c.key!==verified.key)fail('英雄统计会话已变化，请重新读取');}
- function put(key,value){const current=cache.get(key);const merged=current?.origin===value.origin?{...current,...value}:value;totalCacheBytes-=cacheBytes.get(key)||0;cache.delete(key);cacheBytes.delete(key);const bytes=JSON.stringify(merged).length*2;if(bytes<=48_000_000){cache.set(key,merged);cacheBytes.set(key,bytes);totalCacheBytes+=bytes;}while(cache.size>128||totalCacheBytes>48_000_000){const oldest=cache.keys().next().value;totalCacheBytes-=cacheBytes.get(oldest)||0;cache.delete(oldest);cacheBytes.delete(oldest);}return merged;}
+ function put(key,value){const current=cache.get(key);const merged=current===value?value:current?.origin===value.origin?{...current,...value}:value;totalCacheBytes-=cacheBytes.get(key)||0;cache.delete(key);cacheBytes.delete(key);const bytes=estimateEntryBytes(merged);if(bytes<=48_000_000){cache.set(key,merged);cacheBytes.set(key,bytes);totalCacheBytes+=bytes;}while(cache.size>128||totalCacheBytes>48_000_000){const oldest=cache.keys().next().value;totalCacheBytes-=cacheBytes.get(oldest)||0;cache.delete(oldest);cacheBytes.delete(oldest);}return merged;}
  function assertSession(c){if(c.epoch!==epoch||c.key!==connection)fail('账号或客户端会话已变化，请重新加载战绩');}
  const completedKey=(c,id)=>`lcu-game:${c.localServer}:${id}`;
  function keepCompleted(c,id,raw){assertSession(c);put(completedKey(c,id),{origin:'lcu',raw,at:now()});}
@@ -299,7 +314,7 @@ export function createMatchHistoryService({discover=discoverClient,request=lcuRe
    for(const game of games)for(const player of game.participants)delete player.publicStats;
   await check(c);if(p.rosterKey&&rosterCache?.key!==p.rosterKey)fail('当前对局已变化，已忽略旧查询');handles.set(handle,t);while(handles.size>48)handles.delete(handles.keys().next().value);
   for(const game of games){t.ids.set(game.id,source);while(t.ids.size>500)t.ids.delete(t.ids.keys().next().value);const key=`${handle}:${game.id}`,current=cache.get(key);put(key,{origin:source,...(current?.origin===source&&current.complete?{}:{game}),at:now()});}
-  const result={handle,session:sessionId,player:t.player,server:t.server,localServer:c.localServer,cross:t.cross,source,notice,start,count,hasMore:entries.length>=count,games,servers:Object.entries(SGP_SERVERS).map(([id,s])=>({id,name:s.name})),receivedAt:now()};
+  const result={handle,session:sessionId,player:t.player,server:t.server,localServer:c.localServer,cross:t.cross,source,notice,start,count,hasMore:entries.length>=count,games,servers:SERVER_LIST,receivedAt:now()};
   listCache.delete(pageKey);listCache.set(pageKey,{at:now(),value:result});
   while(listCache.size>LIST_CACHE_MAX)listCache.delete(listCache.keys().next().value);
   return result;
@@ -326,9 +341,9 @@ export function createMatchHistoryService({discover=discoverClient,request=lcuRe
    const query=text(payload.query);if(!query||query.length>81)fail('请输入游戏名字或完整游戏 ID');
     let results;try{results=await aliases(c.auth,query);}catch{const t=await target(c,payload);results=[{puuid:t.player.puuid,gameName:t.player.name.split('#')[0],tagLine:t.player.name.split('#')[1]||''}];}
     const server=payload.server||c.localServer;if(server&&server!==c.localServer&&!SGP_SERVERS[server])fail('不支持此战绩大区');results=results.filter(p=>validPuuid(p.puuid)).slice(0,50);let players=[];
-    if(SGP_SERVERS[server]){try{const raw=await remote(c,server,'league-session',`/summoner-ledge/v1/regions/${SGP_SERVERS[server].region}/summoners/puuids`,results.map(p=>p.puuid));players=(Array.isArray(raw)?raw:[]).filter(p=>results.some(v=>v.puuid===p.puuid)).map(p=>{const alias=results.find(v=>v.puuid===p.puuid);return {...profile(p),name:alias?.gameName?alias.gameName+(alias.tagLine?'#'+alias.tagLine:''):profile(p).name,server};});}catch(error){if(server!==c.localServer)throw error;}}
+    if(SGP_SERVERS[server]){try{const aliasByPuuid=new Map(results.map(v=>[v.puuid,v]));const raw=await remote(c,server,'league-session',`/summoner-ledge/v1/regions/${SGP_SERVERS[server].region}/summoners/puuids`,results.map(p=>p.puuid));players=(Array.isArray(raw)?raw:[]).filter(p=>aliasByPuuid.has(p.puuid)).map(p=>{const alias=aliasByPuuid.get(p.puuid);return {...profile(p),name:alias?.gameName?alias.gameName+(alias.tagLine?'#'+alias.tagLine:''):profile(p).name,server};});}catch(error){if(server!==c.localServer)throw error;}}
     if(!SGP_SERVERS[server]||!players.length&&server===c.localServer){for(let i=0;i<results.length;i+=3)await Promise.all(results.slice(i,i+3).map(async alias=>{try{const raw=await request(c.auth,'/lol-summoner/v2/summoners/puuid/'+alias.puuid);if(raw?.puuid===alias.puuid)players.push({...profile(raw),name:alias.gameName?alias.gameName+(alias.tagLine?'#'+alias.tagLine:''):profile(raw).name,server});}catch{}}));}
-    await check(c);return {players,servers:Object.entries(SGP_SERVERS).map(([id,s])=>({id,name:s.name}))};
+    await check(c);return {players,servers:SERVER_LIST};
   }
   if(operation==='page')return await page(c,payload);
   const t=handles.get(payload.handle);if(!t||t.epoch!==c.epoch)fail('战绩会话已失效，请重新查询');

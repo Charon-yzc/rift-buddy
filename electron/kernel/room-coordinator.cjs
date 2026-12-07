@@ -294,7 +294,7 @@ function createRoomCoordinator({
    roomPublicShare = roomPublicShare || renamedShare.share;
    if (!roomPublicShare) return;
    try {
-    getRoomUsagePublisher().publish({...roomPublicShare, ...(roomBallot ? {ballot: roomBallot} : {})}, {restoring: true});
+    (getRoomUsagePublisher?.() || roomService).publish({...roomPublicShare, ...(roomBallot ? {ballot: roomBallot} : {})}, {restoring: true});
    } catch (error) {
     roomAutoError = error?.message || '已连接房间，恢复分享失败';
     publishRoomUpdate(decorateRoom(roomService.snapshot()));
@@ -359,7 +359,7 @@ function createRoomCoordinator({
    }
    if (!snapshot || snapshot.mode === 'idle') throw Error('尚未创建或加入房间');
    const {ballot, championUsage, sessionGen, roomId, ...publicShare} = share || {};
-   const result = getRoomUsagePublisher().publish({...publicShare, ...(roomBallot ? {ballot: roomBallot} : {})});
+   const result = (getRoomUsagePublisher?.() || roomService).publish({...publicShare, ...(roomBallot ? {ballot: roomBallot} : {})});
    roomPublicShare = publicShare;
    return decorateRoom(result);
   },
@@ -443,7 +443,7 @@ function createRoomCoordinator({
     }
    }
    const publicShare = roomPublicShare || snapshot.members.find(m => m.self)?.share || {lineup: [], pick: null, mode: 'rift'};
-   const result = getRoomUsagePublisher().publish({...publicShare, ballot});
+   const result = (getRoomUsagePublisher?.() || roomService).publish({...publicShare, ballot});
    roomBallot = ballot;
    return decorateRoom(result);
   },

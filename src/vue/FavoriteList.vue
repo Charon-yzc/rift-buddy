@@ -50,12 +50,13 @@
 </template>
 <script>
 import {favoriteBuildSummary, favoriteTeamSummary} from '../favorites-view.mjs';
-import {clientChampion} from '../core/client-dictionary.mjs';
+import {clientChampion, augmentById} from '../core/client-dictionary.mjs';
 import {ROLES} from '../core/rules.mjs';
 import {hexFavoriteIsCurrent} from '../core/hex-acquisition.mjs';
 import {dateLabel} from '../ui.mjs';
 
 const ROLE_NAMES=new Map(ROLES.map(role=>[role.id,role.name]));
+const summaryCache=new WeakMap();
 // Legacy favorites may share both the saved ID and the creation date. Keep an
 // identity for each surviving record so deleting a duplicate cannot reuse its key.
 const duplicateRows=new WeakMap();
@@ -78,25 +79,32 @@ function favoriteRowKeys(favorites){
   return rowKey;
  });
 }
+function cachedFavoriteSummary(data,f,index){
+ const cached=summaryCache.get(f);
+ if(cached&&cached.version===data?.version&&cached.patch===data?.patch&&cached.champions===data?.champions&&cached.items===data?.items&&cached.runes===data?.runes&&cached.augments===data?.augments&&cached.builds===data?.builds&&cached.hexBuilds===data?.hexBuilds&&cached.catalog===data?.catalog&&cached.catalogStatus===data?.catalogInfo?.status&&cached.imageOverrides===data?.imageOverrides&&cached.index===index){
+  return cached;
+ }
+ const entry={
+  version:data?.version,patch:data?.patch,champions:data?.champions,items:data?.items,runes:data?.runes,augments:data?.augments,
+  builds:data?.builds,hexBuilds:data?.hexBuilds,catalog:data?.catalog,catalogStatus:data?.catalogInfo?.status,imageOverrides:data?.imageOverrides,index,
+  buildSummary:f.type==='build'?favoriteBuildSummary(data,f):'',
+  teamSummary:f.type==='team'?favoriteTeamSummary(data,f,index,{includeConfigurations:false}):'',
+ };
+ summaryCache.set(f,entry);
+ return entry;
+}
 export default {
  props: { favorites: {type: Array, default: () => []}, data: Object },
  data() { return {expandedIds: Object.create(null)}; },
  computed: {
   dataVersion() { return this.data?.version || ''; },
-  augmentById() {
-   const map=new Map();
-   for(const a of this.data?.augments||[]){
-    const id=Number(a?.id);
-    if(Number.isSafeInteger(id)&&id>0&&!map.has(id))map.set(id,a);
-   }
-   return map;
-  },
   rows() {
    const keys=favoriteRowKeys(this.favorites);
-   return this.favorites.flatMap((f,index)=>hexFavoriteIsCurrent(this.data,f)?[{
-    ...f,index,rowKey:keys[index],buildSummary:f.type==='build'?favoriteBuildSummary(this.data,f):'',
-    teamSummary:f.type==='team'?favoriteTeamSummary(this.data,f,index,{includeConfigurations:false}):'',
-   }]:[]);
+   return this.favorites.flatMap((f,index)=>{
+    if(!hexFavoriteIsCurrent(this.data,f))return [];
+    const {buildSummary,teamSummary}=cachedFavoriteSummary(this.data,f,index);
+    return [{...f,index,rowKey:keys[index],buildSummary,teamSummary}];
+   });
   },
  },
  watch: {
@@ -120,7 +128,7 @@ export default {
   heroIds(f) { return (f.type==='team'?(f.slots||[]).filter(s=>s.party).map(s=>s.champion):[f.champion]).filter(Boolean).slice(0,5); },
   hero(id) { return clientChampion(this.data,id); },
   roleName(id) { return ROLE_NAMES.get(id)||''; },
-  augmentText(f) { return (f.augments||[]).map(id=>{const n=Number(id);return (Number.isSafeInteger(n)&&n>0?this.augmentById.get(n)?.name:null)||'旧版强化';}).join(' · '); },
+  augmentText(f) { return (f.augments||[]).map(id=>{const n=Number(id);return (Number.isSafeInteger(n)&&n>0?augmentById(this.data?.augments,n)?.name:null)||'旧版强化';}).join(' · '); },
   dateLabel(v) { return dateLabel(v); },
  },
 };

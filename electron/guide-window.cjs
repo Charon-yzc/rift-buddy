@@ -183,9 +183,9 @@ const micro=createHexMicroWindows({root,getState,setState,getPayload:payload,get
   if(action==='layout'){if(value!=='compact')throw Error('详情窗口已移除');await save({...current,compact:true,ball:false,strip:false,collapsed:false});applyMode();return payload();}
   if(action==='jungle-widget'){await save({...current,jungleWidget:{...current.jungleWidget,enabled:current.jungleWidget?.enabled===false}});if(getState()?.jungleWidget?.enabled===false)jungle.hide();else jungle.show();return payload();}
   if(action==='skill-widget'){await save({...current,skillWidget:{...current.skillWidget,enabled:current.skillWidget?.enabled===false}});if(getState()?.skillWidget?.enabled===false)skill.hide();else skill.show();return payload();}
-  if(action==='focus-skill')return current.selection.mode==='rift'&&current.skillWidget?.enabled!==false&&win.isVisible()&&!passiveDisplay&&!mousePassThrough()&&skill.activate()?payload():false;
+  if(action==='focus-skill')return current.selection.mode==='rift'&&current.skillWidget?.enabled!==false&&win&&!win.isDestroyed()&&win.isVisible()&&!passiveDisplay&&!mousePassThrough()&&skill.activate()?payload():false;
   if(['collapse','ball','strip'].includes(action))throw Error('详情窗口已移除');
-  if(action==='opacity'){if(![0.65,0.85,1].includes(value))throw Error('透明度格式不正确');const result=await save({...current,opacity:value});win.setOpacity(value);return result;}
+  if(action==='opacity'){if(![0.65,0.85,1].includes(value))throw Error('透明度格式不正确');const result=await save({...current,opacity:value});if(win&&!win.isDestroyed())win.setOpacity(value);return result;}
   if(action==='interaction'){await interact();return payload();}
   if(action==='live-advice')return save({...current,liveAdvice:current.liveAdvice===false});
   if(action==='jungle'){

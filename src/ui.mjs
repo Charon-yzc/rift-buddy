@@ -1,6 +1,13 @@
 import {championIcon} from './core/client-dictionary.mjs';
 export const escape = v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-export const gameDescription=v=>String(v??'').replace(/<br\s*\/?>/gi,'\n').replace(/<\/?[a-zA-Z][\w:-]*(?:\s+[^<>]*)?>/g,'').replace(/@[^@]+@/g,'〔动态数值〕');
+const descriptionCache=new Map();
+export const gameDescription=v=>{
+ const raw=String(v??'');
+ if(raw.length<=8000){const hit=descriptionCache.get(raw);if(hit!==undefined)return hit;}
+ const cleaned=raw.replace(/<br\s*\/?>/gi,'\n').replace(/<\/?[a-zA-Z][\w:-]*(?:\s+[^<>]*)?>/g,'').replace(/@[^@]+@/g,'〔动态数值〕');
+ if(raw.length<=8000){if(descriptionCache.size>=512)descriptionCache.delete(descriptionCache.keys().next().value);descriptionCache.set(raw,cleaned);}
+ return cleaned;
+};
 const icons={
  user:'<circle cx="12" cy="8" r="3.5"/><path d="M5 21v-2a7 7 0 0 1 14 0v2"/>',
  folder:'<path d="M3 5h6l2 3h10v12H3V5Z"/>',
@@ -80,3 +87,18 @@ const numberFormats=new Map();
 export const formatNumber=(value,digits=3)=>{let format=numberFormats.get(digits);if(!format)numberFormats.set(digits,format=new Intl.NumberFormat('zh-CN',{maximumFractionDigits:digits}));return format.format(value);};
 const dateFormatter=new Intl.DateTimeFormat('zh-CN',{year:'numeric',month:'2-digit',day:'2-digit'});
 export const dateLabel=v=>{if(!v)return '未知';const d=v instanceof Date?v:new Date(v);return Number.isFinite(d.getTime())?dateFormatter.format(d):'未知';};
+const shortDateTimeFormatter=new Intl.DateTimeFormat('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'});
+const shortDateTimeCache=new Map();
+export const shortDateTimeLabel=(v,missing='时间未读取')=>{
+ if(typeof v==='number'){
+  if(!Number.isFinite(v))return missing;
+  const hit=shortDateTimeCache.get(v);if(hit!==undefined)return hit;
+  const d=new Date(v);if(Number.isNaN(d.getTime()))return missing;
+  const out=shortDateTimeFormatter.format(d);
+  if(shortDateTimeCache.size>=1024)shortDateTimeCache.delete(shortDateTimeCache.keys().next().value);
+  shortDateTimeCache.set(v,out);return out;
+ }
+ if(!v)return missing;
+ const d=v instanceof Date?v:new Date(v);
+ return Number.isFinite(d.getTime())?shortDateTimeFormatter.format(d):missing;
+};

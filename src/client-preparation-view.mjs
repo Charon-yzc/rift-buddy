@@ -1,14 +1,34 @@
 import {createItemSet} from './core/item-sets.mjs';
+import {championById} from './core/client-dictionary.mjs';
 import {escape as e,button} from './ui.mjs';
 import {champSelectGameId} from './core/rune-context.mjs';
 
+const fingerprintCache=new WeakMap();
+const clonePage=page=>({...page,selectedPerkIds:[...page.selectedPerkIds]});
+
+export function clientPreparationFingerprint(data,plan){
+ if(!plan||plan.selection.mode!=='rift'&&!(plan.selection.mode==='hex'&&plan.selection.preselectOnly!==false))return '';
+ const {selection:s,build:b}=plan,champion=championById(data.champions,s.id);
+ if(!champion)return '';
+ if(s.mode==='hex')return JSON.stringify([s.id,'hex','hover-only']);
+ if(!b.runePage)return '';
+ const preserveFlashSlot=!['d','f'].includes(data.flashSlot),comboId=s.comboId||'';
+ const cached=fingerprintCache.get(b);
+ if(cached&&cached.items===data.items&&cached.patch===data.patch&&cached.id===s.id&&cached.role===s.role&&cached.mode===s.mode&&cached.preserveFlashSlot===preserveFlashSlot&&cached.comboId===comboId)return cached.fingerprint;
+ const value={champion:s.id,role:s.role,mode:s.mode,page:b.runePage,summoners:[...b.summoners],preserveFlashSlot,itemSet:createItemSet(champion,b,data)};
+ const fingerprint=JSON.stringify([value,b.skillOrder,b.first,b.priority,comboId]);
+ fingerprintCache.set(b,{items:data.items,patch:data.patch,id:s.id,role:s.role,mode:s.mode,preserveFlashSlot,comboId,fingerprint});
+ return fingerprint;
+}
+
 export function clientPreparationPlan(data,plan){
  if(!plan||plan.selection.mode!=='rift'&&!(plan.selection.mode==='hex'&&plan.selection.preselectOnly!==false))return null;
- const {selection:s,build:b}=plan,champion=data.champions.find(c=>c.id===s.id);
+ const {selection:s,build:b}=plan,champion=championById(data.champions,s.id);
  if(!champion)return null;
  if(s.mode==='hex')return {hexHover:true,value:{champion:s.id,mode:'hex',preselectOnly:true},fingerprint:JSON.stringify([s.id,'hex','hover-only'])};
- if(!plan.build.runePage)return null;
- const value={champion:s.id,role:s.role,mode:s.mode,page:structuredClone(b.runePage),summoners:[...b.summoners],preserveFlashSlot:!['d','f'].includes(data.flashSlot),itemSet:createItemSet(champion,b,data)};
+ if(!b.runePage)return null;
+ const preserveFlashSlot=!['d','f'].includes(data.flashSlot);
+ const value={champion:s.id,role:s.role,mode:s.mode,page:clonePage(b.runePage),summoners:[...b.summoners],preserveFlashSlot,itemSet:createItemSet(champion,b,data)};
  return {value,fingerprint:JSON.stringify([value,b.skillOrder,b.first,b.priority,s.comboId||''])};
 }
 export const preparationGameId=client=>champSelectGameId(client.session,client.game);
@@ -16,7 +36,7 @@ export const clientPreparationKey=(client,prepared)=>JSON.stringify([preparation
 export function clientPreparationControls({data,plan,client,view='build',available=false,pending=false,statuses=new Map()}){
  const prepared=clientPreparationPlan(data,plan);if(!prepared)return '';
  const gameId=preparationGameId(client),own=client.session?.myTeam?.find(p=>p.cellId===client.session.localPlayerCellId);
- const champion=data.champions.find(c=>c.id===plan.selection.id),locked=(client.session?.actions||[]).flat().some(a=>a.type==='pick'&&a.actorCellId===own?.cellId&&a.completed===true);
+ const champion=championById(data.champions,plan.selection.id),locked=(client.session?.actions||[]).flat().some(a=>a.type==='pick'&&a.actorCellId===own?.cellId&&a.completed===true);
  const reason=!available?'客户端配置请在桌面版使用':!client.connected?'连接客户端后，在选人阶段使用':client.phase!=='ChampSelect'?'进入选人阶段后可预选并配置':client.mode?.id!=='rift'?'当前模式暂不支持一键配置':!gameId?'同步客户端以确认本局':locked&&own.championId!==champion.key?'已锁定其他英雄，请查看自己的方案':'';
  const status=statuses.get(clientPreparationKey(client,prepared));
  const labels={hover:'英雄预选',runes:'符文页',spells:'召唤师技能',items:'商店装备集'};

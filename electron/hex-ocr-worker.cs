@@ -21,6 +21,84 @@ internal static class Program
 
     private static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = 8 * 1024 * 1024 };
 
+    private static readonly string[] PreferredChineseTags = new string[]
+    {
+        "zh-Hans-CN",
+        "zh-CN",
+        "zh-Hans",
+        "zh-SG",
+        "zh-Hant-TW",
+        "zh-TW",
+        "zh-HK"
+    };
+
+    private static bool IsChineseLanguageTag(string tag)
+    {
+        if (string.IsNullOrEmpty(tag)) return false;
+        return tag.Equals("zh", StringComparison.OrdinalIgnoreCase)
+            || tag.StartsWith("zh-", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static OcrEngine CreateChineseOcrEngine()
+    {
+        for (int i = 0; i < PreferredChineseTags.Length; i++)
+        {
+            try
+            {
+                var lang = new Language(PreferredChineseTags[i]);
+                if (OcrEngine.IsLanguageSupported(lang))
+                {
+                    var candidate = OcrEngine.TryCreateFromLanguage(lang);
+                    if (candidate != null) return candidate;
+                }
+            }
+            catch { }
+        }
+
+        try
+        {
+            var available = OcrEngine.AvailableRecognizerLanguages;
+            if (available != null)
+            {
+                Language fallbackChinese = null;
+                foreach (var lang in available)
+                {
+                    if (lang == null) continue;
+                    var tag = lang.LanguageTag ?? "";
+                    if (tag.StartsWith("zh-Hans", StringComparison.OrdinalIgnoreCase)
+                        || tag.Equals("zh-CN", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var candidate = OcrEngine.TryCreateFromLanguage(lang);
+                        if (candidate != null) return candidate;
+                    }
+                    if (fallbackChinese == null && IsChineseLanguageTag(tag))
+                    {
+                        fallbackChinese = lang;
+                    }
+                }
+                if (fallbackChinese != null)
+                {
+                    var candidate = OcrEngine.TryCreateFromLanguage(fallbackChinese);
+                    if (candidate != null) return candidate;
+                }
+            }
+        }
+        catch { }
+
+        try
+        {
+            var profileEngine = OcrEngine.TryCreateFromUserProfileLanguages();
+            if (profileEngine != null && profileEngine.RecognizerLanguage != null
+                && IsChineseLanguageTag(profileEngine.RecognizerLanguage.LanguageTag))
+            {
+                return profileEngine;
+            }
+        }
+        catch { }
+
+        return null;
+    }
+
     private static T AwaitOp<T>(IAsyncOperation<T> op)
     {
         using (var gate = new ManualResetEventSlim(false))
@@ -149,26 +227,8 @@ internal static class Program
         var stdin = new StreamReader(Console.OpenStandardInput(StdinBufferSize), new UTF8Encoding(false), false, StdinBufferSize);
         var lineReader = new BoundedLineReader(stdin, StdinBufferSize);
 
-        OcrEngine engine = null;
+        OcrEngine engine = CreateChineseOcrEngine();
         string languageTag = "";
-        try
-        {
-            var zh = new Language("zh-Hans-CN");
-            if (OcrEngine.IsLanguageSupported(zh))
-            {
-                engine = OcrEngine.TryCreateFromLanguage(zh);
-            }
-        }
-        catch { }
-
-        if (engine == null)
-        {
-            try
-            {
-                engine = OcrEngine.TryCreateFromUserProfileLanguages();
-            }
-            catch { }
-        }
 
         if (engine != null)
         {

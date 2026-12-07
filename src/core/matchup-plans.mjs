@@ -2,6 +2,7 @@
 // choices for the player, not observations of positions, cooldowns or win rate.
 import {profile} from './rules.mjs';
 import {rolePlay,genericRolePlay} from './role-plays.mjs';
+import {championById} from './client-dictionary.mjs';
 export const MATCHUP_PLANS_PATCH='16.20';
 export const MATCHUP_PLANS_REVIEWED_AT='2026-10-10';
 const priorities={
@@ -309,7 +310,7 @@ export const MATCHUP_RULES={
 
 export function publicMatchupOpponent(data,ids,targetId){
  if(!targetId||!Array.isArray(ids)||!ids.includes(targetId))return null;
- return data?.champions?.find(c=>c.id===targetId)||null;
+ return championById(data?.champions,targetId)||null;
 }
 export function matchupTargetKey(selection){return [selection?.id,selection?.role,selection?.mode,selection?.comboId||''].join(':');}
 
@@ -347,8 +348,8 @@ function genericMatchupRule(enemy,enemyPlan){
 }
 
 export function matchupPlan({data,champion,role,enemyId,combo=null,focus='teamfight',stage='key',ownPlan=null,enemyPlan=null}={}){
- const own=typeof champion==='string'?data?.champions?.find(c=>c.id===champion):champion;
- const enemy=data?.champions?.find(c=>c.id===enemyId),enemyRule=enemy&&(MATCHUP_RULES[enemy.id]||genericMatchupRule(enemy,enemyPlan));
+ const own=typeof champion==='string'?championById(data?.champions,champion):champion;
+ const enemy=championById(data?.champions,enemyId),enemyRule=enemy&&(MATCHUP_RULES[enemy.id]||genericMatchupRule(enemy,enemyPlan));
  if(!own||!enemy||!enemyRule||!own.mechanics||!enemy.mechanics)return null;
  const pair=OWN_MATCHUP_NOTES[`${own.id}:${role}:${enemy.id}`],rule={...enemyRule,...pair};
  const mechanical=actions[own.id]||(ownPlan?{probe:ownPlan[0],follow:ownPlan[1],start:ownPlan[2]}:defaultActions(role));

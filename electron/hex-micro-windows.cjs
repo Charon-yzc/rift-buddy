@@ -54,12 +54,13 @@ module.exports=function createHexMicroWindows({root,getState,setState,getPayload
  }
  const samePresentation=(a,b)=>a?.theme===b?.theme&&a?.textScale===b?.textScale;
  function paintTooltip(win,content){
+  if(!win||win.isDestroyed()||!content)return Promise.resolve(false);
   if(content.pending)return content.pending;
   const {kind,title,text,source,pointer,serial}=content,e=entries[kind];
-  const current=()=>serial===hoverSerial&&tooltip===win&&!win.isDestroyed()&&active()&&enabled(kind)&&e.requested&&windowVisible(e);
+  const current=()=>serial===hoverSerial&&tooltip===win&&!win.isDestroyed()&&active()&&enabled(kind)&&!!e?.requested&&!!e?.payload&&windowVisible(e);
   content.pending=(async()=>{
    await tooltipLoaded;
-   while(current()){
+   for(let attempt=0;attempt<3&&current();attempt++){
     const presentation=e.payload.presentation;
     const area=getArea(),width=Math.ceil(240*(presentation?.textScale||1));
     const preferredSide=kind==='economy'?'right':'left';
@@ -134,7 +135,7 @@ module.exports=function createHexMicroWindows({root,getState,setState,getPayload
    const show=!suspended&&active()&&enabled(kind)&&e.requested&&next.active;
    if(e.win&&!e.win.isDestroyed()){fit(kind,keepTooltip);if(!show||e.peek.active()){if(tipKind===kind)hideTooltip();hideWindow(e);}}
    e.peek.sync(show);
-   if(keepTooltip&&tipKind===kind&&tipContent)paintTooltip(tooltip,tipContent);
+   if(keepTooltip&&tipKind===kind&&tipContent&&tooltip&&!tooltip.isDestroyed())paintTooltip(tooltip,tipContent);
   }
   syncPointerTimer();
  }

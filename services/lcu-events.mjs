@@ -119,12 +119,14 @@ export class LoopbackWebSocket extends EventEmitter {
 
   close(payload = Buffer.alloc(0)) {
     if (this.#state === 'open') {
+      clearTimeout(this.#timer);
       this.#state = 'closing';
       this.#timer = setTimeout(() => this.#socket.destroy(), 500);
       this.#timer.unref?.();
       this.#socket.end(maskedFrame(0x8, payload));
       this.#socket.destroySoon();
     } else if (this.#state === 'connecting') {
+      clearTimeout(this.#timer);
       this.#state = 'closing';
       this.#socket.destroy();
     }
@@ -132,6 +134,7 @@ export class LoopbackWebSocket extends EventEmitter {
 
   #fail(message) {
     if (this.#state === 'closing' || this.#state === 'closed') return;
+    clearTimeout(this.#timer);
     this.#state = 'closing';
     this.#fragment = null;
     this.#frame = null;
@@ -209,11 +212,9 @@ export class LoopbackWebSocket extends EventEmitter {
       }
 
       if (!fin && opcode !== 0) {
-        this.#fragment = {opcode, data: Buffer.allocUnsafe(this.#limit), length: 0};
+        this.#fragment = {opcode, chunks: [], length: 0};
       }
-      const payload = this.#fragment && !control
-        ? this.#fragment.data.subarray(start, start + size)
-        : Buffer.allocUnsafe(size);
+      const payload = Buffer.allocUnsafe(size);
       this.#frame = {opcode, fin, payload, received: 0};
       this.#headerBytes = 0;
       return offset;
@@ -246,10 +247,11 @@ export class LoopbackWebSocket extends EventEmitter {
     }
     if (opcode === 0xa) return;
     if (this.#fragment) {
+      this.#fragment.chunks.push(payload);
       this.#fragment.length += payload.length;
       if (!fin) return;
-      ({opcode, data: payload} = this.#fragment);
-      payload = payload.subarray(0, this.#fragment.length);
+      opcode = this.#fragment.opcode;
+      payload = this.#fragment.chunks.length === 1 ? this.#fragment.chunks[0] : Buffer.concat(this.#fragment.chunks, this.#fragment.length);
       this.#fragment = null;
     }
     if (opcode === 2) {

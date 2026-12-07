@@ -14,6 +14,7 @@ try{
  report.archiveSha256=await hash();assert.equal(report.archiveSha256,release.archiveSha256,'Packaged interaction ASAR hash mismatch');
  for(const name of ['feedback','selection']){
   const script=path.resolve(`scripts/smoke-${name}-interaction.cjs`),log=path.join(root,`${name}.log`),started=Date.now();
+  await fs.access(script);
   console.log(`PACKAGED INTERACTION ${name}: ${archive}; log ${log}`);
   const child=spawn(electronExecutable(),[script],{cwd:process.cwd(),windowsHide:true,stdio:['ignore','pipe','pipe'],env:{...process.env,RIFT_BUDDY_SMOKE_APP:archive}});
   let output='',timedOut=false,exitCode=null,signal=null;

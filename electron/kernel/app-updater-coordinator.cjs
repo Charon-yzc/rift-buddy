@@ -147,7 +147,11 @@ function createAppUpdaterCoordinator({
      const kept = await updater().pending();
      const validKept =
       kept && compareVersions(kept.version, app.getVersion()) > 0 && (await updater().verify(kept));
-     const paused = await updater().partial?.();
+     const rawPaused = await updater().partial?.();
+     const paused =
+      rawPaused?.release?.version && compareVersions(rawPaused.release.version, app.getVersion()) > 0
+       ? rawPaused
+       : null;
      const cachedVersion =
       validKept && (!paused || compareVersions(kept.version, paused.release.version) >= 0)
        ? kept.version
@@ -191,10 +195,10 @@ function createAppUpdaterCoordinator({
        via: paused.via,
       });
      } else {
-      if (silent && result.status === 'available' && getState().preferences.dismissedAppVersion === result.release.tag) {
+      if (silent && result?.status === 'available' && getState().preferences.dismissedAppVersion === result.release?.tag) {
        publish({phase: 'current', release: result.release, dismissed: true});
       } else {
-       publish({phase: result.status, release: result.release || null});
+       publish({phase: result?.status || 'current', release: result?.release || null});
       }
      }
     } catch (error) {
@@ -267,14 +271,16 @@ function createAppUpdaterCoordinator({
        total: prev.phase === 'paused' && !forceFull ? prev.total : null,
        kind: forceFull ? 'full' : prev.kind,
       });
+      let lastPublishAt = 0, lastPublishBytes = -1, lastPublishVia = null, lastPublishPhase = '';
       record = await updater().download(release, {
        signal: abort.signal,
        forceFull: forceFull || prev.phase === 'paused' && prev.kind === 'full',
        onProgress: p => {
         if (stopMode) return;
         if (p.note === 'mirror-fallback') fellBack = true;
-        publish({
-         phase: p.stage === 'verifying' ? 'verifying' : 'downloading',
+        const nextPhase = p.stage === 'verifying' ? 'verifying' : 'downloading';
+        const nextStatus = {
+         phase: nextPhase,
          release,
          incrementalFailed: false,
          received: p.received,
@@ -282,7 +288,27 @@ function createAppUpdaterCoordinator({
          via: p.via || null,
          kind: p.kind || 'full',
          fallbackNotice: fellBack,
-        });
+        };
+        const now = Date.now();
+        if (
+         nextPhase === 'downloading' &&
+         p.note !== 'mirror-fallback' &&
+         nextStatus.via === lastPublishVia &&
+         nextPhase === lastPublishPhase &&
+         p.received !== p.total &&
+         lastPublishBytes > 0 &&
+         p.received > lastPublishBytes &&
+         now - lastPublishAt < 64 &&
+         p.received - lastPublishBytes < 262144
+        ) {
+         status = nextStatus;
+         return;
+        }
+        lastPublishAt = now;
+        lastPublishBytes = p.received;
+        lastPublishVia = nextStatus.via;
+        lastPublishPhase = nextPhase;
+        publish(nextStatus);
        },
       });
      } catch (error) {
