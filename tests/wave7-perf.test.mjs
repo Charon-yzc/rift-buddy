@@ -5,6 +5,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { createRequire } from 'node:module';
 import { EventEmitter } from 'node:events';
+import { fileURLToPath } from 'node:url';
 
 import { reuseUnchangedData, reuseUnchangedJSON } from '../src/core/content-fingerprint.mjs';
 import { createSlots, recommend } from '../src/core/recommend.mjs';
@@ -22,7 +23,7 @@ import {
   matchHistoryToolsView,
 } from '../src/match-history-tools-view.mjs';
 
-const ROOT = path.resolve(new URL('..', import.meta.url).pathname);
+const ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 
 function createMicroRaceFixture({ tooltipIdleReleaseMs = 30 } = {}) {
   const file = path.join(ROOT, 'electron/hex-micro-windows.cjs');
