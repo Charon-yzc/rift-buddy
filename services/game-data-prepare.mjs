@@ -9,7 +9,8 @@ import {loadAbilities} from './abilities.mjs';
 import {loadCachedAbilitiesFeed} from './abilities-feed.mjs';
 import * as imageCache from './image-cache.mjs';
 import {applyFeedBundle,feedHash} from './data-feed.mjs';
-import {pureGameSnapshot,generationBaseIdentity} from './data-generation.mjs';
+import {pureGameSnapshot,generationBaseIdentity,readManualBase} from './data-generation.mjs';
+export {readManualBase};
 import {readValidatedSnapshot,validSnapshot} from './data.mjs';
 import {validReferenceForUse,validHexReference,compareBuildPatches} from '../src/core/builds.mjs';
 import {validRankingReference,newerRanking} from '../src/core/rankings.mjs';
@@ -33,14 +34,7 @@ export async function readOptionalStatistics(localRoot,next,options){
  return {hexRankings:signed||(derived?local:null),hexRankingsSource:signed?'signed':derived?'local':null,hexItemStats,communityRadar};
 }
 
-export async function readManualBase(root,{includeData=false}={}){
- try{
-  const snapshot=await readValidatedSnapshot(root);
-  if(!snapshot)return null;
-  const {bytes,data:game}=snapshot;
-  return {token:feedHash(bytes),version:game.version,baseHash:generationBaseIdentity(game),...(includeData?{data:game}:{})};
- }catch{return null;}
-}
+
 
 // All derived data and catalog issues are prepared without changing global
 // rules or current references. The owner performs the final phase/context gate.

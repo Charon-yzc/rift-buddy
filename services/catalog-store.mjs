@@ -71,12 +71,16 @@ export async function downloadCatalog(url,{lookup=dns.lookup,request=https.reque
  const u=new URL(url);if(u.hostname==='localhost'||u.hostname.endsWith('.localhost')||u.hostname.endsWith('.local')||u.hash)throw Error('不支持本机或内网组合库地址');
  const resolve=lookup===dns.lookup&&dohRequest===undefined?resolvePublicHost:createPublicResolver({lookup,dohRequest});
  const records=await resolve(u.hostname,{timeout,signal,deniedMessage:'组合库地址不能指向本机、内网或保留地址',timeoutMessage:'解析组合库地址超时'});
- return new Promise((resolve,reject)=>{let bytes=0,parts=[];
+ return new Promise((resolve,reject)=>{let bytes=0,settled=false,response=null,timer=null;const parts=[];
+  const finish=(err,val)=>{if(settled)return;settled=true;clearTimeout(timer);if(err)reject(err);else resolve(val);};
   const req=request(u,{method:'GET',headers:{Accept:'application/json'},signal,lookup:(_host,options,cb)=>options?.all?cb(null,records):cb(null,records[0].address,records[0].family)},res=>{
-   if(res.statusCode!==200){res.resume();reject(Error('组合库服务未返回 JSON 数据（HTTP '+res.statusCode+'）；不跟随跳转'));return;}
-   res.on('data',chunk=>{bytes+=chunk.length;if(bytes>CATALOG_LIMIT){req.destroy(Error('组合库数据超过 '+CATALOG_LIMIT/1_000_000+' MB'));return;}parts.push(chunk);});
-   res.on('error',reject);res.on('end',()=>{try{resolve(JSON.parse(Buffer.concat(parts).toString('utf8')));}catch{reject(Error('组合库下载内容不是有效 JSON'));}});
-  });const timer=setTimeout(()=>req.destroy(Error('组合库下载超时，继续使用本地库')),timeout);req.on('error',reject);req.on('close',()=>clearTimeout(timer));req.end();
+   response=res;
+   if(res.statusCode!==200){res.resume();finish(Error('组合库服务未返回 JSON 数据（HTTP '+res.statusCode+'）；不跟随跳转'));return;}
+   res.on('data',chunk=>{if(settled)return;bytes+=chunk.length;if(bytes>CATALOG_LIMIT){const err=Error('组合库数据超过 '+CATALOG_LIMIT/1_000_000+' MB');finish(err);res.destroy?.();req.destroy(err);return;}parts.push(chunk);});
+   res.on('error',err=>finish(err));res.on('aborted',()=>finish(Error('组合库下载已中断')));
+   res.on('end',()=>{if(settled)return;try{finish(null,JSON.parse(Buffer.concat(parts).toString('utf8')));}catch{finish(Error('组合库下载内容不是有效 JSON'));}});
+   res.on('close',()=>finish(Error('组合库下载已中断')));
+  });timer=setTimeout(()=>{const err=Error('组合库下载超时，继续使用本地库');finish(err);response?.destroy?.();req.destroy(err);},timeout);req.on('error',err=>finish(err));req.on('close',()=>clearTimeout(timer));req.end();
  });
 }
 

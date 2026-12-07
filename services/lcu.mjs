@@ -97,20 +97,24 @@ export function lcuRequest(auth,route,method='GET',body,{signal}={}) {
    else if(transport&&route==='/lol-gameflow/v1/gameflow-phase'&&!(responseStatus>=400))error.transport=true;
    return error;
   };
+  let settled=false;
+  const finish=(err,val)=>{if(settled)return;settled=true;if(err)reject(err);else resolve(val);};
   const request=https.request({hostname:'127.0.0.1',port:auth.port,path:route,method,agent:lcuAgent,...(signal?{signal}:{}),
    // The League client exposes a self-signed loopback certificate. This exception is scoped to this socket only.
    rejectUnauthorized:false,auth:`riot:${auth.password}`,timeout:4500,
    headers:{Accept:'application/json',...(payload?{'Content-Type':'application/json','Content-Length':Buffer.byteLength(payload)}:{})}},res=>{
     const chunks=[];let size=0;responseStatus=res.statusCode;
-    res.on('error',()=>reject(cancelled()?signal.reason:readError('客户端读取已中断',true)));
-    res.on('data',chunk=>{if(cancelled()){reject(signal.reason);return;}size+=chunk.length;if(size>2_000_000){reject(readError('客户端响应过大'));request.destroy();return;}chunks.push(chunk);});
-    res.on('end',()=>{if(cancelled()){reject(signal.reason);return;}const raw=Buffer.concat(chunks).toString('utf8');let value;try{value=raw?JSON.parse(raw):null;}catch{return reject(readError('客户端返回格式异常'));}
-     if(res.statusCode>=400){const error=new Error(res.statusCode===404?'当前没有可读取的选人信息':res.statusCode===401?'客户端连接已变化，请重新连接':`客户端暂未接受操作（${res.statusCode}）`);error.status=res.statusCode;return reject(error);}
-     resolve(value);
+    res.on('error',()=>finish(cancelled()?signal.reason:readError('客户端读取已中断',true)));
+    res.on('aborted',()=>finish(cancelled()?signal.reason:readError('客户端读取已中断',true)));
+    res.on('data',chunk=>{if(settled)return;if(cancelled()){finish(signal.reason);return;}size+=chunk.length;if(size>2_000_000){finish(readError('客户端响应过大'));res.destroy?.();request.destroy();return;}chunks.push(chunk);});
+    res.on('end',()=>{if(settled)return;if(cancelled()){finish(signal.reason);return;}const raw=Buffer.concat(chunks).toString('utf8');let value;try{value=raw?JSON.parse(raw):null;}catch{return finish(readError('客户端返回格式异常'));}
+     if(res.statusCode>=400){const error=new Error(res.statusCode===404?'当前没有可读取的选人信息':res.statusCode===401?'客户端连接已变化，请重新连接':`客户端暂未接受操作（${res.statusCode}）`);error.status=res.statusCode;return finish(error);}
+     finish(null,value);
     });
+    res.on('close',()=>finish(cancelled()?signal.reason:readError('客户端读取已中断',true)));
    });
   request.on('timeout',()=>request.destroy(new Error('客户端连接超时')));
-  request.on('error',()=>reject(cancelled()?signal.reason:readError('未能连接客户端，请确认游戏已登录到大厅',true)));
+  request.on('error',()=>finish(cancelled()?signal.reason:readError('未能连接客户端，请确认游戏已登录到大厅',true)));
   if(payload)request.write(payload);request.end();
  }).catch(error=>{
   if(cancelled()&&error===signal.reason)throw error;

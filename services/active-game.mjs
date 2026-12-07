@@ -2,8 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import {readValidatedSnapshot,selectNewestSnapshot} from './data.mjs';
 import {createDataGenerationCache} from './data-generation-cache.mjs';
-import {generationBaseIdentity,pureGameSnapshot} from './data-generation.mjs';
-import {readManualBase} from './game-data-prepare.mjs';
+import {generationBaseIdentity,pureGameSnapshot,readManualBase} from './data-generation.mjs';
 
 // The privileged helper uses the same accepted/manual base as the UI, never a
 // downloaded pending generation. A requested content identity also prevents a

@@ -25,7 +25,7 @@ function reportRegions(){
  const viewport=augs?.getBoundingClientRect();
  const rows=controls.map(el=>{
   const {x,y,width,height,bottom}=el.getBoundingClientRect();
-  if(!el.hasAttribute('data-remove-id'))return {x,y,width,height};
+  if(!viewport||!el.hasAttribute('data-remove-id'))return {x,y,width,height};
   const top=Math.max(y,viewport.top);
   return {x,y:top,width,height:Math.min(bottom,viewport.bottom)-top};
  }).filter(row=>row.height>0);
@@ -69,6 +69,7 @@ function updateAugment(a){
   row.key=key;
   row.el.className=`hud-aug ${rarityCls(a.rarity)}`;
   row.el.title=a.name;
+  if(row.image.style)row.image.style.visibility='';
   row.image.src=src;
   row.name.textContent=a.name;
   row.tier.className=`hud-aug-tier ${tierCls(a.tier)}`;
@@ -140,6 +141,13 @@ function render(value){
  }
  scheduleRegions();
 }
+
+root.addEventListener('error',event=>{
+ const img=event.target;
+ if(img?.tagName!=='IMG')return;
+ if(img.dataset.fallback){const url=img.dataset.fallback;delete img.dataset.fallback;img.src=url;return;}
+ if(img.style)img.style.visibility='hidden';
+},true);
 
 root.addEventListener('click',event=>{
  const remove=event.target.closest('[data-remove-id]');

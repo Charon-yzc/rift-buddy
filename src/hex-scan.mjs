@@ -41,7 +41,8 @@ function stats(card,ownedCount){
 }
 
 function cardNote(card){
- const conflict=card.conflicts[0],synergy=card.synergies[0];
+ const conflicts=Array.isArray(card.conflicts)?card.conflicts:[],synergies=Array.isArray(card.synergies)?card.synergies:[];
+ const conflict=conflicts[0],synergy=synergies[0];
  if(conflict){
   const ultimate=conflict.includes('终极技能');
   const warning=ultimate?(card.id===1004?'禁用大招 R':'大招 R 已禁用'):'机制冲突';
@@ -96,7 +97,8 @@ function render(value){
   const refreshedClass=refreshed.has(index)?' is-refreshed':'';
   if(!card)return `<article class="scan-card hud-surface${refreshedClass}"><p class="scan-note">识别中…</p></article>`;
 
-  const conflict=card.conflicts.length>0,tier=conflict?'C':card.tier;
+  const conflicts=Array.isArray(card.conflicts)?card.conflicts:[];
+  const conflict=conflicts.length>0,rawTier=tierLabels[card.tier]?card.tier:'—',tier=conflict?'C':rawTier;
   const tierLabel=conflict?'冲突':card.recommended&&tier==='S'?'首选':tierLabels[tier];
   const cardClass=conflict?' is-conflict':card.recommended?' is-best':'';
   return `<article class="scan-card hud-surface${cardClass}${refreshedClass}">
@@ -116,6 +118,13 @@ function render(value){
  root.innerHTML=`<div class="scan-wrap">${alert}${body}</div>`;
  reportRegions();
 }
+
+root.addEventListener('error',event=>{
+ const img=event.target;
+ if(img?.tagName!=='IMG')return;
+ if(img.dataset.fallback){const url=img.dataset.fallback;delete img.dataset.fallback;img.src=url;return;}
+ if(img.style)img.style.visibility='hidden';
+},true);
 
 root.addEventListener('click',event=>{
  const button=event.target.closest('[data-pick-id]');

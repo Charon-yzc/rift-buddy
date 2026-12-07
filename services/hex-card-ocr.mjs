@@ -7,8 +7,23 @@ import {promisify} from 'node:util';
 
 const execFileAsync=promisify(execFile);
 const MAX_OCR_PNG_BYTES=16*1024*1024;
+const MAX_OCR_PIXELS=16*1024*1024;
 const MAX_OCR_STDOUT_BUFFER=256*1024;
 const inFlightBuilds=new Map();
+
+// Fast fixed-point ITU-R BT.601 BGRA -> 8-bit grayscale conversion (29 + 150 + 77 = 256).
+// Eliminates synchronous main-thread zlib PNG encoding and WIC PNG decoding on native frames.
+export function bgraToGray8(bgraBuffer,width,height){
+ if(!Buffer.isBuffer(bgraBuffer)&&!(bgraBuffer instanceof Uint8Array))return null;
+ if(!Number.isInteger(width)||!Number.isInteger(height)||width<=0||height<=0)return null;
+ const pixels=width*height;
+ if(pixels<=0||pixels>MAX_OCR_PIXELS||bgraBuffer.length!==pixels*4)return null;
+ const gray=Buffer.allocUnsafe(pixels);
+ for(let i=0,p=0;i<pixels;i++,p+=4){
+  gray[i]=(bgraBuffer[p]*29+bgraBuffer[p+1]*150+bgraBuffer[p+2]*77+128)>>8;
+ }
+ return gray;
+}
 
 export async function buildHexOcrWorker(directory,source=path.resolve('electron/hex-ocr-worker.cs')){
  const key=`${path.resolve(directory)}::${path.resolve(source)}`;
@@ -192,7 +207,7 @@ while ($true) {
 export function createPersistentOcrWorker({root=null,executable=null,preferNative=Boolean(root||executable)}={}){
  let proc=null,dir=null,frameSeq=0,readyPromise=null,pending=null,disposed=false;
  let generation=0,requestQueue=Promise.resolve(),finishStartup=null;
- let nativeMode=false,nativeExecutable=null,nativeDisabled=false,lastOcrStatus='idle',engineMeta={engine:null,language:''};
+ let nativeMode=false,nativeExecutable=null,nativeDisabled=false,lastOcrStatus='idle',engineMeta={engine:null,language:'',gray8:false};
 
  function failPending(err){
   if(!pending)return;
@@ -230,7 +245,7 @@ export function createPersistentOcrWorker({root=null,executable=null,preferNativ
   const bin=await resolveNativeExecutable();
   if(disposed||gen!==generation)return false;
 
-  engineMeta={engine:null,language:''};
+  engineMeta={engine:null,language:'',gray8:false};
   lastOcrStatus='unavailable';
   let command,args;
   if(bin){
@@ -311,7 +326,7 @@ export function createPersistentOcrWorker({root=null,executable=null,preferNativ
       if(line.startsWith('READY ')){
        try{
         const meta=JSON.parse(line.slice(6));
-        engineMeta={engine:meta.engine===true,language:String(meta.language||'')};
+        engineMeta={engine:meta.engine===true,language:String(meta.language||''),gray8:meta.gray8===true};
        }catch{}
       }
       done(true);
@@ -369,6 +384,28 @@ export function createPersistentOcrWorker({root=null,executable=null,preferNativ
   return run;
  }
 
+ function dispatchPayloadLine(child,payloadLine,timeoutMs){
+  return new Promise(resolve=>{
+   const req={resolve,reject:()=>resolve({status:lastOcrStatus,rows:[]}),timer:null};
+   req.timer=setTimeout(()=>{
+    if(pending!==req)return;
+    pending=null;
+    lastOcrStatus='timeout';
+    if(proc===child){
+     try{child.kill();}catch{}
+     proc=null;readyPromise=null;
+    }
+    resolve({status:lastOcrStatus,rows:[]});
+   },timeoutMs);
+   req.timer.unref?.();
+   pending=req;
+   try{child.stdin.write(payloadLine);}catch{
+    clearTimeout(req.timer);pending=null;
+    lastOcrStatus='unavailable';resolve({status:lastOcrStatus,rows:[]});
+   }
+  });
+ }
+
  function recognizeFrame(pngBuffer,{timeoutMs=1800}={}){
   const gen=generation;
   const exec=async()=>{
@@ -378,7 +415,7 @@ export function createPersistentOcrWorker({root=null,executable=null,preferNativ
    }
    const ok=await ensureStarted();
    if(!ok||gen!==generation||!proc||proc.killed)return {status:lastOcrStatus,rows:[]};
-   if(engineMeta.engine===false)return {status:'no_language_pack',rows:[]};
+   if(engineMeta.engine===false){lastOcrStatus='no_language_pack';return {status:lastOcrStatus,rows:[]};}
    const child=proc;
    let payloadLine;
    if(nativeMode){
@@ -390,25 +427,26 @@ export function createPersistentOcrWorker({root=null,executable=null,preferNativ
     if(proc!==child||gen!==generation)return {status:'unavailable',rows:[]};
     payloadLine=imgFile+'\n';
    }
-   return new Promise(resolve=>{
-    const req={resolve,reject:()=>resolve({status:lastOcrStatus,rows:[]}),timer:null};
-    req.timer=setTimeout(()=>{
-     if(pending!==req)return;
-     pending=null;
-     lastOcrStatus='timeout';
-     if(proc===child){
-      try{child.kill();}catch{}
-      proc=null;readyPromise=null;
-     }
-     resolve({status:lastOcrStatus,rows:[]});
-    },timeoutMs);
-    req.timer.unref?.();
-    pending=req;
-    try{child.stdin.write(payloadLine);}catch{
-     clearTimeout(req.timer);pending=null;
-     lastOcrStatus='unavailable';resolve({status:lastOcrStatus,rows:[]});
-    }
-   });
+   return dispatchPayloadLine(child,payloadLine,timeoutMs);
+  };
+  const run=requestQueue.then(exec,exec);
+  requestQueue=run.catch(()=>{});
+  return run;
+ }
+
+ function recognizeGray8(grayBuffer,width,height,{timeoutMs=1800}={}){
+  const gen=generation;
+  const exec=async()=>{
+   if(disposed||gen!==generation||process.platform!=='win32')return {status:'unavailable',rows:[]};
+   const pixels=Number.isInteger(width)&&Number.isInteger(height)&&width>0&&height>0?width*height:0;
+   if(!Buffer.isBuffer(grayBuffer)||!pixels||pixels>MAX_OCR_PIXELS||grayBuffer.length!==pixels||grayBuffer.length>MAX_OCR_PNG_BYTES){
+    lastOcrStatus='decode_error';return {status:lastOcrStatus,rows:[]};
+   }
+   const ok=await ensureStarted();
+   if(!ok||gen!==generation||!proc||proc.killed)return {status:lastOcrStatus,rows:[]};
+   if(engineMeta.engine===false){lastOcrStatus='no_language_pack';return {status:lastOcrStatus,rows:[]};}
+   if(!nativeMode||!engineMeta.gray8)return {status:'unavailable',rows:[]};
+   return dispatchPayloadLine(proc,`GRAY8:${width}:${height}:${grayBuffer.toString('base64')}\n`,timeoutMs);
   };
   const run=requestQueue.then(exec,exec);
   requestQueue=run.catch(()=>{});
@@ -451,10 +489,12 @@ export function createPersistentOcrWorker({root=null,executable=null,preferNativ
 
  return {
   recognizeFrame,
+  recognizeGray8,
   recognizeLines,
   warmup,
   isReady:()=>!!(proc&&!proc.killed),
   isNative:()=>nativeMode,
+  supportsGray8:()=>Boolean(nativeMode&&engineMeta.gray8),
   lastStatus:()=>lastOcrStatus,
   engineInfo:()=>({...engineMeta}),
   stop,

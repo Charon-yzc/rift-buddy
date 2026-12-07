@@ -7,6 +7,56 @@ import {pathToFileURL} from 'node:url';
 export const excludedServicePattern=/^\/?services\/(?:[^/]+\/)*(?:[^/]+-publish|server-[^/]+-collector|server-data-[^/]+|video-transcript|subtitle-llm-extractor|community-collectors|live-snapshot-sync)\.mjs$/;
 export const isExcludedServiceFile=name=>excludedServicePattern.test(name.replaceAll('\\','/'));
 
+const relativeImportPattern=/(?:\bfrom\s*|\bimport\s*(?:\(\s*)?|\brequire\(\s*)['"](\.\.?\/[^'"]+)['"]/g;
+
+async function resolveExistingModule(basePath){
+ for(const ext of ['','.mjs','.cjs','.js','.json']){
+  const candidate=basePath+ext;
+  try{if((await fs.stat(candidate)).isFile())return candidate;}catch{}
+ }
+ return null;
+}
+
+// Compute the exact transitive runtime file & ancestor-directory closure reachable from
+// electron/client-helper-entry.mjs inside resources/connection/, pruning ~4.4 MB of
+// UI-only recommendation/Hex route catalogs while preserving every helper capability.
+export async function collectHelperBundlePaths(projectRoot=path.resolve('.')){
+ const root=path.resolve(projectRoot);
+ const entry=path.join(root,'electron/client-helper-entry.mjs');
+ try{
+  if(!(await fs.stat(entry)).isFile())return null;
+ }catch{
+  return null;
+ }
+ const files=new Set(),visited=new Set(),queue=[entry];
+ while(queue.length){
+  const current=queue.shift();
+  const rel=path.relative(root,current).replaceAll('\\','/');
+  if(visited.has(rel)||isExcludedServiceFile(rel))continue;
+  visited.add(rel);
+  if(rel.startsWith('services/')||rel.startsWith('src/core/'))files.add(rel);
+  if(!/\.[mc]?js$/.test(rel))continue;
+  const source=await fs.readFile(current,'utf8');
+  for(const match of source.matchAll(relativeImportPattern)){
+   const target=await resolveExistingModule(path.resolve(path.dirname(current),match[1]));
+   if(!target)continue;
+   const targetRel=path.relative(root,target).replaceAll('\\','/');
+   if(!visited.has(targetRel)&&!isExcludedServiceFile(targetRel))queue.push(target);
+  }
+ }
+ const pathsWithDirs=new Set(files);
+ for(const file of files){
+  let dir=path.posix.dirname(file);
+  while(dir&&dir!=='.'){
+   pathsWithDirs.add(dir);
+   const next=path.posix.dirname(dir);
+   if(next===dir)break;
+   dir=next;
+  }
+ }
+ return {files,pathsWithDirs};
+}
+
 export function assertBundledScript(name,source){
  if (/[a-z]:[\\/]+users[\\/]+/i.test(source))throw Error(`Personal Windows path in packaged script: ${name}`);
  if (/['"`]\.\.[\\/]+(?:\.\.[\\/]+)*scripts[\\/]+/.test(source))throw Error(`Reference to excluded scripts directory in packaged script: ${name}`);
@@ -40,7 +90,9 @@ for(const name of expected){
  if(!entryNames.has(name.replaceAll('\\','/'))||!asar.extractFile(file,path.normalize(name)).equals(await fs.readFile(name)))mismatch.push(name);
 }
 const connectionRoot=path.join(release.directory,'resources/connection');
-const helperFiles=['electron/client-helper-entry.mjs','data/game.json',...(await Promise.all(['services','src/core'].map(walk))).flat()].filter(name=>!isExcludedServiceFile(name));
+const helperClosure=await collectHelperBundlePaths('.');
+const helperModules=helperClosure?[...helperClosure.files]:(await Promise.all(['services','src/core'].map(walk))).flat();
+const helperFiles=['electron/client-helper-entry.mjs','data/game.json',...helperModules].filter(name=>!isExcludedServiceFile(name));
 const helperMismatch=[];
 for(const name of helperFiles){const bundled=await fs.readFile(path.join(connectionRoot,name)).catch(()=>null);if(!bundled?.equals(await fs.readFile(name)))helperMismatch.push(name);}
 const helperRuntime=await fs.readFile(path.join(connectionRoot,'node.exe')).catch(()=>null);

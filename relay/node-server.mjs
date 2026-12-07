@@ -11,17 +11,25 @@ export function createRelayServer(){
  const rooms=new Map();
  const server=createServer((req,res)=>{
   if(req.method!=='GET'&&req.method!=='HEAD'){res.writeHead(405,{Allow:'GET, HEAD'});res.end();return;}
-  if(req.url==='/healthz'){res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(RELAY_HEALTH));return;}
-  res.writeHead(req.url==='/'?200:404,{'Content-Type':'text/plain; charset=utf-8'});res.end(req.url==='/'?'rift-buddy room relay\n':'not found');
+  const head=req.method==='HEAD';
+  if(req.url==='/healthz'){res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(head?undefined:JSON.stringify(RELAY_HEALTH));return;}
+  res.writeHead(req.url==='/'?200:404,{'Content-Type':'text/plain; charset=utf-8'});res.end(head?undefined:(req.url==='/'?'rift-buddy room relay\n':'not found'));
  });
  server.headersTimeout=10000;server.requestTimeout=15000;server.keepAliveTimeout=5000;server.maxConnections=300;
  const wss=new WebSocketServer({noServer:true,maxPayload:MAX_FRAME,perMessageDeflate:false});
- const joined=(state,except)=>[...state.peers].filter(peer=>peer!==except&&peer.nick&&!peer.closed);
+ const isOpen=peer=>!peer.closed&&(peer.ws.readyState===undefined||peer.ws.readyState===WebSocket.OPEN);
+ const joined=(state,except)=>[...state.peers].filter(peer=>peer!==except&&peer.nick&&isOpen(peer));
  const remove=peer=>{
   if(peer.removed)return;peer.removed=true;peer.closed=true;clearTimeout(peer.timer);
   peer.state.peers.delete(peer);
-  if(peer.nick){const leave=relayLeave(peer.nick,peer.memberId);if(leave)fanout(peer.state,peer,JSON.stringify(leave));}
-  if(!joined(peer.state).length)peer.state.pinHash=undefined;
+  const active=joined(peer.state,peer);
+  // Mirror Worker parity: a late close on a superseded socket must not evict
+  // a replacement connection that already joined under the same nickname.
+  if(peer.nick&&!active.some(other=>other.nick===peer.nick)){
+   const leave=relayLeave(peer.nick,peer.memberId);
+   if(leave)for(const other of active)send(other,JSON.stringify(leave));
+  }
+  if(peer.nick&&!active.length)peer.state.pinHash=undefined;
   if(!peer.state.peers.size)rooms.delete(peer.room);
  };
  const close=(peer,code,reason)=>{
@@ -30,13 +38,13 @@ export function createRelayServer(){
   const timer=setTimeout(()=>peer.ws.terminate(),1000);timer.unref();peer.ws.once('close',()=>clearTimeout(timer));
  };
  const send=(peer,text)=>{
-  if(peer.closed||peer.ws.readyState!==WebSocket.OPEN)return;
+  if(!isOpen(peer))return;
   if(peer.ws.bufferedAmount+Buffer.byteLength(text)>MAX_FRAME*8){close(peer,4009,'Slow receiver');return;}
   peer.ws.send(text,error=>{if(error)close(peer,4009,'Send failed');});
  };
  function fanout(state,except,text){for(const peer of joined(state,except))send(peer,text);}
  const message=(peer,bytes,isBinary)=>{
-  if(peer.closed)return;
+  if(!isOpen(peer))return;
   if(isBinary){close(peer,4009,'Text only');return;}
   const budget=takeRelayBudget(peer.budget,bytes.length);
   if(!budget){close(peer,4009,'Message limit');return;}peer.budget=budget;
@@ -53,7 +61,20 @@ export function createRelayServer(){
    if(hello.packedStates!==PACKED_STATES_VERSION&&active.some(other=>other.large)){close(peer,4010,'Update required for complete plans');return;}
    peer.state.pinHash=hello.pinHash;peer.nick=hello.nick;peer.memberId=hello.memberId||null;clearTimeout(peer.timer);peer.packedStates=hello.packedStates===PACKED_STATES_VERSION?PACKED_STATES_VERSION:0;peer.large=false;
    send(peer,JSON.stringify(relayWelcome(peer.room,active.map(other=>({nick:other.nick,memberId:other.memberId,packedStates:other.packedStates})))));
-   fanout(peer.state,peer,JSON.stringify(relayJoin(peer.nick,peer.packedStates,peer.memberId)));return;
+   // Mirror Worker parity: retire closing attachments only after hello passes
+   // PIN/room validation, emitting leave to open peers before the new join.
+   const handledNicks=new Set(active.map(other=>other.nick));
+   for(const stale of [...peer.state.peers]){
+    if(stale===peer||!stale.nick||isOpen(stale)||stale.removed)continue;
+    stale.removed=true;stale.closed=true;clearTimeout(stale.timer);peer.state.peers.delete(stale);
+    if(handledNicks.has(stale.nick))continue;
+    handledNicks.add(stale.nick);
+    const leave=relayLeave(stale.nick,stale.memberId);
+    if(leave)for(const other of active)send(other,JSON.stringify(leave));
+   }
+   const join=JSON.stringify(relayJoin(peer.nick,peer.packedStates,peer.memberId));
+   for(const other of active)send(other,join);
+   return;
   }
   if(frame?.kind==='state'){
    const clean=sanitizeRelayStateFrame(frame,peer.nick,peer.memberId);
@@ -70,7 +91,12 @@ export function createRelayServer(){
   const reject=status=>{socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);};
   const match=/^\/room\/(\d{6})$/.exec(req.url||'');
   if(!match){reject('404 Not Found');return;}
-  const room=match[1],existing=rooms.get(room);
+  const room=match[1];let existing=rooms.get(room);
+  if((existing?.peers.size||0)>=MAX_SOCKETS){
+   const silent=[...existing.peers].find(p=>!p.nick&&isOpen(p))||[...existing.peers].find(p=>!p.nick&&!p.closed);
+   if(silent)close(silent,4005,'Evicted silent connection');
+   existing=rooms.get(room);
+  }
   if(wss.clients.size>=256||(!existing&&rooms.size>=128)||(existing?.peers.size||0)>=MAX_SOCKETS){reject('503 Service Unavailable');return;}
   wss.handleUpgrade(req,socket,head,ws=>{
    const state=rooms.get(room)||{peers:new Set(),pinHash:undefined};rooms.set(room,state);

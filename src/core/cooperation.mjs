@@ -11,27 +11,30 @@ import {createCompositionMechanics} from './composition-mechanics.mjs';
 
 export const COOPERATION_PATCH='16.20';
 export const COOPERATION_REVIEWED_AT='2026-10-09';
-const pairKey=(a,b)=>[a,b].sort().join(':');
+const pairKey=(a,b)=>a<b?a+':'+b:b+':'+a;
 const key=m=>m.role+':'+m.champion;
 const roleOrder={top:0,jungle:1,mid:2,bottom:3,support:4};
 const slowSetup={Ashe:'普攻或 W 的减速',Trundle:'E 柱子附近的减速',Karma:'Q 的减速',Lux:'Q 的禁锢',Morgana:'Q 的禁锢',Zyra:'E 的禁锢'};
+const CONCUSSIVE_BUILDS=new Set(['crit','onhit','meleeCrit','fighter','jhin','ezreal','senna']);
+const RANGE_BUILDS=new Set(['crit','onhit','jhin','ezreal','senna']);
+const PIX_BUILDS=new Set(['crit','onhit','meleeCrit','jhin','ezreal']);
 // These are conditional interactions, not inferred match results. A family
 // expands only to reviewed allies with the required role function or range.
 // Skill conditions were checked against Riot 16.20.1 champion tooltips.
 const FAMILIES=[
- {id:'frost',owner:'Sejuani',name:'近战叠霜',tempo:'early',accept:(c,p)=>c.stats?.attackrange<=250&&(p.sustain||['fighter','meleeCrit'].includes(p.build)),
+ {id:'frost',owner:'Sejuani',name:'近战叠霜',tempo:'early',accept:(c,p)=>c.stats?.attackrange<=250&&(p.sustain||p.build==='fighter'||p.build==='meleeCrit'),
   step:n=>`瑟庄妮与${n}靠近同一目标，近战普攻配合 W 叠霜，再由瑟庄妮 E 眩晕；后续控制错开。`,
   condition:'瑟庄妮 E、W 已学会且可用，双方能在附近安全普攻同一目标，并实际达到四层。',
   failure:'远程普攻不替瑟庄妮叠霜；距离断开或目标无法继续攻击时，停止为凑层数追击。'},
- {id:'concussive',owner:'Braum',name:'震荡普攻接力',tempo:'protect',accept:(_c,p)=>p.sustain&&['crit','onhit','meleeCrit','fighter','jhin','ezreal','senna'].includes(p.build),
+ {id:'concussive',owner:'Braum',name:'震荡普攻接力',tempo:'protect',accept:(_c,p)=>p.sustain&&CONCUSSIVE_BUILDS.has(p.build),
   step:n=>`布隆先用普攻或 Q 给目标挂第一层，${n}再用安全普攻接力，达到四层才眩晕。`,
   condition:'布隆先实际命中，搭档随后能安全普攻同一目标；目标的被动免叠层期已经结束。',
   failure:'未挂第一层或目标仍处于免叠层期时没有这段控制；不要把普通技能伤害当普攻层数。'},
- {id:'range',owner:'Milio',name:'射程与保护',tempo:'protect',accept:(c,p)=>c.stats?.attackrange>250&&p.sustain&&['crit','onhit','jhin','ezreal','senna'].includes(p.build),
+ {id:'range',owner:'Milio',name:'射程与保护',tempo:'protect',accept:(c,p)=>c.stats?.attackrange>250&&p.sustain&&RANGE_BUILDS.has(p.build),
   step:n=>`米利欧 W 跟随${n}，搭档在范围内利用额外射程持续普攻，E 留给反击时的护盾和移动。`,
   condition:'米利欧 W 已学会且可用，搭档留在篝火有效范围内，并有安全普攻路线。',
   failure:'离开篝火或被迫失去攻击距离就无法兑现；多出的射程不等于能够无视突进。'},
- {id:'pix',owner:'Lulu',name:'普攻增益与保排',tempo:'protect',accept:(_c,p)=>p.sustain&&['crit','onhit','meleeCrit','jhin','ezreal'].includes(p.build),
+ {id:'pix',owner:'Lulu',name:'普攻增益与保排',tempo:'protect',accept:(_c,p)=>p.sustain&&PIX_BUILDS.has(p.build),
   step:n=>`璐璐用 E 把皮克斯交给${n}，安全输出时再给友军 W 攻速；R 留在实际被进场的位置反打。`,
   condition:'璐璐 E、W 已学会且可用，搭档能持续安全普攻；R 的反打要等技能已学会。',
   failure:'给友军 W 就失去同次对敌变形；皮克斯弹体可被其他单位挡住，保护用完先退出。'},
@@ -52,36 +55,52 @@ const FAMILIES=[
   condition:'艾翁 E 已学会且可用，受盾队友在爆开时靠近目标，且有安全退出路线。',
   failure:'目标离开爆开范围就没有这段减速；不要为了引爆追进危险位置，Q 命中也不要求全员强行冲入。'},
 ];
+const FAMILY_OWNERS=new Set(FAMILIES.map(f=>f.owner));
 
 export function createCooperationGraph(champions,{links=CROSS_SYNERGIES,patch=RULES_PATCH,currentPatch=champions[0]?.combatStatsSource?.patch,reviewedAt=RULES_VERSION,cacheLimit=Infinity}={}){
  const byId=new Map(champions.map(c=>[c.id,c])),legacy=new Map(),cache=new Map(),profiles=new Map(),pairs=new Map(COOPERATION_PAIRS.map(row=>[pairKey(row[0],row[1]),row]));
  let cachedPairs=0;
- for(const [a,b,text] of links)if(byId.has(a)&&byId.has(b))legacy.set(pairKey(a,b),{id:'catalog:'+pairKey(a,b),family:'catalog',name:'已整理两两联动',a,b,step:text,condition:'双方实际具备对应技能与接近条件后再衔接。',failure:'原说明没有确认当前技能可用或对手站位；关键技能落空就停止强接。',patch,reviewedAt,current:false,tempo:'teamfight',sourceUrls:[]});
+ for(const [a,b,text] of links)if(byId.has(a)&&byId.has(b)){
+  const pk=pairKey(a,b);
+  legacy.set(pk,{id:'catalog:'+pk,family:'catalog',name:'已整理两两联动',a,b,step:text,condition:'双方实际具备对应技能与接近条件后再衔接。',failure:'原说明没有确认当前技能可用或对手站位；关键技能落空就停止强接。',patch,reviewedAt,current:false,tempo:'teamfight',sourceUrls:[]});
+ }
  const reviews=new Map(),isCurrent=id=>{if(!reviews.has(id))reviews.set(id,mechanicReview(byId.get(id),currentPatch));return reviews.get(id)==='current';};
- const prof=m=>{const k=key(m);if(!profiles.has(k)){const value=profile(byId.get(m.champion),m.role);profiles.set(k,{...value,reviewed:value.reviewed&&isCurrent(m.champion),reviewState:reviews.get(m.champion)});}return profiles.get(k);};
+ const prof=m=>{const k=key(m);let p=profiles.get(k);if(p===undefined){const value=profile(byId.get(m.champion),m.role);p={...value,reviewed:value.reviewed&&isCurrent(m.champion),reviewState:reviews.get(m.champion)};profiles.set(k,p);}return p;};
  const edge=(a,b)=>{
-  const ak=key(a),bk=key(b),known=cache.get(ak);if(known?.has(bk))return known.get(bk);
+  const ak=key(a),bk=key(b),known=cache.get(ak);if(known!==undefined&&known.has(bk))return known.get(bk);
   if(a.champion===b.champion||!byId.has(a.champion)||!byId.has(b.champion))return null;
   // An undirected lookup must not let its first caller choose the saved
   // family/third-member anchor. Authored a->b skill direction stays intact.
-  if((roleOrder[a.role]??5)>(roleOrder[b.role]??5)||(roleOrder[a.role]??5)===(roleOrder[b.role]??5)&&key(a)>key(b))[a,b]=[b,a];
+  const ra=roleOrder[a.role]??5,rb=roleOrder[b.role]??5;
+  let ca=ak,cb=bk;
+  if(ra>rb||ra===rb&&ca>cb){const tmp=a;a=b;b=tmp;}
   let found=null;
-  const reviewedPair=pairs.get(pairKey(a.champion,b.champion));
+  const pk=pairKey(a.champion,b.champion);
+  const reviewedPair=pairs.get(pk);
   if(reviewedPair&&prof(a).reviewed&&prof(b).reviewed){
    const [first,second,name,step,condition,failure,tempo,control]=reviewedPair;
-   found={id:'pair:'+pairKey(first,second),family:'pair:'+pairKey(first,second),name,a:first,b:second,step,condition,failure,tempo,control,current:true,patch:COOPERATION_PATCH,reviewedAt:reviewedPair[9]||COOPERATION_REVIEWED_AT,alreadyLinked:legacy.has(pairKey(first,second)),sourceUrls:[first,second].map(id=>`https://ddragon.leagueoflegends.com/cdn/16.20.1/data/en_US/champion/${id}.json`)};
+   const rpk=pairKey(first,second);
+   found={id:'pair:'+rpk,family:'pair:'+rpk,name,a:first,b:second,step,condition,failure,tempo,control,current:true,patch:COOPERATION_PATCH,reviewedAt:reviewedPair[9]||COOPERATION_REVIEWED_AT,alreadyLinked:legacy.has(rpk),sourceUrls:[first,second].map(id=>`https://ddragon.leagueoflegends.com/cdn/16.20.1/data/en_US/champion/${id}.json`)};
   }
-  for(const family of FAMILIES){
-   if(found)break;
-   const owner=[a,b].find(m=>m.champion===family.owner),ally=owner===a?b:a;
-   if(!owner||!prof(owner).reviewed||!prof(ally).reviewed||!family.accept(byId.get(ally.champion),prof(ally)))continue;
-   const c=byId.get(ally.champion);found={id:family.id+':'+pairKey(a.champion,b.champion),family:family.id,name:family.name,a:a.champion,b:b.champion,step:family.step(c.name,c),condition:family.condition,failure:family.failure,patch:COOPERATION_PATCH,reviewedAt:COOPERATION_REVIEWED_AT,current:true,tempo:family.tempo,alreadyLinked:legacy.has(pairKey(a.champion,b.champion)),sourceUrls:[family.owner,ally.champion].map(id=>`https://ddragon.leagueoflegends.com/cdn/16.20.1/data/en_US/champion/${id}.json`)};break;
+  if(!found&&(FAMILY_OWNERS.has(a.champion)||FAMILY_OWNERS.has(b.champion))){
+   for(let i=0;i<FAMILIES.length;i++){
+    const family=FAMILIES[i];
+    const owner=a.champion===family.owner?a:b.champion===family.owner?b:null;
+    if(!owner)continue;
+    const ally=owner===a?b:a;
+    if(!prof(owner).reviewed||!prof(ally).reviewed||!family.accept(byId.get(ally.champion),prof(ally)))continue;
+    const c=byId.get(ally.champion);
+    found={id:family.id+':'+pk,family:family.id,name:family.name,a:a.champion,b:b.champion,step:family.step(c.name,c),condition:family.condition,failure:family.failure,patch:COOPERATION_PATCH,reviewedAt:COOPERATION_REVIEWED_AT,current:true,tempo:family.tempo,alreadyLinked:legacy.has(pk),sourceUrls:[family.owner,ally.champion].map(id=>`https://ddragon.leagueoflegends.com/cdn/16.20.1/data/en_US/champion/${id}.json`)};
+    break;
+   }
   }
-  found||=legacy.get(pairKey(a.champion,b.champion))||null;
+  found||=legacy.get(pk)||null;
   // Cache both directions before canonicalization on the next lookup. Search
   // revisits the same role/hero pairs; keep this cache inside this one graph.
   if(cachedPairs>=cacheLimit){cache.clear();cachedPairs=0;}
-  if(!cache.has(ak))cache.set(ak,new Map());if(!cache.has(bk))cache.set(bk,new Map());cache.get(ak).set(bk,found);cache.get(bk).set(ak,found);cachedPairs++;return found;
+  let mapA=cache.get(ak);if(!mapA){mapA=new Map();cache.set(ak,mapA);}
+  let mapB=cache.get(bk);if(!mapB){mapB=new Map();cache.set(bk,mapB);}
+  mapA.set(bk,found);mapB.set(ak,found);cachedPairs++;return found;
  };
  const skills=createSkillCooperation(byId,{isCurrent,cacheLimit}),fitCache=new Map(),mechanics=createCompositionMechanics(byId,currentPatch);
  return {edge,profile:prof,byId,currentPatch,skills,mechanics,fitCache,clearCaches(){cache.clear();cachedPairs=0;profiles.clear();reviews.clear();skills.clearCache();mechanics.clear();fitCache.clear();}};

@@ -52,16 +52,48 @@ const ARCHETYPES=[
 ];
 const JOB_LABEL={engage:'确认留人条件',aoe:'范围覆盖',sustain:'安全持续输出',poke:'远程消耗',peel:'保护反打',frontline:'前排接应',burst:'短轮次切入'};
 
+const sort2=(a,b)=>a<b?a+'|'+b:b+'|'+a;
+function sort3(a,b,c){
+ if(a>b){const t=a;a=b;b=t;}
+ if(b>c){const t=b;b=c;c=t;}
+ if(a>b){const t=a;a=b;b=t;}
+ return a+'|'+b+'|'+c;
+}
+
 function trioTraits(profiles,champions){
- const t={frontline:0,engage:0,peel:0,sustain:0,poke:0,aoe:0,ad:0,ap:0,burst:0,difficulty:0};
- for(const p of profiles){
-  for(const k of ['frontline','engage','peel','sustain','poke','aoe'])if(p[k])t[k]++;
+ const t={frontline:0,engage:0,peel:0,sustain:0,poke:0,aoe:0,ad:0,ap:0,burst:0,difficulty:0,reviewedControl:0};
+ for(let i=0;i<profiles.length;i++){
+  const p=profiles[i];
+  if(p.frontline)t.frontline++;
+  if(p.engage)t.engage++;
+  if(p.peel)t.peel++;
+  if(p.sustain)t.sustain++;
+  if(p.poke)t.poke++;
+  if(p.aoe)t.aoe++;
   if(BURST_BUILDS.has(p.build))t.burst++;
   t.ad+=p.damageWeights.ad;t.ap+=p.damageWeights.ap;t.difficulty+=Number.isFinite(p.difficulty)?p.difficulty:5;
  }
  t.difficulty/=profiles.length||1;
- t.reviewedControl=champions.filter(c=>COOPERATION_SKILLS[c.id]?.[3]).length;
+ for(let i=0;i<champions.length;i++)if(COOPERATION_SKILLS[champions[i].id]?.[3])t.reviewedControl++;
  return t;
+}
+
+function trioTraits3(p0,p1,p2,c0,c1,c2){
+ const frontline=(p0.frontline?1:0)+(p1.frontline?1:0)+(p2.frontline?1:0);
+ const engage=(p0.engage?1:0)+(p1.engage?1:0)+(p2.engage?1:0);
+ const peel=(p0.peel?1:0)+(p1.peel?1:0)+(p2.peel?1:0);
+ const sustain=(p0.sustain?1:0)+(p1.sustain?1:0)+(p2.sustain?1:0);
+ const poke=(p0.poke?1:0)+(p1.poke?1:0)+(p2.poke?1:0);
+ const aoe=(p0.aoe?1:0)+(p1.aoe?1:0)+(p2.aoe?1:0);
+ const burst=(BURST_BUILDS.has(p0.build)?1:0)+(BURST_BUILDS.has(p1.build)?1:0)+(BURST_BUILDS.has(p2.build)?1:0);
+ const ad=p0.damageWeights.ad+p1.damageWeights.ad+p2.damageWeights.ad;
+ const ap=p0.damageWeights.ap+p1.damageWeights.ap+p2.damageWeights.ap;
+ const d0=Number.isFinite(p0.difficulty)?p0.difficulty:5;
+ const d1=Number.isFinite(p1.difficulty)?p1.difficulty:5;
+ const d2=Number.isFinite(p2.difficulty)?p2.difficulty:5;
+ const difficulty=(d0+d1+d2)/3;
+ const reviewedControl=(COOPERATION_SKILLS[c0.id]?.[3]?1:0)+(COOPERATION_SKILLS[c1.id]?.[3]?1:0)+(COOPERATION_SKILLS[c2.id]?.[3]?1:0);
+ return {frontline,engage,peel,sustain,poke,aoe,ad,ap,burst,difficulty,reviewedControl};
 }
 
 function orderMembers(members,profiles,order){
@@ -101,26 +133,41 @@ export function generateCreativeTrios({targets,candidateSets,champions,patch,sty
  const curatedChampions=new Set([...TRIOS.flatMap(t=>t.members.map(m=>m.champion)),...DUOS.flatMap(d=>comboMembers(d).map(m=>m.champion))]);
  const diffCap=style==='wild'?8:7;
  const best=new Map();
- const keyOf=ids=>ids.slice().sort().join('|');
- for(const [a,b,c] of cartesian(pools)){
-  if(new Set([a.id,b.id,c.id]).size!==3)continue;
-  const roles=targets;
-  const profiles=[a,b,c].map((champ,i)=>prof(champ.id,roles[i]));
-  const t=trioTraits(profiles,[a,b,c]);
-  if(t.difficulty>diffCap)continue;
-  const sig=roles.map((role,i)=>`${role}:${[a,b,c][i].id}`).sort().join('|');
-  if(curatedTrioSets.has(sig))continue;
-  const members=roles.map((role,i)=>`${role}:${[a,b,c][i].id}`);
-  if([[0,1],[0,2],[1,2]].some(([i,j])=>curatedDuoSets.has([members[i],members[j]].sort().join('|'))))continue;
-  for(const arch of ARCHETYPES){
-   if(!arch.need(t))continue;
-   if(t.ad<arch.floor.ad||t.ap<arch.floor.ap)continue;
-   const novelty=[a,b,c].filter(champ=>!curatedChampions.has(champ.id)).length;
-   const score=arch.fit(t)+novelty;
-   const cur=best.get(arch.id);
-   const tiebreak=keyOf([a.id,b.id,c.id]);
-   if(!cur||score>cur.score||(score===cur.score&&tiebreak<cur.tiebreak)){
-    best.set(arch.id,{arch,t,profiles,roles,champs:[a,b,c],score,tiebreak,novelty});
+ const [r0,r1,r2]=targets;
+ const [pool0,pool1,pool2]=pools;
+ for(let i0=0;i0<pool0.length;i0++){
+  const a=pool0[i0],p0=prof(a.id,r0),m0=r0+':'+a.id,nov0=curatedChampions.has(a.id)?0:1;
+  for(let i1=0;i1<pool1.length;i1++){
+   const b=pool1[i1];
+   if(b.id===a.id)continue;
+   const m1=r1+':'+b.id;
+   if(curatedDuoSets.has(sort2(m0,m1)))continue;
+   const p1=prof(b.id,r1),nov1=nov0+(curatedChampions.has(b.id)?0:1);
+   for(let i2=0;i2<pool2.length;i2++){
+    const c=pool2[i2];
+    if(c.id===a.id||c.id===b.id)continue;
+    const m2=r2+':'+c.id;
+    if(curatedDuoSets.has(sort2(m0,m2))||curatedDuoSets.has(sort2(m1,m2)))continue;
+    if(curatedTrioSets.has(sort3(m0,m1,m2)))continue;
+    const p2=prof(c.id,r2);
+    const t=trioTraits3(p0,p1,p2,a,b,c);
+    if(t.difficulty>diffCap)continue;
+    const novelty=nov1+(curatedChampions.has(c.id)?0:1);
+    let tiebreak=null;
+    for(let ai=0;ai<ARCHETYPES.length;ai++){
+     const arch=ARCHETYPES[ai];
+     if(!arch.need(t))continue;
+     if(t.ad<arch.floor.ad||t.ap<arch.floor.ap)continue;
+     const score=arch.fit(t)+novelty;
+     const cur=best.get(arch.id);
+     if(!cur||score>cur.score){
+      tiebreak??=sort3(a.id,b.id,c.id);
+      best.set(arch.id,{arch,t,profiles:[p0,p1,p2],roles:targets,champs:[a,b,c],score,tiebreak,novelty});
+     }else if(score===cur.score){
+      tiebreak??=sort3(a.id,b.id,c.id);
+      if(tiebreak<cur.tiebreak)best.set(arch.id,{arch,t,profiles:[p0,p1,p2],roles:targets,champs:[a,b,c],score,tiebreak,novelty});
+     }
+    }
    }
   }
  }
@@ -143,7 +190,7 @@ export function createCreativeTrioLookup({targets,candidateSets,champions,patch,
   const members=targets.map(role=>slots.find(slot=>slot.role===role)),heroes=members.map(member=>byId.get(member?.champion));
   if(heroes.some((hero,i)=>!hero||!allowed[i].has(hero.id))||new Set(heroes.map(hero=>hero.id)).size!==3)return null;
   const keys=members.map(member=>member.role+':'+member.champion);
-  if(trios.has([...keys].sort().join('|'))||[[0,1],[0,2],[1,2]].some(([a,b])=>duos.has([keys[a],keys[b]].sort().join('|'))))return null;
+  if(trios.has(sort3(keys[0],keys[1],keys[2]))||duos.has(sort2(keys[0],keys[1]))||duos.has(sort2(keys[0],keys[2]))||duos.has(sort2(keys[1],keys[2])))return null;
   for(let i=0;i<heroes.length;i++){
    const hero=heroes[i];if(!reviews.has(hero.id))reviews.set(hero.id,mechanicReview(hero,patch));
    if(reviews.get(hero.id)!=='current'||!conventionalRole(hero,targets[i],profiles))return null;
@@ -154,12 +201,6 @@ export function createCreativeTrioLookup({targets,candidateSets,champions,patch,
   const choices=ARCHETYPES.filter(arch=>arch.need(traits)&&traits.ad>=arch.floor.ad&&traits.ap>=arch.floor.ap).map(arch=>({arch,score:arch.fit(traits)+novelty})).sort((a,b)=>b.score-a.score||a.arch.id.localeCompare(b.arch.id));
   const best=choices[0];return best?buildDescriptor({...best,t:traits,profiles:prof,roles:targets,champs:heroes},byId):null;
  };
-}
-
-function cartesian([a,b,c]){
- const out=[];
- for(const x of a)for(const y of b)for(const z of c)out.push([x,y,z]);
- return out;
 }
 
 function buildDescriptor({arch,t,profiles,roles,champs,score},byId){

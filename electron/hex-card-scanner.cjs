@@ -495,12 +495,24 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getL
    const sx=cropW/Math.max(1,rSize.width),sy=cropH/Math.max(1,rSize.height);
    let rawLines=[];
    try{
-    if(ocrWorker.recognizeFrame){
-     const frame=await ocrWorker.recognizeFrame(resized.toPNG());
-     rawLines=frame.rows;ocrStatus=frame.status;
-    }else{
-     rawLines=await ocrWorker.recognizeLines(resized.toPNG());
-     ocrStatus=rawLines.length?'ok':'empty';
+    let usedGray8=false;
+    if(ocrWorker.supportsGray8?.()&&ocrWorker.recognizeGray8&&ocr?.bgraToGray8&&typeof resized.toBitmap==='function'){
+     const gray=ocr.bgraToGray8(resized.toBitmap(),rSize.width,rSize.height);
+     if(gray){
+      const frame=await ocrWorker.recognizeGray8(gray,rSize.width,rSize.height);
+      if(frame.status!=='unavailable'&&frame.status!=='decode_error'){
+       rawLines=frame.rows;ocrStatus=frame.status;usedGray8=true;
+      }
+     }
+    }
+    if(!usedGray8){
+     if(ocrWorker.recognizeFrame){
+      const frame=await ocrWorker.recognizeFrame(resized.toPNG());
+      rawLines=frame.rows;ocrStatus=frame.status;
+     }else{
+      rawLines=await ocrWorker.recognizeLines(resized.toPNG());
+      ocrStatus=rawLines.length?'ok':'empty';
+     }
     }
    }catch{ocrStatus='unavailable';}
    const mappedLines=rawLines.map(l=>({

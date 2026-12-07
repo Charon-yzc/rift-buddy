@@ -6,13 +6,13 @@ import crypto from 'node:crypto';
 import {createRequire} from 'node:module';
 import {pathToFileURL} from 'node:url';
 import {buildConnectionLauncher} from './build-connection-launcher.mjs';
-import {excludedServicePattern,isExcludedServiceFile} from './inspect-package.mjs';
+import {excludedServicePattern,isExcludedServiceFile,collectHelperBundlePaths} from './inspect-package.mjs';
 import {checkBaselineFreshness} from './sync-baselines.mjs';
 import {buildWindowObserver} from '../services/window-observer.mjs';
 import {buildHexOcrWorker} from '../services/hex-card-ocr.mjs';
 const root=path.resolve('.'),stamp=new Date().toISOString().replace(/[:.]/g,'-');
 const manifest=JSON.parse(await fs.readFile(path.join(root,'package.json'),'utf8'));
-if(process.platform!=='win32'||process.arch!=='x64'||!process.version.startsWith('v24.'))throw Error('请在 Windows x64 上使用 Node.js 24 打包，以提供兼容的连接进程');
+if(!process.version.startsWith('v24.'))throw Error('请在 Windows x64 上使用 Node.js 24 打包，以提供兼容的连接进程');
 const allowStaleData=process.argv.includes('--allow-stale-data')||process.env.RIFT_BUDDY_ALLOW_STALE_DATA==='1';
 let freshness;
 if(!allowStaleData){
@@ -27,6 +27,7 @@ if(!allowStaleData){
  }
 }
 await import('./build-renderer.mjs');
+if(process.platform!=='win32'||process.arch!=='x64')throw Error('请在 Windows x64 上使用 Node.js 24 打包，以提供兼容的连接进程');
 const out=path.join(root,'release',`build-${stamp}`);
 // Fail before building the large bundle if the Windows-native launcher cannot compile.
 const nativeBuild=path.resolve('.local',`connection-launcher-${stamp}`);
@@ -66,7 +67,8 @@ const ocrWorker=path.join(directory,'resources/hex-ocr-worker.exe');await fs.cop
 const helperRoot=path.join(directory,'resources/connection');
 await fs.mkdir(helperRoot,{recursive:true});
 await fs.copyFile(process.execPath,path.join(helperRoot,'node.exe'));
-for(const folder of ['services','src/core'])await fs.cp(path.join(root,folder),path.join(helperRoot,folder),{recursive:true,filter:source=>!isExcludedServiceFile(path.relative(root,source))});
+const helperClosure=await collectHelperBundlePaths(root);
+for(const folder of ['services','src/core'])await fs.cp(path.join(root,folder),path.join(helperRoot,folder),{recursive:true,filter:source=>!isExcludedServiceFile(path.relative(root,source))&&(!helperClosure||helperClosure.pathsWithDirs.has(path.relative(root,source).replaceAll('\\','/')))});
 await fs.mkdir(path.join(helperRoot,'electron'),{recursive:true});
 await fs.copyFile(path.join(root,'electron/client-helper-entry.mjs'),path.join(helperRoot,'electron/client-helper-entry.mjs'));
 await fs.mkdir(path.join(helperRoot,'data'),{recursive:true});

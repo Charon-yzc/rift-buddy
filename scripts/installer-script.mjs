@@ -31,6 +31,7 @@ InstallDirRegKey HKCU "Software\\${registryId}" "InstallDir"
 RequestExecutionLevel user
 ${baseManifest?'SilentInstall silent\n':''}Var PreviousInstallDir
 SetCompressor /SOLID lzma
+SetCompressorDictSize 64
 VIProductVersion "${version}.0"
 VIAddVersionKey /LANG=2052 "ProductName" "开黑搭子"
 VIAddVersionKey /LANG=2052 "FileDescription" "开黑搭子安装程序"
