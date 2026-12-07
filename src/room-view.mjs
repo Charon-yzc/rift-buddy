@@ -9,9 +9,44 @@ import {duoPlayView} from './duo-play-view.mjs';
 import {stageVersionNotice} from './core/stage-versions.mjs';
 import {DEFAULT_RELAY_URL} from './core/room-relay.mjs';
 import {cleanSharedChampionUsage} from './core/room-champion-usage.mjs';
+import {championIndex} from './core/client-dictionary.mjs';
+import {reuseUnchangedData} from './core/content-fingerprint.mjs';
 
-const roleName=id=>ROLES.find(r=>r.id===id)?.name||id;
+const ROLE_NAME_BY_ID=new Map(ROLES.map(r=>[r.id,r.name]));
+const roleName=id=>ROLE_NAME_BY_ID.get(id)||id;
 const LINK_TEXT={connecting:'连接中',connected:'已连接',reconnecting:'重连中',failed:'连接失败',idle:''};
+const sharedUsageCache=new WeakMap();
+const roomRuneTableCache=new WeakMap();
+
+function hasValidMemberUsage(rawUsage){
+ if(!rawUsage||typeof rawUsage!=='object')return false;
+ const evalUsage=()=>{
+  try{return Boolean(cleanSharedChampionUsage(rawUsage)?.usage.sampled>0);}
+  catch{return false;}
+ };
+ return reuseUnchangedData(sharedUsageCache,rawUsage,rawUsage,evalUsage);
+}
+
+function getRoomRuneTables(runes){
+ if(!Array.isArray(runes))return {trees:new Map(),runes:new Map()};
+ let cached=roomRuneTableCache.get(runes);
+ if(!cached){
+  const trees=new Map(),runeMap=new Map();
+  for(let i=0;i<runes.length;i++){
+   const t=runes[i];
+   trees.set(t.id,t);
+   const slots=t.slots||[];
+   for(let j=0;j<slots.length;j++){
+    const rs=slots[j].runes||[];
+    for(let k=0;k<rs.length;k++)runeMap.set(rs[k].id,rs[k]);
+   }
+  }
+  cached={trees,runes:runeMap};
+  roomRuneTableCache.set(runes,cached);
+ }
+ return cached;
+}
+
 const attributeLines=(plan,currentPatch)=>plan?[
  `${plan.title}：${attributeReference(plan,currentPatch)}`,plan.action,plan.note,
  `属性方案来源：${plan.source} · ${plan.patch} · 整理于 ${plan.reviewedAt}`,
@@ -22,7 +57,7 @@ const attributeLines=(plan,currentPatch)=>plan?[
 // Public member state is collaboration context, not a proposed lineup.
 function memberPresence(member,champ,index,streamer){
  const nick=streamer?(member.self?'我':`队友 ${index+1}`):member.nick;
- const pick=member.share?.pick,known=pick?.champion&&ROLES.some(r=>r.id===pick.role);
+ const pick=member.share?.pick,known=pick?.champion&&ROLE_NAME_BY_ID.has(pick.role);
  const label=member.online===false?'已离线':known?(champ(pick.champion)?.name||pick.champion)+' · '+roleName(pick.role):'尚未选英雄';
  return `<article class="room-member"><header><b title="${e(nick)}">${e(nick)}</b>${member.self?'<span class="badge">我</span>':''}<small>${e(label)}</small></header></article>`;
 }
@@ -33,7 +68,7 @@ function transportSwitch(current){
  const option=(id,label,note)=>`<button class="room-transport${current===id?' on':''}" data-action="room-transport" data-id="${id}" aria-pressed="${current===id}" title="${note}">${label}</button>`;
  return `<div class="room-transports">${option('lan','局域网','同一网络或虚拟局域网内共享阵容')}${option('relay','中继','经中继跨网共享阵容')}</div>`;
 }
-function relayJoinForm({relayUrl,relayRoom,pin,busy,autoEnabled,autoSync,autoError}){
+function relayJoinForm({relayUrl,relayRoom,pin,busy,autoEnabled,autoSync}){
  return `<div class="room-join"><label>房间码<input id="room-relay-room" value="${e(relayRoom)}" placeholder="6 位数字" inputmode="numeric" maxlength="6" aria-label="中继房间码"></label><label>口令<input id="room-pin" value="${e(pin)}" type="password" placeholder="6 位数字" inputmode="numeric" maxlength="6" aria-label="房间口令"></label>${button('room-relay-join',busy?'加入中…':'加入房间','arrow','primary',busy?'disabled':'')}</div>
  <p class="bottom-note room-auto-summary">阵容、配置与英雄场次摘要会共享给同房间成员和中继运营者。</p>
  <details class="ui-disclosure" data-companion-disclosure="relay-address"><summary>中继地址与连接说明</summary><label>中继地址<input id="room-relay-url" value="${e(relayUrl)}" placeholder="${e(DEFAULT_RELAY_URL)}" spellcheck="false" aria-label="中继地址"></label><p>队友使用相同的地址、房间码和口令，分别点击加入。口令只私下告知；它不能替代强身份认证。</p></details>
@@ -73,8 +108,14 @@ function roomActive({room,addresses,champ,hasPreparationFile,preparationFileBusy
   :`<span class="badge">${isHost?'房主':'成员'}</span>`;
  const relayNotice=room.warning?e(room.warning):room.link==='reconnecting'?'连接中断，正在重连，期间分享可能延迟。':room.link==='failed'?(room.auto?'连续重连失败已停止；可先复制上面的房间码与口令，离开后本组队不再自动重连（重启助手后会重新尝试）。':'连续重连失败已停止，请离开房间后重新加入。'):room.auto&&autoQuiet?'暂时没看到队友：可以把上面的房间码和口令发给队友手动加入，或让队友确认也开启了自动连接。':'';
  const relayInvite=room.auto?`中继 ${room.relayUrl||''}｜房间 ${room.room}｜口令 ${displayPin}`:`中继 ${room.relayUrl||''}｜房间 ${room.room}`;
- const online=room.members.filter(member=>member.online!==false),usageCount=online.filter(member=>{try{return cleanSharedChampionUsage(member.share?.championUsage)?.usage.sampled>0;}catch{return false;}}).length;
- const usageInfo=!room.championUsage?'当前房间未同步英雄偏好，请更新房主或中继。':isRelay&&room.link!=='connected'?'英雄偏好等待重连后同步。':`英雄偏好 ${usageCount} / ${online.length} 人（含本人）。每人先归一化，再合并参考；本人位置优先使用本人的偏好。`;
+ let onlineCount=0,usageCount=0;
+ for(let i=0;i<room.members.length;i++){
+  const member=room.members[i];
+  if(member.online===false)continue;
+  onlineCount++;
+  if(hasValidMemberUsage(member.share?.championUsage))usageCount++;
+ }
+ const usageInfo=!room.championUsage?'当前房间未同步英雄偏好，请更新房主或中继。':isRelay&&room.link!=='connected'?'英雄偏好等待重连后同步。':`英雄偏好 ${usageCount} / ${onlineCount} 人（含本人）。每人先归一化，再合并参考；本人位置优先使用本人的偏好。`;
  const shareInfo=`<p>点击“提议”后，阵容才会出现在投票列表，可查看对应装备、完整符文、召唤师技能与加点。成员选择与配置会自动同步，用于核对采用状态。${isRelay?'仅展示实际收到的配置，旧版队友或中继未转发时会提示缺失。':''}不会自动改动队友的阵容或客户端。</p><p data-room-usage>${usageInfo}只共享英雄场次与偏好，不含逐局战绩。</p>`;
  const inviteBlock=isRelay
   ?`<div class="room-invites room-invites-compact"><div class="room-invite-row"><button class="btn small" data-action="room-copy-relay" title="${e(relayInvite)}">${icon('copy')}邀请队友</button><details class="ui-disclosure" data-companion-disclosure="room-invite-info"><summary>邀请与共享说明</summary><p>邀请队友（复制下面的地址${room.auto?'、房间码和口令':'和房间码'}${room.auto?'':'，口令请另行告知'}）：</p><p>${room.auto?'口令由大厅共享标识派生，只用于同队汇合，不是强认证。旧版队友或派生不一致时，可按上面的地址、房间码与口令手动加入。':'队友在“中继”里填同一个中继地址、房间码和口令即可加入。'}</p>${shareInfo}</details></div>${relayNotice?`<p class="callout warning" role="status">${relayNotice}</p>`:''}</div>`
@@ -111,27 +152,31 @@ function strategyEvidence(strategy){
  return {why:evidence,notice:hasUnverified?'':'机制整理参考，未经真实组合对局验证。'};
 }
 export function roomConfigurationText(config,data,from,strategy){
- const champion=data.champions.find(c=>c.id===config.champion),runes=new Map(data.runes.flatMap(t=>t.slots.flatMap(s=>s.runes.map(r=>[r.id,r.name]))));
+ const byId=championIndex(data.champions).byId;
+ const champion=byId.get(config.champion);
+ const {runes}=getRoomRuneTables(data.runes);
  const names=ids=>ids.map(id=>data.items[id]?.name||`装备 #${id}`).join(' → ')||'未提供';
  const order=config.skills||config.first,coverage=order&&order.length<18?`；仅覆盖前 ${order.length} 个技能点；发送方未提供后续逐级加点，后续按游戏内可升级选项核对。`:'';
  const member=!!strategy?.members?.some(m=>m.champion===config.champion&&m.role===config.role),play=member?creativeMemberCombo(strategy,config.champion,config.role)?.play:null,evidence=strategyEvidence(strategy);
  return [`${from} 分享：${champion?.name||config.champion} · ${roleName(config.role)} · ${config.mode==='hex'?'海克斯':'峡谷'} · 资料 ${config.patch}`,
-  ...(strategy?[`配合成员：${strategy.members.map(m=>roleName(m.role)+'·'+(data.champions.find(c=>c.id===m.champion)?.name||m.champion)).join('、')}`,`组合：${strategy.name}；${strategy.plan}`,...(evidence.why?[`配合依据与限制：${evidence.why}`]:[]),`窗口：${strategy.window}；停止：${strategy.caution}`,...(evidence.notice?[evidence.notice]:[])]:[]),
+  ...(strategy?[`配合成员：${strategy.members.map(m=>roleName(m.role)+'·'+(byId.get(m.champion)?.name||m.champion)).join('、')}`,`组合：${strategy.name}；${strategy.plan}`,...(evidence.why?[`配合依据与限制：${evidence.why}`]:[]),`窗口：${strategy.window}；停止：${strategy.caution}`,...(evidence.notice?[evidence.notice]:[])]:[]),
   ...(play?Object.values(play.stages).map(stage=>{const notice=stageVersionNotice(stage,play,data.patch);return `${stage.label}${notice?' · '+notice:''}：${stage.ownAction}\n${stage.steps.join(' → ')}\n窗口：${stage.window}\n停止：${stage.exit}`;}):strategy?[member?'旧方案未保存阶段分工。':'此英雄不在所分享组合的成员中；该英雄配置为单独参考。']:[]),
   `出门：${names(config.start)}`,`装备计划：${names(config.items)}`,`鞋子：${names(config.boots)}`,`召唤师技能：${config.spells.map(id=>data.spells[id]?.name||id).join(' / ')}`,
-  `完整符文：${config.runes?config.runes.selectedPerkIds.map(id=>runes.get(id)||SHARDS[id]||`符文 #${id}`).join(' / '):'发送方未提供可用符文页'}`,
+  `完整符文：${config.runes?config.runes.selectedPerkIds.map(id=>runes.get(id)?.name||SHARDS[id]||`符文 #${id}`).join(' / '):'发送方未提供可用符文页'}`,
   ...(config.attributePlan?attributeLines(config.attributePlan,data.patch):[`${order?.length===3?'开局三点':'逐级加点'}：${order?order.split('').map((s,i)=>`${i+1}级 ${s}`).join(' → '):'发送方未提供后续逐级加点'}${coverage}`]),
   ...(config.priority?[`加点优先：${config.priority.split('').join(' > ')}；仍按游戏内可升级选项核对`]:[]),
   ...(config.basis?[`配置来源：${config.basis.title}；${config.basis.note}`,`符文说明：${config.basis.rune}`,`加点说明：${config.basis.skill}`]:['旧共享未提供来源说明，请与发送方核对']),
   '发送方配置快照；不代表已购买、技能就绪、联合胜率或最优配置。'].join('\n');
 }
 export function roomConfigurationDialog(config,data,from,strategy,{localStrategy=null,fromFile=false,streamer=false}={}){
- const c=data.champions.find(c=>c.id===config.champion),trees=new Map(data.runes.map(t=>[t.id,t])),runes=new Map(data.runes.flatMap(t=>t.slots.flatMap(s=>s.runes.map(r=>[r.id,r]))));
+ const byId=championIndex(data.champions).byId;
+ const c=byId.get(config.champion);
+ const {trees,runes}=getRoomRuneTables(data.runes);
  const names=ids=>ids.map(id=>e(data.items[id]?.name||`装备 #${id}`)).join(' → ')||'未提供';
  let adoptionError='',adoption=null;try{adoption=roomPreparation(config,data,strategy,{localStrategy});}catch(error){adoptionError=error.message;}
  const keepsLocal=adoption?.creativePlan&&strategy&&adoption.creativePlan.id!==strategy.id;
  const page=config.runes,member=!!strategy?.members?.some(m=>m.champion===config.champion&&m.role===config.role),play=member?creativeMemberCombo(strategy,config.champion,config.role)?.play:null,evidence=strategyEvidence(strategy);
- const strategyHtml=strategy?`<section class="detail-section" data-room-section="strategy"><h3>发送方组合 · ${e(strategy.name)}</h3><p class="bottom-note">配合成员：${strategy.members.map(m=>e(roleName(m.role)+'·'+(data.champions.find(c=>c.id===m.champion)?.name||m.champion))).join('、')}</p><p>${e(strategy.plan)}</p>${evidence.why?`<p><b>配合依据与限制：</b>${e(evidence.why)}</p>`:''}<p><b>成立窗口：</b>${e(strategy.window)}</p><p class="decision-caution"><b>停止条件：</b>${e(strategy.caution)}</p>${play?duoPlayView(play,{currentPatch:data.patch}):member?'<p>旧方案未保存阶段分工。</p>':'<p>此英雄不在所分享组合的成员中；上方为单独配置。</p>'}<p class="bottom-note">保存资料 ${e(strategy.dataVersion)} · ${e(evidence.notice)}不是本局敌人或技能就绪判断。</p></section>`:'';
+ const strategyHtml=strategy?`<section class="detail-section" data-room-section="strategy"><h3>发送方组合 · ${e(strategy.name)}</h3><p class="bottom-note">配合成员：${strategy.members.map(m=>e(roleName(m.role)+'·'+(byId.get(m.champion)?.name||m.champion))).join('、')}</p><p>${e(strategy.plan)}</p>${evidence.why?`<p><b>配合依据与限制：</b>${e(evidence.why)}</p>`:''}<p><b>成立窗口：</b>${e(strategy.window)}</p><p class="decision-caution"><b>停止条件：</b>${e(strategy.caution)}</p>${play?duoPlayView(play,{currentPatch:data.patch}):member?'<p>旧方案未保存阶段分工。</p>':'<p>此英雄不在所分享组合的成员中；上方为单独配置。</p>'}<p class="bottom-note">保存资料 ${e(strategy.dataVersion)} · ${e(evidence.notice)}不是本局敌人或技能就绪判断。</p></section>`:'';
  const gearHtml=`<section class="detail-section" data-room-section="gear"><h3>发送方装备计划</h3><p>出门：${names(config.start)}</p><p>装备：${names(config.items)}</p><p>鞋子：${names(config.boots)}</p></section>`;
  const runeHtml=`<section class="detail-section" data-room-section="runes"><h3>发送方完整符文与碎片</h3>${page?`<p>${e(trees.get(page.primaryStyleId)?.name||`符文系 #${page.primaryStyleId}`)} / ${e(trees.get(page.subStyleId)?.name||`符文系 #${page.subStyleId}`)}</p><div class="room-runes">${page.selectedPerkIds.map(id=>`<span>${e(runes.get(id)?.name||SHARDS[id]||`未知符文 #${id}`)} <small>#${id}</small></span>`).join('')}</div>`:'<p>发送方未提供可用符文页；海克斯不应用峡谷符文。</p>'}</section>`;
  const order=config.skills||config.first;

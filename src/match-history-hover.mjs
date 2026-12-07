@@ -1,4 +1,4 @@
-import {clientChampion,clientItem} from './core/client-dictionary.mjs';
+import {clientChampion,clientItem,augmentIndex} from './core/client-dictionary.mjs';
 import {escape as e,asset,gameDescription,portrait,formatNumber} from './ui.mjs';
 import {historicalSpell} from './match-history-spells.mjs';
 import {SHARDS} from './core/builds.mjs';
@@ -7,14 +7,26 @@ const num=value=>Number.isFinite(value)?formatNumber(value,2):'未读取';
 const runeIndex=new WeakMap();
 function rune(data,id){
  const trees=data.runes||[];let index=runeIndex.get(trees);
- if(!index){index=new Map(trees.flatMap(tree=>[[tree.id,tree],...(tree.slots||[]).flatMap(slot=>(slot.runes||[]).map(value=>[value.id,value]))]));runeIndex.set(trees,index);}
+ if(!index){
+  index=new Map();
+  for(let i=0;i<trees.length;i++){
+   const tree=trees[i];
+   index.set(tree.id,tree);
+   const slots=tree.slots||[];
+   for(let j=0;j<slots.length;j++){
+    const rs=slots[j].runes||[];
+    for(let k=0;k<rs.length;k++)index.set(rs[k].id,rs[k]);
+   }
+  }
+  runeIndex.set(trees,index);
+ }
  return index.get(Number(id));
 }
 function reference(data,kind,id){
  if(kind==='spell'){const value=historicalSpell(data,id);return {...data.spells?.[value.id],...value};}
  if(kind==='item')return clientItem(data,id);
  if(kind==='rune'||kind==='style')return rune(data,id);
- if(kind==='augment')return (data.augments||[]).find(value=>value.id===Number(id));
+ if(kind==='augment')return Array.isArray(data.augments)?augmentIndex(data.augments).byId.get(Number(id)):(data.augments||[]).find(value=>value.id===Number(id));
  if(kind==='champion')return clientChampion(data,id);
  return null;
 }
@@ -29,10 +41,12 @@ export function historyItemLabel(data,id){const info=reference(data,'item',id);r
 const missingItemIcon=id=>`<span class="history-empty-icon" title="历史装备 ${e(id)}" aria-label="历史装备 ${e(id)}，当前资料未收录">${e(id)}</span>`;
 const recipeIcon=(data,id)=>{const info=reference(data,'item',id);return info&&(!info.clientOnly||info.icon)?asset('item',id,info.name,'history-icon'):missingItemIcon(id);};
 export function historyAsset(data,kind,id,context={},cls='history-icon'){
- if(!(Number(id)>0))return `<span class="history-empty-icon" aria-label="${id===0?'空栏位':'未读取'}"></span>`;
+ const numId=Number(id);
+ if(!(numId>0))return `<span class="history-empty-icon" aria-label="${id===0?'空栏位':'未读取'}"></span>`;
  const info=reference(data,kind,id),name=info?.name||SHARDS[id]||(kind==='item'?`装备 ${id}`:`历史${kind==='item'?'装备':'资料'} ${id}`);
  const image=kind==='item'&&(!info||info.clientOnly&&!info.icon)?missingItemIcon(id):kind==='style'&&info?.icon?`<img class="${e(cls)}" src="../data/images/rune/${e(id)}.png" alt="${e(name)}" loading="lazy">`:asset(kind,kind==='spell'?info?.id??id:id,name,cls);
- return `<span class="history-tip-target" ${historyTipAttributes(kind,id,{...context,focusable:false})} aria-label="${e(name)}">${image}</span>`;
+ const tipAttrs=`data-history-tip="${e(kind)}" data-tip-id="${e(id)}"${context.participant?.id!=null?` data-tip-player="${e(context.participant.id)}"`:''}${context.game?.id!=null?` data-tip-game="${e(context.game.id)}"`:''}`;
+ return `<span class="history-tip-target" ${tipAttrs} aria-label="${e(name)}">${image}</span>`;
 }
 const description=value=>e(gameDescription(String(value||'').replace(/<(?:br\s*\/?|\/p|\/div|\/stats|\/mainText)>/gi,'\n')));
 function metrics(rows){return `<dl class="history-hover-metrics">${rows.map(([label,value])=>`<div><dt>${e(label)}</dt><dd>${num(value)}</dd></div>`).join('')}</dl>`;}

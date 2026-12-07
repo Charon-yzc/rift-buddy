@@ -1,5 +1,5 @@
 import {conventionalRole} from './rules.mjs';
-import {sidePressureActors} from './side-pressure.mjs';
+import {sidePressureActors,hasSidePressurePair} from './side-pressure.mjs';
 
 // Curated mechanism fit, not match statistics or a win probability. Small
 // groups spend more of the budget on their actual partnership; larger groups
@@ -21,26 +21,35 @@ const offensive=m=>!isTank(m.p)&&m.p.build!=='enchanter';
 const ranged=m=>(m.c?.stats?.attackrange??0)>250;
 const carry=m=>!!m.p.sustain&&offensive(m);
 const name=m=>m.c?.name||m.champion;
-const relationshipKey=m=>memberKey(m)+':'+((m.p.peel?1:0)|(m.p.engage?2:0)|(m.p.frontline?4:0)|(m.p.poke?8:0)|(m.p.aoe?16:0)|(carry(m)?32:0)|(offensive(m)?64:0)|(ranged(m)?128:0));
+const relationshipKey=m=>m.relKey||(memberKey(m)+':'+((m.p.peel?1:0)|(m.p.engage?2:0)|(m.p.frontline?4:0)|(m.p.poke?8:0)|(m.p.aoe?16:0)|(carry(m)?32:0)|(offensive(m)?64:0)|(ranged(m)?128:0)));
+const singleProfBox={cur:null,get(){return this.cur;}};
+const pairScratch=[null,null];
 
 // Return the strongest supported relationship, never the sum of synonymous
 // tags. Protection and setup must come from a different member than output.
 function relationship(a,b,graph,details,key=null){
  const cache=details?null:graph?.fitCache;
- if(cache?.has(key))return cache.get(key);
+ if(cache!==null&&cache!==undefined){
+  const cached=cache.get(key);
+  if(cached!==undefined)return cached;
+ }
  let quality=0,kind='',edge=null,control=0,mechanism=null;
  const offer=(value,label)=>{if(value>quality){quality=value;kind=label;}};
- for(let dir=0;dir<2;dir++){
-  const lead=dir===0?a:b,follow=dir===0?b:a;
-  if(lead.p.peel&&carry(follow))offer(ranged(follow)?.73:.65,'保护接持续输出');
-  if(lead.p.engage&&offensive(follow))offer(follow.p.aoe?.68:follow.p.sustain?.64:.59,'先手接伤害');
-  if(lead.p.frontline&&carry(follow))offer(ranged(follow)?.57:.48,'承伤接持续输出');
-  if(lead.p.peel&&follow.p.poke&&offensive(follow))offer(.56,'消耗与接应');
- }
- if(a.p.poke&&b.p.poke)offer(.73,'共同远程消耗');
- if(offensive(a)&&offensive(b)&&a.p.sustain!==b.p.sustain)offer(.56,'短轮次与持续输出互补');
- if(sidePressureActors([a,b]))offer(.76,'边线压力与接应');
- if(a.p.engage&&b.p.engage)offer(offensive(a)||offensive(b)?.48:.28,'控制错开接力');
+ const ap=a.p,bp=b.p;
+ const aOff=!isTank(ap)&&ap.build!=='enchanter',bOff=!isTank(bp)&&bp.build!=='enchanter';
+ const aCarry=!!ap.sustain&&aOff,bCarry=!!bp.sustain&&bOff;
+ if(ap.peel&&bCarry)offer(ranged(b)?.73:.65,'保护接持续输出');
+ if(ap.engage&&bOff)offer(bp.aoe?.68:bp.sustain?.64:.59,'先手接伤害');
+ if(ap.frontline&&bCarry)offer(ranged(b)?.57:.48,'承伤接持续输出');
+ if(ap.peel&&bp.poke&&bOff)offer(.56,'消耗与接应');
+ if(bp.peel&&aCarry)offer(ranged(a)?.73:.65,'保护接持续输出');
+ if(bp.engage&&aOff)offer(ap.aoe?.68:ap.sustain?.64:.59,'先手接伤害');
+ if(bp.frontline&&aCarry)offer(ranged(a)?.57:.48,'承伤接持续输出');
+ if(bp.peel&&ap.poke&&aOff)offer(.56,'消耗与接应');
+ if(ap.poke&&bp.poke)offer(.73,'共同远程消耗');
+ if(aOff&&bOff&&ap.sustain!==bp.sustain)offer(.56,'短轮次与持续输出互补');
+ if(hasSidePressurePair(a,b))offer(.76,'边线压力与接应');
+ if(ap.engage&&bp.engage)offer(aOff||bOff?.48:.28,'控制错开接力');
  if(graph){
   const verified=graph.mechanics?.has?.(a.champion)&&graph.mechanics.has(b.champion)?graph.mechanics.match(a,b,details):null;
   if(verified){
@@ -52,14 +61,16 @@ function relationship(a,b,graph,details,key=null){
   // Skill-only control relays carry less evidence than a reviewed specific
   // interaction. A conditional stun is not promoted to reliable initiation.
   if(!authored?.current&&quality<.64){
-   const skill=graph.skills?.edges([a,b])?.[0];
+   pairScratch[0]=a;pairScratch[1]=b;
+   const skill=graph.skills?.edges(pairScratch)?.[0];
+   pairScratch[0]=null;pairScratch[1]=null;
    if(skill){const lead=skill.a===a.champion?a:b,follow=lead===a?b:a;
-    if(offensive(follow)){offer(lead.p.engage?.6:.38,'有条件控制接输出');control=lead.p.engage?.75:.62;}
+    if(follow===a?aOff:bOff){offer(lead.p.engage?.6:.38,'有条件控制接输出');control=lead.p.engage?.75:.62;}
     if(details&&!edge)edge=skill;
    }
   }
  }
- const result={quality,kind,control,mechanism,...(details?{edge}:{}),a:a.champion,b:b.champion};
+ const result=details?{quality,kind,control,mechanism,edge,a:a.champion,b:b.champion}:{quality,kind,control,mechanism,a:a.champion,b:b.champion};
  // Search repeatedly grades the same pairs in many different whole teams.
  // The cache belongs to this graph/input only and retains scalar relations,
  // with all profile/range bits used above in the key; displayed details are
@@ -236,20 +247,33 @@ export function compositionFit(analysis,graph,{expectedSize,details=true}={}){
    if(m.p?.reviewed&&m.c)members.push(m);
   }
  }
- if(members.length>1)members.sort(memberOrder);
+ const known=members.length;
+ if(known>1){
+  if(known<=5){
+   for(let i=1;i<known;i++){
+    const cur=members[i];
+    let j=i-1;
+    while(j>=0&&memberOrder(members[j],cur)>0){members[j+1]=members[j];j--;}
+    members[j+1]=cur;
+   }
+  }else members.sort(memberOrder);
+ }
  const requested=Math.max(allCount,Number.isFinite(expectedSize)?Math.floor(expectedSize):allCount);
- const known=members.length,size=Math.min(5,Math.max(2,requested)),confidence=requested?Math.round(100*known/requested)/100:0;
+ const size=Math.min(5,Math.max(2,requested)),confidence=requested?Math.round(100*known/requested)/100:0;
  if(known<2)return {score:null,rawScore:0,known,size:requested,confidence,breakdown:[],strengths:[],gaps:['至少需要两位资料已核对的英雄，才能判断成员配合。'],reason:'配合资料不足：至少需要两位已知英雄。规则分，不是胜率。'};
  const weights=BUDGETS[size],connections=connectionQuality(members,graph,details),tactics=tacticalQuality(members,connections);
  let laneCount=0,ad=0,ap=0,sustained=0,frontline=0,peel=0,damageDealers=0,rangedCarries=0;
- let currentProf=null;
- const singleProf={get:()=>currentProf};
  for(let i=0;i<known;i++){
   const m=members[i],p=m.p;
-  currentProf=p;
   // Reuse the caller's profile; conventionalRole still applies its reviewed
   // unusual-position exclusions without constructing another profile.
-  if(conventionalRole(m.c,m.role,singleProf))laneCount++;
+  if(m.conv!==undefined){
+   if(m.conv)laneCount++;
+  }else{
+   singleProfBox.cur=p;
+   if(conventionalRole(m.c,m.role,singleProfBox))laneCount++;
+   singleProfBox.cur=null;
+  }
   // Supports/tanks do not impersonate a full second damage carry. In
   // particular, moving an enchanter to mid does not create an AP damage core.
   const tank=isTank(p),isOff=!tank&&p.build!=='enchanter';

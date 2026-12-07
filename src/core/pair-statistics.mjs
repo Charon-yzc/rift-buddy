@@ -1,8 +1,8 @@
 import {DEFAULT_BUILD_SOURCE,requireBuildSource,sameBuildSource,buildSourceLabel} from './build-source.mjs';
+import {reuseUnchangedData} from './content-fingerprint.mjs';
 
 const positions={top:'top',jungle:'jungle',mid:'mid',bottom:'adc',support:'support'};
 const roleIndex={top:0,jungle:1,mid:2,bottom:3,support:4};
-const key=m=>m.role+':'+m.champion;
 const patchCache=new Map();
 function patchParts(p){
  if(typeof p!=='string'||!p)return null;
@@ -36,13 +36,18 @@ function validatePairStatisticsWithLookup(snapshot,{byId,indexById},champCount){
  const slotCount=Math.max(1,champCount*5);
  const seenEntries=new Uint8Array(slotCount);
  const seenPairs=new Uint32Array(slotCount);
- let stamp=1;
+ let stamp=1,lastFetchedAt='',lastFetchedOk=false;
  for(let i=0;i<snapshot.entries.length;i++,stamp++){
   const entry=snapshot.entries[i];
   const ownId=entry?.champion,own=byId.get(ownId),er=roleIndex[entry?.role];
   if(!own||er===undefined||!Object.hasOwn(roleIndex,entry.role))throw Error('同队统计英雄、位置或来源不一致');
   const ownNode=indexById.get(ownId)*5+er;
-  if(seenEntries[ownNode]||!Array.isArray(entry.pairs)||entry.pairs.length>100||!Number.isFinite(Date.parse(entry.fetchedAt))||!hex64Pattern.test(entry.rawSha256||'')||entry.url!==pairApiUrl(own.key,entry.role,source,snapshot.patch)||entry.sourceUrl!==pairSourceUrl(own.id,entry.role,source,snapshot.patch))throw Error('同队统计英雄、位置或来源不一致');
+  const fetchedAt=entry.fetchedAt;
+  if(fetchedAt!==lastFetchedAt){
+   lastFetchedAt=fetchedAt;
+   lastFetchedOk=typeof fetchedAt==='string'&&Number.isFinite(Date.parse(fetchedAt));
+  }
+  if(seenEntries[ownNode]||!Array.isArray(entry.pairs)||entry.pairs.length>100||!lastFetchedOk||!hex64Pattern.test(entry.rawSha256||'')||entry.url!==pairApiUrl(own.key,entry.role,source,snapshot.patch)||entry.sourceUrl!==pairSourceUrl(own.id,entry.role,source,snapshot.patch))throw Error('同队统计英雄、位置或来源不一致');
   seenEntries[ownNode]=1;
   const entryPairs=entry.pairs;
   for(let j=0;j<entryPairs.length;j++){
@@ -73,8 +78,9 @@ function materializeRow(rec){
  };
 }
 
-export function createPairStatisticsIndex(snapshot,champions,{source=DEFAULT_BUILD_SOURCE,patch}={}){
- source=requireBuildSource(source);
+const pairIndexCache=new WeakMap();
+
+function buildPairStatisticsIndexUncached(snapshot,champions,source,patch){
  const snapshots=snapshot?.snapshots||(snapshot?[snapshot]:[]);
  const lookup=buildChampionLookup(champions);
  const {indexById}=lookup;
@@ -121,11 +127,11 @@ export function createPairStatisticsIndex(snapshot,champions,{source=DEFAULT_BUI
   return cIdx!==undefined&&rIdx!==undefined&&Object.hasOwn(roleIndex,m.role)?cIdx*5+rIdx:-1;
  };
  const pairIdOf=(nA,nB)=>nA>=0&&nB>=0?(nA<nB?nA*stride+nB:nB*stride+nA):-1;
- return {scoreForMembers(members){
+ return {scoreForMembers(members,partyOnly=false){
   let m0=null,m1=null,m2=null,n=0;
   for(let i=0;i<members.length;i++){
    const m=members[i];
-   if(!m.champion)continue;
+   if(!m.champion||(partyOnly&&!m.party))continue;
    if(n===0)m0=m;else if(n===1)m1=m;else if(n===2)m2=m;
    if(++n>3)return 0;
   }
@@ -158,4 +164,23 @@ export function createPairStatisticsIndex(snapshot,champions,{source=DEFAULT_BUI
   return {pairs,missingPairs,expectedPairs:members.length*(members.length-1)/2,bonus,source:{...source},sourceLabel:buildSourceLabel(source),patch:mixed?null:versions[0]||matching[0]?.patch||null,current,mixed,
    notice:!matching.length?'当前来源筛选暂无同队统计，按技能条件与分工推荐。':!pairs.length?'来源热门表未收录这组位置搭配，不能据此判定强弱。':members.length>3?'逐对样本供比较，不参与四五人候选排序；同队胜率受英雄强度、对局与选手影响，不证明配合提升。':!current?(mixed?'各对版本分别标明，旧版本样本不参与当前版本排序。':'旧版本统计保留供参考，不参与当前版本排序。'):'仅作候选排序参考；同队胜率受英雄强度、对局与选手影响，不证明配合提升。'};
  }};
+}
+
+export function createPairStatisticsIndex(snapshot,champions,{source=DEFAULT_BUILD_SOURCE,patch}={}){
+ source=requireBuildSource(source);
+ if(!snapshot||typeof snapshot!=='object'||!Array.isArray(champions)){
+  return buildPairStatisticsIndexUncached(snapshot,champions,source,patch);
+ }
+ const champKeys=new Array(champions.length*2);
+ for(let i=0;i<champions.length;i++){
+  const c=champions[i];
+  champKeys[i*2]=c?.id;
+  champKeys[i*2+1]=c?.key;
+ }
+ let subCache=pairIndexCache.get(snapshot);
+ if(!subCache){subCache=new Map();pairIndexCache.set(snapshot,subCache);}
+ const bucketKey=`${source.region}:${source.tier}:${patch??''}`;
+ let wm=subCache.get(bucketKey);
+ if(!wm){wm=new WeakMap();subCache.set(bucketKey,wm);}
+ return reuseUnchangedData(wm,snapshot,{snapshot,champKeys},()=>buildPairStatisticsIndexUncached(snapshot,champions,source,patch));
 }

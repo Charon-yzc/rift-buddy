@@ -10,11 +10,11 @@ import {generateCreativeTrios} from './creative-trios.mjs';
 import {creativePlanMatches,creativeMemberCombo,validateCreativePlan,creativePlanId,resultCooperation} from './creative-plan.mjs';
 import {createRankedMatchupIndex} from './ranked-statistics.mjs';
 import {createPartyCounterplay} from './party-counterplay.mjs';
-import {createCooperationGraph,cooperationPlan} from './cooperation.mjs';
+import {createCooperationGraph,cooperationPlan,COOPERATION_PAIR_CHAMPIONS} from './cooperation.mjs';
 import {reviewedCatalogEntry} from './mechanic-review.mjs';
 import {createPairStatisticsIndex} from './pair-statistics.mjs';
 import {compositionFit} from './composition-fit.mjs';
-import {reuseUnchangedData} from './content-fingerprint.mjs';
+import {reuseUnchangedData,reuseUnchangedJSON} from './content-fingerprint.mjs';
 import {sameBuildSource} from './build-source.mjs';
 import {comboMembers} from './combo-members.mjs';
 import {discoveryLineups,seededFraction} from './recommendation-diversity.mjs';
@@ -29,6 +29,11 @@ import {
  teamAnalysis,analyzeTeam,findTrio,automaticCreativePlan,currentCombo,comboContextKnown,selectedCatalogCombo
 } from './team-analysis.mjs';
 export {analyzeTeam,findTrio,automaticCreativePlan,currentCombo,comboContextKnown,selectedCatalogCombo};
+
+const ROLE_ORDER={top:0,jungle:1,mid:2,bottom:3,support:4};
+const ROLE_NAME_BY_ID=new Map(ROLES.map(r=>[r.id,r.name]));
+const lookupGetter=Object.prototype.__lookupGetter__;
+const arraySome=Array.prototype.some;
 
 export function createSlots() {
  return ROLES.map(r=>({role:r.id, champion:null, locked:false, party:['mid','bottom','support'].includes(r.id)}));
@@ -55,7 +60,7 @@ export function applyLobbyPartyRange(slots,party){
 }
 export function validateSlots(slots, champions) {
  if(!Array.isArray(slots)||slots.length!==5||slots.some(s=>!s||typeof s!=='object')) throw new Error('阵容位置格式不正确');
- if(new Set(slots.map(s=>s.role)).size!==5||slots.some(s=>!ROLES.some(r=>r.id===s.role))) throw new Error('请为五个位置各保留一个槽位');
+ if(new Set(slots.map(s=>s.role)).size!==5||slots.some(s=>!ROLE_NAME_BY_ID.has(s.role))) throw new Error('请为五个位置各保留一个槽位');
  const ids=slots.map(s=>s.champion).filter(Boolean);
  if(new Set(ids).size!==ids.length)throw new Error('同一英雄不能出现在我方两个位置');
  const available=new Set(champions.map(c=>c.id));
@@ -66,6 +71,7 @@ const SINGLE_ROLE_WEIGHTS={top:{frontline:4,sustain:4,engage:2,peel:1,poke:2,aoe
   mid:{frontline:1,sustain:3,engage:2,peel:1,poke:3,aoe:2},bottom:{frontline:0,sustain:5,engage:1,peel:1,poke:2,aoe:2},support:{frontline:3,sustain:0,engage:4,peel:5,poke:2,aoe:1}};
 // Keep detached public evidence and mechanism scores separate from drafts.
 const publicScoreSnapshots=new WeakMap();
+const publicScoreJsonSnapshots=new WeakMap();
 const compositionScoreTables=new WeakMap();
 function championProjection({id,key,name,tags,info,stats,combatStatsSource,mechanics,mechanicSource}){
  return {id,key,name,tags,info,stats,combatStatsSource,mechanics,mechanicSource};
@@ -88,8 +94,45 @@ function projectChampions(champions,snapshot){
 function newPublicScoreSnapshot(champions,workerOwned=false){
  return {champions,workerOwned,captured:new Set(),profileTables:new WeakMap(),scoringGraphs:new WeakMap(),fitGraphs:new WeakMap()};
 }
+function extractChampionScoreInputs(owner){
+ if(!Array.isArray(owner)||Object.getPrototypeOf(owner)!==Array.prototype||Array.prototype.some!==arraySome||
+    Reflect.ownKeys(owner).length!==owner.length+1)return null;
+ const len=owner.length;
+ const shallow=new Array(len);
+ const jsonParts=new Array(len*2);
+ for(let i=0;i<len;i++){
+  if(!Object.hasOwn(owner,i)||lookupGetter.call(owner,i))return null;
+  const c=owner[i];
+  if(!c||typeof c!=='object'||Object.getPrototypeOf(c)!==Object.prototype||Object.hasOwn(c,'toJSON'))return null;
+  const cKeys=Object.keys(c);
+  for(let k=0;k<cKeys.length;k++)if(lookupGetter.call(c,cKeys[k]))return null;
+  const ms=c.mechanicSource;
+  let msMeta=ms;
+  if(ms!==undefined&&ms!==null){
+   if(typeof ms!=='object'||Object.getPrototypeOf(ms)!==Object.prototype||Object.hasOwn(ms,'toJSON'))return null;
+   const msKeys=Object.keys(ms);
+   for(let k=0;k<msKeys.length;k++)if(lookupGetter.call(ms,msKeys[k]))return null;
+   const spells=ms.spells;
+   const spellsPlain=Array.isArray(spells)&&Object.getPrototypeOf(spells)===Array.prototype&&Reflect.ownKeys(spells).length===spells.length+1?spells.length:null;
+   if(spells!==undefined&&spellsPlain===null)return null;
+   msMeta={
+    schema:ms.schema,normalizer:ms.normalizer,champion:ms.champion,patch:ms.patch,
+    version:ms.version,locale:ms.locale,observedAt:ms.observedAt,dataDragonURL:ms.dataDragonURL,
+    character:ms.character,spellsPlain,
+   };
+  }
+  shallow[i]={id:c.id,key:c.key,name:c.name,tags:c.tags,info:c.info,stats:c.stats,combatStatsSource:c.combatStatsSource,msMeta};
+  jsonParts[i*2]=c.mechanics;
+  jsonParts[i*2+1]=ms?{passive:ms.passive,spells:ms.spells}:null;
+ }
+ return {shallow,jsonParts};
+}
 function publicScoreSnapshot(owner,projection){
- return reuseUnchangedData(publicScoreSnapshots,owner,owner,()=>newPublicScoreSnapshot(projection),()=>null);
+ const inputs=extractChampionScoreInputs(owner);
+ if(!inputs)return reuseUnchangedData(publicScoreSnapshots,owner,owner,()=>newPublicScoreSnapshot(projection),()=>null);
+ const baseHolder=reuseUnchangedData(publicScoreSnapshots,owner,inputs.shallow,()=>({}),()=>null);
+ if(!baseHolder)return null;
+ return reuseUnchangedJSON(publicScoreJsonSnapshots,baseHolder,inputs.jsonParts,()=>newPublicScoreSnapshot(projection));
 }
 function publicProfiles(champions,snapshot){
  return snapshot?reuseUnchangedData(snapshot.profileTables,champions,ROLES,()=>new Map()):new Map();
@@ -110,29 +153,54 @@ function scalarCompositionScore(analysis,context){
   const scoreTable=context.compositionScoreTable;
   const memberIds=scoreTable?.memberIds||null;
   const members=analysis.members;
-  for(let i=0;i<members.length;i++){
-   const member=members[i];
-   if(member.compositionKey===undefined||(scoreTable&&member.compositionKeyEpoch!==scoreTable.memberEpoch)){
-    const {ad,ap}=member.p.damageWeights;
-    if(typeof member.champion!=='string'||typeof member.role!=='string'||!Number.isFinite(ad)||!Number.isFinite(ap)){
-     return compositionFit(analysis,context.cooperationGraph,{details:false}).rawScore;
-    }
-    const tuple=JSON.stringify([member.champion,member.role,ad,ap]);
-    const rawKey=tuple.length+':'+tuple;
-    if(memberIds){
-     let code=memberIds.get(rawKey);
+  const n=members.length;
+  if(memberIds){
+   let c0=0,c1=0,c2=0,c3=0,c4=0;
+   for(let i=0;i<n;i++){
+    const member=members[i];
+    let code=member.compositionId;
+    if(code===undefined||member.compositionKeyEpoch!==scoreTable.memberEpoch){
+     const {ad,ap}=member.p.damageWeights;
+     if(typeof member.champion!=='string'||typeof member.role!=='string'||!Number.isFinite(ad)||!Number.isFinite(ap)){
+      return compositionFit(analysis,context.cooperationGraph,{details:false}).rawScore;
+     }
+     const rawKey=`${member.champion.length}:${member.champion}:${member.role.length}:${member.role}:${Object.is(ad,-0)?'-0':ad}:${Object.is(ap,-0)?'-0':ap}`;
+     code=memberIds.get(rawKey);
      if(code===undefined){
-      if(memberIds.size>=8192){memberIds.clear();scores.clear();scoreTable.memberEpoch++;}
-      code=(++scoreTable.nextMemberId).toString(36)+',';
+      if(memberIds.size>=8192){memberIds.clear();scores.clear();scoreTable.memberEpoch++;scoreTable.nextMemberId=0;}
+      code=++scoreTable.nextMemberId;
       memberIds.set(rawKey,code);
      }
-     member.compositionKey=code;
+     member.compositionId=code;
      member.compositionKeyEpoch=scoreTable.memberEpoch;
-    }else{
-     member.compositionKey=rawKey;
     }
+    if(i===0)c0=code;
+    else if(i===1)c1=code;
+    else if(i===2)c2=code;
+    else if(i===3)c3=code;
+    else if(i===4)c4=code;
+    else key+=code+',';
    }
-   key+=member.compositionKey;
+   if(n<=4){
+    // Pack up to four 1..8192 codes into an exact IEEE-754 safe integer (< 2^53).
+    key=c0+c1*8193+c2*67125249+c3*549957165057;
+   }else if(n===5){
+    key=(c0+c1*8193+c2*67125249)+':'+(c3+c4*8193);
+   }else{
+    key=`${c0},${c1},${c2},${c3},${c4},${key}`;
+   }
+  }else{
+   for(let i=0;i<n;i++){
+    const member=members[i];
+    if(member.compositionKey===undefined){
+     const {ad,ap}=member.p.damageWeights;
+     if(typeof member.champion!=='string'||typeof member.role!=='string'||!Number.isFinite(ad)||!Number.isFinite(ap)){
+      return compositionFit(analysis,context.cooperationGraph,{details:false}).rawScore;
+     }
+     member.compositionKey=`${member.champion.length}:${member.champion}:${member.role.length}:${member.role}:${Object.is(ad,-0)?'-0':ad}:${Object.is(ap,-0)?'-0':ap}|`;
+    }
+    key+=member.compositionKey;
+   }
   }
   const prior=scores.get(key);
   if(prior!==undefined)return prior;
@@ -143,8 +211,14 @@ function scalarCompositionScore(analysis,context){
 }
 function publicGradeKey(slots,style,requestedIds,championOrder){
  let key=style;
- for(const {role,champion} of slots)if(champion){
-  key+=':'+role+':'+championOrder.get(champion)+(requestedIds.includes(champion)?'+':'-');
+ const reqLen=requestedIds.length;
+ const r0=reqLen>0?requestedIds[0]:null;
+ for(let i=0;i<slots.length;i++){
+  const slot=slots[i],champion=slot.champion;
+  if(champion){
+   const isReq=reqLen===1?champion===r0:reqLen>1&&requestedIds.includes(champion);
+   key+=':'+slot.role+':'+championOrder.get(champion)+(isReq?'+':'-');
+  }
  }
  return key;
 }
@@ -164,11 +238,21 @@ function singleRoleScore(ownWeights,t){
  }
  return sum;
 }
+function formatRequestedKey(requestedIds){
+ const n=requestedIds.length;
+ if(n===0)return '';
+ if(n===1)return requestedIds[0]||'';
+ if(n===2){
+  const a=requestedIds[0],b=requestedIds[1];
+  return a<=b?a+','+b:b+','+a;
+ }
+ return [...requestedIds].sort().join(',');
+}
 function grade(slots, champions, style, requestedIds=[],roleWeights={},context,scoreOnly=false) {
  const scope=context?.scope;
  slots=scopeSlots(slots,scope);
  const slotSignature=scoreOnly&&context?.scoreCache?signature(slots):undefined;
- const cacheKey=slotSignature===undefined?null:slotSignature+'|'+(requestedIds.length<=1?requestedIds[0]||'':[...requestedIds].sort().join(','));
+ const cacheKey=slotSignature===undefined?null:slotSignature+'|'+formatRequestedKey(requestedIds);
  if(cacheKey&&context.scoreCache.has(cacheKey))return context.scoreCache.get(cacheKey);
  const needsCombos=!scoreOnly||hasDamageLoadoutSlot(slots,context?.damageLoadoutMembers);
  const publicGrades=scoreOnly&&!needsCombos?context.publicGrades:null;
@@ -188,32 +272,56 @@ function grade(slots, champions, style, requestedIds=[],roleWeights={},context,s
  let score=ownWeights?singleRoleScore(ownWeights,t):
   scoreOnly?scalarCompositionScore(a,context):composition.rawScore;
  const fit=!scoreOnly||context?.enemyTraits?.count?opponentFit(a,context?.enemyTraits):null;
- const ranked=context?.rankedMatchup?a.members.map(member=>context.rankedMatchup(member.champion,member.role)).filter(Boolean):null;
- const rankedAdjustment=ranked?.length?ranked.reduce((sum,row)=>sum+row.adjustment,0)/ranked.length:0;
+ let ranked=null,rankedAdjustment=0;
+ if(context?.rankedMatchup){
+  if(scoreOnly){
+   let rCount=0,rSum=0;
+   for(let i=0;i<a.members.length;i++){
+    const row=context.rankedMatchup(a.members[i].champion,a.members[i].role);
+    if(row){rCount++;rSum+=row.adjustment;}
+   }
+   if(rCount)rankedAdjustment=rSum/rCount;
+  }else{
+   ranked=a.members.map(member=>context.rankedMatchup(member.champion,member.role)).filter(Boolean);
+   rankedAdjustment=ranked.length?ranked.reduce((sum,row)=>sum+row.adjustment,0)/ranked.length:0;
+  }
+ }
  score+=(fit?.adjustment??0)+rankedAdjustment;
  if(a.members.length>=3&&style==='balanced'&&Number.isFinite(a.avgDifficulty))score-=Math.max(0,a.avgDifficulty-6)*2;
- const needParty=!scoreOnly||(scope!=='bot'&&scope!=='solo'&&Boolean(context?.hasPairStatistics));
- const party=needParty?(scope==='party'?slots:slots.filter(s=>s.party)):null;
  const tempo=context?.play?.tempo;
- // Four/five-person pair tables are display evidence and have no score bonus.
- const pairMembers=scope==='bot'?slots:party;
- const pairEvidence=scope==='solo'||scoreOnly?null:context?.pairStatistics?.forMembers(pairMembers);
- score+=(scope==='solo'?0:scoreOnly?(context?.hasPairStatistics?context.pairStatistics.scoreForMembers(pairMembers):0):pairEvidence?.bonus)||0;
+ let party=null,pairMembers=null,pairEvidence=null;
+ if(scoreOnly){
+  if(scope!=='solo'&&context?.hasPairStatistics){
+   score+=context.pairStatistics.scoreForMembers(slots,scope!=='party'&&scope!=='bot')||0;
+  }
+ }else{
+  party=scope==='party'?slots:slots.filter(s=>s.party);
+  // Four/five-person pair tables are display evidence and have no score bonus.
+  pairMembers=scope==='bot'?slots:party;
+  pairEvidence=scope==='solo'?null:context?.pairStatistics?.forMembers(pairMembers);
+  score+=(scope==='solo'?0:pairEvidence?.bonus)||0;
+ }
  if(tempo&&tempo!=='any')score+=Math.min(strategyTraits(a,null)[tempo]||0,8);
  const preferPool=context?.poolMode==='prefer'?context.pool:null;
  const diffMult=style==='balanced'?.65:style==='fun'?.2:0;
  const easyDiff=context?.play?.difficulty==='easy';
  const rwMult=style==='balanced'?8:style==='fun'?3:0;
- const rolePools=context?.rolePools;
+ const preferRoleSets=context?.preferRoleSets;
+ const rolePools=preferRoleSets?null:context?.rolePools;
  const members=a.members;
+ const reqLen=requestedIds.length,req0=reqLen===1?requestedIds[0]:null;
  for(let i=0;i<members.length;i++){
   const m=members[i];
-  if(!requestedIds.includes(m.champion))continue;
+  if(reqLen===1?m.champion!==req0:!requestedIds.includes(m.champion))continue;
   if(preferPool&&preferPool.has(m.champion))score+=12;
   if(!m.p.roles.includes(m.role))score-=9;
   score-=m.p.difficulty*diffMult;
   if(easyDiff)score-=m.p.difficulty*2;
-  const rolePool=rolePools?.[m.role];if(rolePool?.mode==='prefer'&&rolePool.heroes.includes(m.champion))score+=15;
+  if(preferRoleSets){
+   if(preferRoleSets.get(m.role)?.has(m.champion))score+=15;
+  }else{
+   const rolePool=rolePools?.[m.role];if(rolePool?.mode==='prefer'&&rolePool.heroes.includes(m.champion))score+=15;
+  }
   score+=(roleWeights[m.roleWeightKey||`${m.champion}:${m.role}`]||0)*rwMult;
   if(m.role==='support'&&NON_SUPPORT_BUILDS.has(m.p.build))score-=9;
  }
@@ -290,8 +398,10 @@ function createOrderedRecommendationStream({slots,champions,style='fun',excluded
  creativePlan=automaticCreativePlan(creativePlan,catalogStatus,patch);
  if(Array.isArray(clientSession?.myTeam)){
   ({slots,session:clientSession}=clientRecommendationDraft(slots,clientSession,champions,{includePreselected,ownRole:ownRole||soloRole}));
-  const picked=new Set(clientSession.myTeam.map(player=>champions.find(champion=>Number(champion.key)===Number(player.championId))?.id).filter(Boolean));
-  const own=clientSession.myTeam.find(player=>player.cellId===clientSession.localPlayerCellId),ownId=champions.find(champion=>Number(champion.key)===Number(own?.championId))?.id;
+  const byKey=new Map();
+  for(let i=0;i<champions.length;i++){const c=champions[i],k=Number(c.key);if(!byKey.has(k))byKey.set(k,c);}
+  const picked=new Set(clientSession.myTeam.map(player=>byKey.get(Number(player.championId))?.id).filter(Boolean));
+  const own=clientSession.myTeam.find(player=>player.cellId===clientSession.localPlayerCellId),ownId=byKey.get(Number(own?.championId))?.id;
   if(ownId&&confirmedPlayerPick(own,clientSession)&&!lockedOwnSlot(slots,clientSession))throw Error('请先确认已锁定英雄的分路，再继续推荐');
   publicPicks=publicPicks.filter(id=>picked.has(id));publicAllies=publicAllies.filter(id=>picked.has(id));
   if(!ownId)confirmedPick=null;
@@ -301,7 +411,7 @@ function createOrderedRecommendationStream({slots,champions,style='fun',excluded
  // must choose the same graph anchors and plan identity for that same board.
  // Frozen adopted plans retain their own content and execution order.
  if(Array.isArray(slots)&&slots.every(s=>s&&typeof s==='object')){
-  slots=[...slots].sort((a,b)=>ROLES.findIndex(r=>r.id===a.role)-ROLES.findIndex(r=>r.id===b.role));
+  slots=[...slots].sort((a,b)=>(ROLE_ORDER[a.role]??-1)-(ROLE_ORDER[b.role]??-1));
   slots=clientContextDraft(slots,champions,clientSession,{scope:effectiveDraftScope(slots,scope),soloRole,bans:publicBans,eligibleByRole,party,includePreselected});
  }
  validateSlots(slots,champions);
@@ -315,15 +425,19 @@ function createOrderedRecommendationStream({slots,champions,style='fun',excluded
   if(!targets.length){
     return recommend({...options,clientSession:null,slots:slots.map(s=>({...s,party:false})),limit:1}).map(r=>readyCandidate({...r,slots:structuredClone(slots),scope:'solo',soloRole:soloRole||slots.find(s=>s.champion===soloChampion)?.role||'',title:'我的本局配置',reason:'已选英雄保留，可查看自己的出装与符文；本局位置由你确认。'}));
   }
+   const firstById=new Map();
+   for(let i=0;i<champions.length;i++)if(!firstById.has(champions[i].id))firstById.set(champions[i].id,champions[i]);
+   const priorPartyByRole=new Map(slots.map(s=>[s.role,s.party]));
    const candidates=[],errors=[];
   for(const role of targets){
    try{
     const localCommunity=communityCandidates?[]:null;
     const results=createOrderedRecommendationStream({...options,slots:slots.map(s=>({...s,party:s.role===role})),limit:offset+limit,offset:0},{communityCandidates:localCommunity,deferred,scoreSource});
-    const ownLineup=row=>row.slots.map(s=>({...s,party:slots.find(prior=>prior.role===s.role).party}));
+    const ownLineup=row=>row.slots.map(s=>({...s,party:priorPartyByRole.get(s.role)}));
+    const roleLabel=ROLE_NAME_BY_ID.get(role);
     const ownResult=(result,ownSlots=ownLineup(result))=>{
      const hero=ownSlots.find(slot=>slot.role===role).champion;
-     return {...result,scope:'solo',soloRole:role,title:ROLES.find(r=>r.id===role).name+' · '+champions.find(c=>c.id===hero)?.name,slots:ownSlots};
+     return {...result,scope:'solo',soloRole:role,title:roleLabel+' · '+firstById.get(hero)?.name,slots:ownSlots};
     };
     const ownCandidate=({row,render,fitException})=>{
      const ownSlots=ownLineup(row);
@@ -349,11 +463,29 @@ function createOrderedRecommendationStream({slots,champions,style='fun',excluded
  }
  const directVerified=Boolean(!deferred&&scoreSource.snapshot&&scoreSource.owner===champions);
  const publicSnapshot=directVerified||scoreSource.snapshot?.champions===champions?scoreSource.snapshot:null;
- const linkByChamp=new Map();for(const link of catalogLinks)for(const id of link.slice(0,2)){if(!linkByChamp.has(id))linkByChamp.set(id,[]);linkByChamp.get(id).push(link);}
+ const linkByChamp=new Map();
+ for(let i=0;i<catalogLinks.length;i++){
+  const link=catalogLinks[i];
+  for(let j=0;j<2;j++){
+   const id=link[j];
+   let list=linkByChamp.get(id);
+   if(!list){list=[];linkByChamp.set(id,list);}
+   list.push(link);
+  }
+ }
+ let preferRoleSets=null;
+ if(rolePools){
+  for(let i=0;i<ROLES.length;i++){
+   const rid=ROLES[i].id,rp=rolePools[rid];
+   if(rp?.mode==='prefer'&&Array.isArray(rp.heroes)&&rp.heroes.length){
+    (preferRoleSets??=new Map()).set(rid,new Set(rp.heroes));
+   }
+  }
+ }
  // Profiles are constant for one calculation; reuse them across the search beam.
  // Visibility affects fit in every draft; `enemy` separately controls which
  // heroes cannot be selected. Keep the legacy argument as the default.
- const context={byId:new Map(champions.map(c=>[c.id,c])),mandatoryOwn:lockedOwnSlot(slots,clientSession),publicAllies,profiles:publicProfiles(champions,publicSnapshot),pool:new Set(heroPool),poolMode,scope,play,rolePools,catalogStatus,catalogLinks,linkByChamp,enemyTraits:summarizeEnemyTraits(visibleEnemies,champions),comboCache:new Map(),scoreCache:new Map(),comboLoadouts:new Map()};
+ const context={byId:new Map(champions.map(c=>[c.id,c])),mandatoryOwn:lockedOwnSlot(slots,clientSession),publicAllies,profiles:publicProfiles(champions,publicSnapshot),pool:new Set(heroPool),poolMode,scope,play,rolePools,preferRoleSets,catalogStatus,catalogLinks,linkByChamp,enemyTraits:summarizeEnemyTraits(visibleEnemies,champions),comboCache:new Map(),scoreCache:new Map(),comboLoadouts:new Map()};
  const deliver=!deferred&&publicSnapshot?row=>detachDeliveredRow(row,context.byId):row=>row;
  context.baseMembers=new Map();context.averageDifficulty=style==='balanced';context.tempoRequested=play.tempo&&play.tempo!=='any';
  context.compositionScores=null;context.compositionScoreTable=null;context.publicGrades=null;
@@ -380,17 +512,28 @@ function createOrderedRecommendationStream({slots,champions,style='fun',excluded
  context.damageLoadoutMembers=damageLoadoutMembers;
  // Rune-page samples are used only as a coarse position-frequency signal.
  // They do not measure how strong a champion or a composition is.
+ const buildList=Object.values(builds);
  const maxSamples={},roleWeights={};
- for(const ref of Object.values(builds))if(Number.isFinite(ref.runeSamples))maxSamples[ref.champion]=Math.max(maxSamples[ref.champion]||1,ref.runeSamples);
- for(const ref of Object.values(builds))if(maxSamples[ref.champion])roleWeights[`${ref.champion}:${ref.role}`]=Math.max(0,Math.min(1,ref.runeSamples/maxSamples[ref.champion]));
+ let hasRoleWeights=false;
+ for(let i=0;i<buildList.length;i++){
+  const ref=buildList[i];
+  if(Number.isFinite(ref.runeSamples))maxSamples[ref.champion]=Math.max(maxSamples[ref.champion]||1,ref.runeSamples);
+ }
+ for(let i=0;i<buildList.length;i++){
+  const ref=buildList[i];
+  if(maxSamples[ref.champion]){
+   roleWeights[`${ref.champion}:${ref.role}`]=Math.max(0,Math.min(1,ref.runeSamples/maxSamples[ref.champion]));
+   hasRoleWeights=true;
+  }
+ }
  const targets=draftTargets(slots,scope);
  // A single target reuses its initial scores in the beam. With multiple
  // targets the beam scores distinct partial lineups; cache their pairs only.
  if(targets.length>1)context.scoreCache=null;
  const unavailable=slots.find(s=>s.champion&&!targets.includes(s.role)&&(publicBans.includes(s.champion)||enemy.includes(s.champion)));
- if(unavailable)throw Error(`${ROLES.find(r=>r.id===unavailable.role).name}的${context.byId.get(unavailable.champion).name}${publicBans.includes(unavailable.champion)?'已被本局禁用':'已被敌方选走，本局不能重复选择'}；已保留阵容，请同步选人或解锁调整后重新推荐`);
+ if(unavailable)throw Error(`${ROLE_NAME_BY_ID.get(unavailable.role)}的${context.byId.get(unavailable.champion).name}${publicBans.includes(unavailable.champion)?'已被本局禁用':'已被敌方选走，本局不能重复选择'}；已保留阵容，请同步选人或解锁调整后重新推荐`);
  const ownUnavailable=slots.find(s=>s.champion&&!targets.includes(s.role)&&Array.isArray(eligibleByRole[s.role])&&!eligibleByRole[s.role].includes(s.champion)&&!(confirmedPick?.role===s.role&&confirmedPick.champion===s.champion));
- if(ownUnavailable)throw Error(ROLES.find(r=>r.id===ownUnavailable.role).name+'的'+context.byId.get(ownUnavailable.champion).name+'不在本机当前可选范围；已保留阵容，请核对我的位置、同步选人或解锁调整后重新推荐');
+ if(ownUnavailable)throw Error(ROLE_NAME_BY_ID.get(ownUnavailable.role)+'的'+context.byId.get(ownUnavailable.champion).name+'不在本机当前可选范围；已保留阵容，请核对我的位置、同步选人或解锁调整后重新推荐');
  if(!targets.length){
   const g=completePartyPlan(grade(slots,champions,style,[],{},context),slots,context);
   // A newly joined party member needs their own job. Keep the saved subgroup
@@ -428,7 +571,7 @@ function createOrderedRecommendationStream({slots,champions,style='fun',excluded
  const banned=new Set(publicBans),publicSelected=new Set([...enemy.filter(Boolean),...publicPicks,...publicAllies].filter(id=>context.byId.has(id)));
  const occupied=new Set(fixed.map(s=>s.champion).filter(Boolean)),excludedHeroes=new Set(excluded);
  const {byId}=context;
- const supportedBySource=new Set((Array.isArray(sourceRoles)?sourceRoles:[]).filter(r=>byId.has(r?.champion)&&ROLES.some(role=>role.id===r.role)).map(r=>r.champion+':'+r.role));
+ const supportedBySource=new Set((Array.isArray(sourceRoles)?sourceRoles:[]).filter(r=>byId.has(r?.champion)&&ROLE_NAME_BY_ID.has(r.role)).map(r=>r.champion+':'+r.role));
  const candidateSets={};
  // Candidate filtering and grading share profiles for unique hero IDs.
  // Duplicates use their original first-filtered and last-graded records.
@@ -438,6 +581,7 @@ function createOrderedRecommendationStream({slots,champions,style='fun',excluded
   const local=Array.isArray(eligibleByRole[role])?new Set(eligibleByRole[role]):null;
   const eligibility=eligibilityStepsByRole[role],hasDisabledList=local&&eligibility?.disabledKnown===true;
   const pickable=hasDisabledList?(Array.isArray(eligibility.pickable)?new Set(eligibility.pickable):null):local;
+  const roleOnlySet=rolePools[role]?.mode==='only'?new Set(rolePools[role].heroes||[]):null;
   const filters=[
    ['本机可选资格',pickable&& (c=>pickable.has(c.id))],
    ['临时禁用',hasDisabledList&& (c=>local.has(c.id))],
@@ -446,7 +590,7 @@ function createOrderedRecommendationStream({slots,champions,style='fun',excluded
    ['阵容已占用',occupied.size&& (c=>!occupied.has(c.id))],
    ['个人排除',excludedHeroes.size&& (c=>!excludedHeroes.has(c.id))],
    ['个人英雄池',poolMode==='only'&& (c=>context.pool.has(c.id))],
-   ['分路英雄池',rolePools[role]?.mode==='only'&& (c=>rolePools[role].heroes?.includes(c.id))],
+   ['分路英雄池',roleOnlySet&& (c=>roleOnlySet.has(c.id))],
    ['下路仅远程',role==='bottom'&&play.meleeBottom===false&& (c=>!Number.isFinite(c.stats?.attackrange)||c.stats.attackrange>250)],
   ];
   let remaining=champions;
@@ -458,19 +602,28 @@ function createOrderedRecommendationStream({slots,champions,style='fun',excluded
   let candidates=remaining.filter(c=>play.unusual===false?conventionalRole(c,role,profCache):profOf(c,role).roles.includes(role)||supportedBySource.has(c.id+':'+role));
   // Curated pairs can deliberately use unconventional roles.
   const extras=play.unusual===false?[]:[...DUOS.filter(d=>reviewedCatalogEntry(d,catalogStatus,context.patch)).flatMap(d=>comboMembers(d).filter(m=>m.role===role).map(m=>m.champion)),...TRIOS.filter(t=>reviewedCatalogEntry(t,catalogStatus,context.patch)).flatMap(t=>t.members.filter(m=>m.role===role).map(m=>m.champion))];
-  for(const id of extras)if(remaining.includes(byId.get(id))&&!candidates.some(c=>c.id===id))candidates.push(byId.get(id));
+  if(extras.length){
+   const remainingSet=new Set(remaining);
+   const candIds=new Set(candidates.map(c=>c.id));
+   for(const id of extras){
+    const hero=byId.get(id);
+    if(remainingSet.has(hero)&&!candIds.has(id)){candIds.add(id);candidates.push(hero);}
+   }
+  }
   steps.push({label:play.unusual===false?'仅常规分路':'分路适配',remaining:candidates.length});
   if(!candidates.length){
    const zero=steps.findIndex(step=>step.remaining===0);
    const counts=steps.slice(0,zero+1).map(step=>`${step.label} ${step.remaining}`).join(' → ');
-   const lane=ROLES.find(r=>r.id===role).name;
+   const lane=ROLE_NAME_BY_ID.get(role);
    throw Object.assign(new Error(`${lane}没有可选英雄：${steps[zero].label}筛到 0 位（${counts}）`),{candidateFilterSteps:steps});
   }
   const index=slotIndex.get(role);
+  const singleReq=[null];
   candidates=candidates.map(c=>{
    const lineup=fixed.slice();
    lineup[index]={...lineup[index],champion:c.id};
-   return {c,score:grade(lineup,champions,style,[c.id],roleWeights,context,true)};
+   singleReq[0]=c.id;
+   return {c,score:grade(lineup,champions,style,singleReq,roleWeights,context,true)};
   }).sort((a,b)=>b.score-a.score||a.c.id.localeCompare(b.c.id));
   candidateSets[role]=candidates.map(x=>x.c);
  }
@@ -489,7 +642,7 @@ function createOrderedRecommendationStream({slots,champions,style='fun',excluded
     // rules apply. Other drafts reuse just the mechanism score.
     if(['fun','balanced','wild'].includes(style)&&!context.mandatoryOwn&&!publicAllies.length&&!context.enemyTraits.count&&
        !context.rankedMatchup&&!context.hasPairStatistics&&!context.tempoRequested&&play.difficulty!=='easy'&&poolMode!=='prefer'&&
-       !Object.keys(roleWeights).length&&ROLES.every(({id})=>rolePools[id]?.mode!=='prefer')&&champions.every(c=>typeof c.id==='string'&&c.id)){
+       !hasRoleWeights&&!preferRoleSets&&champions.every(c=>typeof c.id==='string'&&c.id)){
      context.publicGrades=scores.publicGrades;
      context.championOrder=new Map(champions.map((champion,index)=>[champion.id,index]));
     }
@@ -512,20 +665,46 @@ function createOrderedRecommendationStream({slots,champions,style='fun',excluded
  }
  const familiarSeeds=familiarityLineups(fixed,targets,candidateSets,exploration,randomSeed);
  let finished=[...discoveryLineups(fixed,targets,candidateSets,randomSeed),...familiarSeeds].map(slots=>({slots,score:0}));
+ const probeSlot={champion:'',role:''};
  for(const seed of new Map(seeds.map(seed=>[signature(seed),seed])).values()) {
   let beam=[{slots:seed,score:0}];
   for(const role of ['bottom','support','jungle','mid','top'].filter(r=>targets.includes(r)&&!seed[slotIndex.get(r)].champion)) {
    const next=[];
    const index=slotIndex.get(role),requestedIndex=targets.indexOf(role);
+   const rolePoolList=candidateSets[role];
+   probeSlot.role=role;
    // Wide drafts keep every valid authored seed. Bound generic expansions,
    // while retaining low-ranked catalog links and authored skill partners.
    for(const partial of beam){
-    const candidates=targets.length<4?candidateSets[role]:candidateSets[role].filter((c,rank)=>rank<24||(context.linkByChamp.get(c.id)||[]).some(link=>partial.slots.some(s=>s.champion===(link[0]===c.id?link[1]:link[0])))||partial.slots.some(s=>s.champion&&context.cooperationGraph.edge({champion:c.id,role},s)?.family.startsWith('pair:')));
-    const requestedIds=targetIndexes.map(i=>partial.slots[i].champion);
-    for(const c of candidates){
-     if(partial.slots.some(s=>s.champion===c.id))continue;
-     const result=partial.slots.slice();
-     result[index]={...result[index],champion:c.id};requestedIds[requestedIndex]=c.id;
+    const pSlots=partial.slots;
+    const requestedIds=targetIndexes.map(i=>pSlots[i].champion);
+    for(let rank=0;rank<rolePoolList.length;rank++){
+     const c=rolePoolList[rank],cid=c.id;
+     if(targets.length>=4&&rank>=24){
+      let linked=false;
+      const links=context.linkByChamp.get(cid);
+      if(links){
+       for(let li=0;li<links.length&&!linked;li++){
+        const partner=links[li][0]===cid?links[li][1]:links[li][0];
+        for(let si=0;si<pSlots.length;si++){if(pSlots[si].champion===partner){linked=true;break;}}
+       }
+      }
+      if(!linked&&COOPERATION_PAIR_CHAMPIONS.has(cid)){
+       probeSlot.champion=cid;
+       for(let si=0;si<pSlots.length;si++){
+        const s=pSlots[si];
+        if(s.champion&&COOPERATION_PAIR_CHAMPIONS.has(s.champion)&&context.cooperationGraph.edge(probeSlot,s)?.family.startsWith('pair:')){
+         linked=true;break;
+        }
+       }
+      }
+      if(!linked)continue;
+     }
+     let alreadyPicked=false;
+     for(let si=0;si<pSlots.length;si++){if(pSlots[si].champion===cid){alreadyPicked=true;break;}}
+     if(alreadyPicked)continue;
+     const result=pSlots.slice();
+     result[index]={...result[index],champion:cid};requestedIds[requestedIndex]=cid;
      const score=grade(result,champions,style,requestedIds,roleWeights,context,true);
      next.push({slots:result,score});
     }
@@ -547,7 +726,7 @@ function createOrderedRecommendationStream({slots,champions,style='fun',excluded
  const ranks=new Map([...unique].map(([id,entry])=>[id,{
   id,entry,priority:Number(!!matchesTempo(entry)),
   rankScore:entry.score+(randomSeed?seededFraction(randomSeed,id)*(style==='balanced'?5:style==='fun'?8:11):0),
-  heroes:targets.map(role=>entry.slots.find(slot=>slot.role===role).champion),
+  heroes:targetIndexes.map(idx=>entry.slots[idx].champion),
   style:(entry.trio||entry.duo)?.style||'balanced',similarity:0,
  }]));
  // An explicit play preference remains first. Within it, actual fit and
@@ -631,11 +810,11 @@ function createOrderedRecommendationStream({slots,champions,style='fun',excluded
   const row=attachPartyCounterplay({
    ...entry,id,targets,scope,origin,
    ...(communityRecommendation?{communityRecommendation,communityCombinationId}:{}),
-  title:execution?.name||entry.creative?.name||entry.trio?.name||entry.duo?.name||entry.adaptive?.name||'职能搭配参考',
-  reason:execution?.why||entry.creative?.why||entry.trio?.why||entry.duo?.why||entry.adaptive?.why||entry.connections[0]?.[2]||`${describeComposition(entry.analysis)}。${entry.analysis.missing.length?`短板是${entry.analysis.missing.join('、')}，具体补充作用见方案详情。`:'具体补充作用见方案详情。'}`,
-  reasonPoints:points,
-  catalogState:catalogStatus[(entry.trio||entry.duo)?.id]||null,
-  strategy:strategySummary(entry.analysis,summaryCombo(entry),play.tempo,context.enemyTraits),
+   title:execution?.name||entry.creative?.name||entry.trio?.name||entry.duo?.name||entry.adaptive?.name||'职能搭配参考',
+   reason:execution?.why||entry.creative?.why||entry.trio?.why||entry.duo?.why||entry.adaptive?.why||entry.connections[0]?.[2]||`${describeComposition(entry.analysis)}。${entry.analysis.missing.length?`短板是${entry.analysis.missing.join('、')}，具体补充作用见方案详情。`:'具体补充作用见方案详情。'}`,
+   reasonPoints:points,
+   catalogState:catalogStatus[(entry.trio||entry.duo)?.id]||null,
+   strategy:strategySummary(entry.analysis,summaryCombo(entry),play.tempo,context.enemyTraits),
    contributions:explainContributions(scopedFixed,scopeSlots(entry.slots,scope),targets,champions,context,{before:sharedBefore,after:entry.analysis}),
   },scope,champions,visibleEnemies,context.patch);
   return {...row,recommendationSource};
@@ -810,7 +989,6 @@ export function explainContributions(fixed,next,targets,champions,context,reuse=
  // `reuse.after` must be analyzeTeam(next) with the same context; recommend
  // passes entry.analysis, which grade already computed for those exact slots.
  const before=reuse?.before||analyzeTeam(fixed,champions,context),labels={frontline:'前排承伤',engage:'先手控制',peel:'后排保护',sustain:'持续输出',poke:'远程消耗',aoe:'范围伤害'};
- const damageName={ad:'物理',ap:'法术',mixed:'混合'};
  const after=reuse?.after||analyzeTeam(next,champions,context);
  const graph=context?.cooperationGraph||createCooperationGraph(champions);
  const kept=new Set(fixed.filter(s=>s.champion&&!targets.includes(s.role)).map(s=>s.champion));
@@ -893,7 +1071,7 @@ export function mergeClientSession(slots, session, champions, {autoArrange=true,
  for(const p of ordered){
   if(placed.has(p.cellId))continue;
   const champion=byKey.get(Number(p.championId)),declared=CLIENT_POSITION_ROLES[String(p.assignedPosition||'').toUpperCase()],prior=slots.find(s=>s.clientCellId===p.cellId);
-  const member=party?.status==='known'&&party.members?.find(value=>value.cellId===p.cellId),intentRole=ROLES.some(value=>value.id===member?.intentRole)?member.intentRole:'';
+  const member=party?.status==='known'&&party.members?.find(value=>value.cellId===p.cellId),intentRole=ROLE_NAME_BY_ID.has(member?.intentRole)?member.intentRole:'';
   const preferred=[declared,...(!declared&&intentRole?[intentRole]:[]),...(!declared&&prior?.champion===champion.id?[prior.role]:[]),...(roleOrder[champion.id]||[]),...profile(champion).roles,...ROLES.map(r=>r.id)].filter((r,i,a)=>r&&a.indexOf(r)===i);
   let target=next.find(s=>s.role===declared&&!Number.isInteger(s.clientCellId)&&(!s.champion||autoArrange&&(s.automaticPosition||!s.locked)));
   if(!target&&autoArrange)target=preferred.map(r=>next.find(s=>s.role===r)).find(s=>s&&!s.champion&&!Number.isInteger(s.clientCellId));

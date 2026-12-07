@@ -6,6 +6,35 @@ import {analyzeGames,analyzePlayers,calculateTogetherTimes,findOutliersByIqr} fr
 export {findOutliersByIqr};
 const PINGS=['allInPings','assistMePings','basicPings','commandPings','dangerPings','enemyMissingPings','enemyVisionPings','getBackPings','holdPings','needVisionPings','onMyWayPings','pushPings','retreatPings','visionClearedPings'];
 const CHALLENGES=['soloKills','effectiveHealAndShielding','knockEnemyIntoTeamAndKill','killsNearEnemyTurret','killsUnderOwnTurret','earliestDragonTakedown','maxCsAdvantageOnLaneOpponent'];
+const METRIC_PAIRS=[
+ ['totalDamageDealtToChampions','damage'],
+ ['physicalDamageDealtToChampions','physicalDamage'],
+ ['magicDamageDealtToChampions','magicDamage'],
+ ['trueDamageDealtToChampions','trueDamage'],
+ ['totalDamageTaken','damageTaken'],
+ ['physicalDamageTaken','physicalTaken'],
+ ['magicDamageTaken','magicTaken'],
+ ['trueDamageTaken','trueTaken'],
+ ['goldEarned','gold'],
+ ['goldSpent','goldSpent'],
+ ['damageDealtToTurrets','towerDamage'],
+ ['totalHeal','heal'],
+ ['visionScore','vision'],
+ ['timeCCingOthers','cc'],
+ ['doubleKills','doubleKills'],
+ ['tripleKills','tripleKills'],
+ ['quadraKills','quadraKills'],
+ ['pentaKills','pentaKills'],
+];
+const RATIO_METRIC_PREFIXES=[
+ ['championDamage','damage'],
+ ['damageTaken','damageTaken'],
+ ['gold','gold'],
+ ['cs','cs'],
+ ['towerDamage','towerDamage'],
+ ['visionScore','vision'],
+ ['totalDamageShieldedOnTeammates','shield'],
+];
 const POSITIONS=new Set(['TOP','JUNGLE','MIDDLE','BOTTOM','UTILITY']);
 const known=value=>typeof value==='number'&&Number.isFinite(value);
 const zero=value=>number(value)??0;
@@ -15,23 +44,42 @@ const coordinate=value=>number(value?.x)!==null&&number(value?.y)!==null?{x:valu
 export function normalizeAkariMatch(raw,source='lcu',puuid=''){
   const match=normalizeMatch(raw,source,puuid);
   if(!match)return null;
-  const data=source==='sgp'?raw.json:raw;
+  const isSgp=source==='sgp';
+  const data=isSgp?raw.json:raw;
   for(let index=0;index<match.participants.length;index++){
-    const participant=match.participants[index],original=data.participants[index],stats=source==='sgp'?original:original.stats||{};
+    const participant=match.participants[index],original=data.participants[index],stats=isSgp?original:original.stats||{};
     participant.totalMinionsKilled=number(stats.totalMinionsKilled);
     participant.neutralMinionsKilled=number(stats.neutralMinionsKilled);
     participant.physicalTaken=number(stats.physicalDamageTaken);
     participant.magicTaken=number(stats.magicDamageTaken??stats.magicalDamageTaken);
     participant.trueTaken=number(stats.trueDamageTaken);
-    participant.pings=Object.fromEntries(PINGS.map(key=>[key,number(stats[key])]));
-    if(!Object.values(participant.pings).some(known))participant.pings=null;
-    participant.challenges=Object.fromEntries(CHALLENGES.map(key=>[key,number(stats.challenges?.[key]??stats[key])]));
-    participant.soloKills=participant.challenges.soloKills;
+    const pings={};
+    let hasKnownPing=false;
+    for(let i=0;i<PINGS.length;i++){
+      const key=PINGS[i],val=number(stats[key]);
+      pings[key]=val;
+      if(val!==null)hasKnownPing=true;
+    }
+    participant.pings=hasKnownPing?pings:null;
+    const rawChallenges=stats.challenges;
+    const challenges={};
+    for(let i=0;i<CHALLENGES.length;i++){
+      const key=CHALLENGES[i];
+      challenges[key]=number(rawChallenges?.[key]??stats[key]);
+    }
+    participant.challenges=challenges;
+    participant.soloKills=challenges.soloKills;
   }
   return match;
 }
 
 function canonicalParticipant(p){
+  const challenges={};
+  const pCh=p.challenges;
+  for(let i=0;i<CHALLENGES.length;i++){
+    const key=CHALLENGES[i];
+    challenges[key]=number(pCh?.[key]??(key==='soloKills'?p.soloKills:null));
+  }
   const out={
     participantId:zero(p.id),puuid:p.puuid||'',championId:zero(p.champion),
     riotIdGameName:'',riotIdTagline:'',profileIcon:0,
@@ -42,11 +90,17 @@ function canonicalParticipant(p){
     spell1Id:zero(p.spells?.[0]),spell2Id:zero(p.spells?.[1]),
     win:p.result==='win',gameEndedInEarlySurrender:false,gameEndedInSurrender:p.surrender===true,teamEarlySurrendered:false,
     perks:{styles:[],statPerks:null},
-    challenges:Object.fromEntries(CHALLENGES.map(key=>[key,number(p.challenges?.[key]??(key==='soloKills'?p.soloKills:null))])),
-    ...Object.fromEntries(PINGS.map(key=>[key,zero(p.pings?.[key])]))
+    challenges,
   };
-  const metrics={totalDamageDealtToChampions:'damage',physicalDamageDealtToChampions:'physicalDamage',magicDamageDealtToChampions:'magicDamage',trueDamageDealtToChampions:'trueDamage',totalDamageTaken:'damageTaken',physicalDamageTaken:'physicalTaken',magicDamageTaken:'magicTaken',trueDamageTaken:'trueTaken',goldEarned:'gold',goldSpent:'goldSpent',damageDealtToTurrets:'towerDamage',totalHeal:'heal',visionScore:'vision',timeCCingOthers:'cc',doubleKills:'doubleKills',tripleKills:'tripleKills',quadraKills:'quadraKills',pentaKills:'pentaKills'};
-  for(const [field,key] of Object.entries(metrics))out[field]=zero(p[key]);
+  const pPings=p.pings;
+  for(let i=0;i<PINGS.length;i++){
+    const key=PINGS[i];
+    out[key]=pPings?zero(pPings[key]):0;
+  }
+  for(let i=0;i<METRIC_PAIRS.length;i++){
+    const pair=METRIC_PAIRS[i];
+    out[pair[0]]=zero(p[pair[1]]);
+  }
   out.totalDamageShieldedOnTeammates=number(p.shield);
   // The original adapter expects a complete ping object. Partial pings are gated after analysis.
   return out;
@@ -63,75 +117,153 @@ function canonicalSummary(game){
 
 function completeRoster(game){
   if(!game.completeTeams||!Array.isArray(game.participants)||game.participants.length>30)return false;
-  const ids=game.participants.map(p=>p.id);
-  if(ids.some(id=>!Number.isSafeInteger(id)||id<=0)||new Set(ids).size!==ids.length)return false;
+  const parts=game.participants,n=parts.length;
+  const seenIds=new Set();
+  for(let i=0;i<n;i++){
+    const id=parts[i].id;
+    if(!Number.isSafeInteger(id)||id<=0||seenIds.has(id))return false;
+    seenIds.add(id);
+  }
   if(game.arena){
     const teams=new Map();
-    for(const p of game.participants){
+    for(let i=0;i<n;i++){
+      const p=parts[i];
       if(!/^CHERRY-[1-9]\d*$/.test(p.team)||!Number.isSafeInteger(p.placement)||p.placement<=0)return false;
-      const list=teams.get(p.team)||[];list.push(p);teams.set(p.team,list);
+      let list=teams.get(p.team);if(!list){list=[];teams.set(p.team,list);}list.push(p);
     }
     const size=game.queue===1750?3:2;
     return teams.size>=2&&[...teams.values()].every(team=>team.length===size&&team.every(p=>p.placement===team[0].placement&&p.placement<=teams.size));
   }
-  return game.participants.length===10&&[100,200].every(teamId=>game.participants.filter(p=>p.teamId===teamId&&p.team===`TEAM-${teamId}`).length===5);
+  if(n!==10)return false;
+  let c100=0,c200=0;
+  for(let i=0;i<10;i++){
+    const p=parts[i];
+    if(p.teamId===100&&p.team==='TEAM-100')c100++;
+    else if(p.teamId===200&&p.team==='TEAM-200')c200++;
+  }
+  return c100===5&&c200===5;
 }
 
 const KEPT_EVENTS=new Set(['CHAMPION_KILL','ELITE_MONSTER_KILL']);
 /** Keeps only what the analysis reads from a normalized timeline (a few percent of it), so many players' samples can be held at once. */
 export function compactAkariTimeline(timeline){
   if(!Array.isArray(timeline?.frames))return timeline;
-  const events=Array.isArray(timeline.events)?timeline.events:null;
+  const srcFrames=timeline.frames,frames=new Array(srcFrames.length);
+  for(let i=0;i<srcFrames.length;i++){
+    const frame=srcFrames[i],srcPlayers=frame.players||[],players=new Array(srcPlayers.length);
+    for(let j=0;j<srcPlayers.length;j++){
+      const p=srcPlayers[j];
+      players[j]={id:p.id,position:p.position,level:p.level,cs:p.cs,damage:p.damage};
+    }
+    frames[i]=frame.eventsKnown===false?{timestamp:frame.timestamp,eventsKnown:false,players}:{timestamp:frame.timestamp,players};
+  }
+  const srcEvents=Array.isArray(timeline.events)?timeline.events:null;
+  if(!srcEvents)return {frames};
+  const events=[];
+  for(let i=0;i<srcEvents.length;i++){
+    const event=srcEvents[i];
+    if(!KEPT_EVENTS.has(event?.type))continue;
+    events.push({type:event.type,timestamp:event.timestamp,killerId:event.killerId,victimId:event.victimId,killerTeamId:event.killerTeamId,assists:event.assists,assistsKnown:event.assistsKnown,position:event.position,monster:event.monster});
+  }
   return {
-    frames:timeline.frames.map(frame=>({timestamp:frame.timestamp,...(frame.eventsKnown===false?{eventsKnown:false}:{}),players:(frame.players||[]).map(p=>({id:p.id,position:p.position,level:p.level,cs:p.cs,damage:p.damage}))})),
-    ...(events?{events:events.filter(event=>KEPT_EVENTS.has(event?.type)).map(event=>({type:event.type,timestamp:event.timestamp,killerId:event.killerId,victimId:event.victimId,killerTeamId:event.killerTeamId,assists:event.assists,assistsKnown:event.assistsKnown,position:event.position,monster:event.monster})),eventCount:Number.isSafeInteger(timeline.eventCount)?timeline.eventCount:events.length}:{})
+    frames,
+    events,
+    eventCount:Number.isSafeInteger(timeline.eventCount)?timeline.eventCount:srcEvents.length,
   };
+}
+
+function findFrameIndex(frames,timestamp){
+  let lo=0,hi=frames.length;
+  while(lo<hi){
+    const mid=(lo+hi)>>>1;
+    if(frames[mid].timestamp>=timestamp)hi=mid;
+    else lo=mid+1;
+  }
+  return lo<frames.length?lo:frames.length-1;
+}
+
+function findSelfFrame(frame,selfId){
+  const players=frame?.players;
+  if(!players)return undefined;
+  for(let i=0;i<players.length;i++)if(players[i].id===selfId)return players[i];
+  return undefined;
 }
 
 // Rebuild the original frame envelope from normalized frames plus their flat event list.
 function canonicalTimeline(timeline,game){
-  if(!Array.isArray(timeline?.frames)||!timeline.frames.length||timeline.frames.length>240)return null;
-  const roster=new Map(game.participants.map(p=>[p.id,p]));
-  const sourceFrames=timeline.frames;
-  if(sourceFrames.some((frame,index)=>!known(frame.timestamp)||frame.timestamp<0||index>0&&frame.timestamp<=sourceFrames[index-1].timestamp))return null;
-  const frames=sourceFrames.map(frame=>({timestamp:frame.timestamp,participantFrames:Object.fromEntries((frame.players||[]).filter(p=>roster.has(p.id)).map(p=>{
-    const value={participantId:p.id,position:coordinate(p.position),level:number(p.level),minionsKilled:zero(p.cs),jungleMinionsKilled:0};
-    if(known(p.damage)){
-      value.damageStats={totalDamageDoneToChampions:p.damage};
-      value.championStats={}; // Marks the original detailed-frame branch; no invented champion stats.
-    }
-    return [p.id,value];
-  })),events:[]}));
+  const sourceFrames=timeline?.frames;
+  if(!Array.isArray(sourceFrames)||!sourceFrames.length||sourceFrames.length>240)return null;
+  const frameLen=sourceFrames.length;
+  let allEventsKnown=Array.isArray(timeline.events),minuteFrames=true;
+  for(let i=0;i<frameLen;i++){
+    const ts=sourceFrames[i].timestamp;
+    if(!known(ts)||ts<0||(i>0&&ts<=sourceFrames[i-1].timestamp))return null;
+    if(sourceFrames[i].eventsKnown===false)allEventsKnown=false;
+    if(minuteFrames&&Math.abs(ts-i*60000)>1500)minuteFrames=false;
+  }
   const events=Array.isArray(timeline.events)?timeline.events:[],eventCount=Number.isSafeInteger(timeline.eventCount)?timeline.eventCount:events.length;
   if(eventCount>15000)return null;
-   let objectiveTeams=true,eventTimes=Array.isArray(timeline.events)&&sourceFrames.every(frame=>frame.eventsKnown!==false),killIdentities=true,killPositions=true,soloObjectives=true;
-  for(const event of events){
-    if(!['CHAMPION_KILL','ELITE_MONSTER_KILL'].includes(event.type))continue;
+  const roster=new Map();
+  for(let i=0;i<game.participants.length;i++)roster.set(game.participants[i].id,game.participants[i]);
+  const frames=new Array(frameLen);
+  for(let i=0;i<frameLen;i++){
+    const frame=sourceFrames[i],players=frame.players||[],participantFrames={};
+    for(let j=0;j<players.length;j++){
+      const p=players[j];
+      if(!roster.has(p.id))continue;
+      const value={participantId:p.id,position:coordinate(p.position),level:number(p.level),minionsKilled:zero(p.cs),jungleMinionsKilled:0};
+      if(known(p.damage)){
+        value.damageStats={totalDamageDoneToChampions:p.damage};
+        value.championStats={}; // Marks the original detailed-frame branch; no invented champion stats.
+      }
+      participantFrames[p.id]=value;
+    }
+    frames[i]={timestamp:frame.timestamp,participantFrames,events:[]};
+  }
+  let objectiveTeams=true,eventTimes=allEventsKnown,killIdentities=true,killPositions=true,soloObjectives=true;
+  const selfId=game.self.id;
+  for(let i=0;i<events.length;i++){
+    const event=events[i];
+    const type=event.type;
+    if(type!=='CHAMPION_KILL'&&type!=='ELITE_MONSTER_KILL')continue;
     if(!known(event.timestamp)||event.timestamp<0){eventTimes=false;continue;}
     const killer=roster.get(event.killerId),explicit=number(event.killerTeamId);
-    const killerTeamId=[100,200].includes(explicit)?explicit:[100,200].includes(killer?.teamId)?killer.teamId:null;
-    const assists=Array.isArray(event.assists)?event.assists.filter(id=>roster.has(id)):[];
-    const normalized={type:event.type,timestamp:event.timestamp,killerId:number(event.killerId),victimId:number(event.victimId),killerTeamId,assistingParticipantIds:assists,position:coordinate(event.position),monsterType:event.monster||''};
-    if(event.type==='ELITE_MONSTER_KILL'){
+    const killerTeamId=(explicit===100||explicit===200)?explicit:(killer?.teamId===100||killer?.teamId===200)?killer.teamId:null;
+    const rawAssists=event.assists;
+    const hasAssistsArray=Array.isArray(rawAssists);
+    const assists=[];
+    let allAssistsInRoster=true;
+    if(hasAssistsArray){
+      for(let a=0;a<rawAssists.length;a++){
+        const aid=rawAssists[a];
+        if(roster.has(aid))assists.push(aid);
+        else allAssistsInRoster=false;
+      }
+    }
+    const pos=coordinate(event.position);
+    const normalized={type,timestamp:event.timestamp,killerId:number(event.killerId),victimId:number(event.victimId),killerTeamId,assistingParticipantIds:assists,position:pos,monsterType:event.monster||''};
+    if(type==='ELITE_MONSTER_KILL'){
       if(!killerTeamId||explicit!==null&&killer&&explicit!==killer.teamId)objectiveTeams=false;
       if(!event.monster)objectiveTeams=false;
-       if(!Array.isArray(event.assists)||event.assistsKnown===false)soloObjectives=false;
+      if(!hasAssistsArray||event.assistsKnown===false)soloObjectives=false;
     }else{
-       if(!roster.has(event.victimId)||event.killerId!==0&&!killer||!Array.isArray(event.assists)||event.assistsKnown===false||(event.assists||[]).some(id=>!roster.has(id)))killIdentities=false;
-      if((event.killerId===game.self.id||assists.includes(game.self.id))&&event.timestamp<=14*60000&&!normalized.position)killPositions=false;
+      if(!roster.has(event.victimId)||event.killerId!==0&&!killer||!hasAssistsArray||event.assistsKnown===false||!allAssistsInRoster)killIdentities=false;
+      if((event.killerId===selfId||assists.includes(selfId))&&event.timestamp<=14*60000&&!pos)killPositions=false;
     }
-    const index=frames.findIndex(frame=>frame.timestamp>=event.timestamp);
-    frames[index<0?frames.length-1:index].events.push(normalized);
+    frames[findFrameIndex(frames,event.timestamp)].events.push(normalized);
   }
-  const minuteFrames=sourceFrames.every((frame,index)=>Math.abs(frame.timestamp-index*60000)<=1500);
-  const coversEnd=known(game.duration)&&game.duration>0&&sourceFrames.at(-1).timestamp>=game.duration*1000-90000;
-  const sampled=sourceFrames.slice(1,15),selfFrame=frame=>(frame?.players||[]).find(p=>p.id===game.self.id);
-  const positions=sampled.length>0&&sampled.every(frame=>coordinate(selfFrame(frame)?.position));
-  const at3=selfFrame(sourceFrames[3]),at4=selfFrame(sourceFrames[4]);
+  const lastTs=sourceFrames[frameLen-1].timestamp;
+  const coversEnd=known(game.duration)&&game.duration>0&&lastTs>=game.duration*1000-90000;
+  const sampleEnd=frameLen<15?frameLen:15;
+  let positions=sampleEnd>1;
+  for(let i=1;i<sampleEnd;i++){
+    if(!coordinate(findSelfFrame(sourceFrames[i],selfId)?.position)){positions=false;break;}
+  }
+  const at3=findSelfFrame(sourceFrames[3],selfId),at4=findSelfFrame(sourceFrames[4],selfId);
   const earlyGank=minuteFrames&&known(at3?.cs)&&known(at3?.level)&&!!at4&&killPositions&&killIdentities&&eventTimes;
-  const earlyDeaths=eventTimes&&killIdentities&&sourceFrames.at(-1).timestamp>=Math.min(game.duration*1000,15*60000)-1500;
+  const earlyDeaths=eventTimes&&killIdentities&&lastTs>=Math.min(game.duration*1000,15*60000)-1500;
   return {details:{source:'sgp',gameId:game.id,data:{json:{frames}}},availability:{
-    frames:frames.length,events:eventCount,objectives:objectiveTeams&&eventTimes&&coversEnd,
+    frames:frameLen,events:eventCount,objectives:objectiveTeams&&eventTimes&&coversEnd,
     soloObjectives,earlyDeaths,positions:!!positions&&minuteFrames,killPositions:killPositions&&killIdentities&&eventTimes&&coversEnd,
     earlyGank,minuteFrames,coversEnd,csSplit:false
   }};
@@ -141,20 +273,30 @@ function metricDependencies(game){
   const p=game.self,team=game.participants.filter(q=>q.team===p.team),all=game.participants;
   const self=key=>known(p[key]),every=(list,key)=>list.every(q=>known(q[key]));
   const duration=known(game.duration)&&game.duration>0,kda=self('kills')&&self('deaths')&&self('assists');
-  const out={teamParticipantCount:true,win:true,kda,killParticipation:self('kills')&&self('assists')&&every(team,'kills'),damageGoldEfficiency:self('damage')&&self('gold'),killDamageEfficiency:self('kills')&&every(team,'kills')&&every(team,'damage'),healingRatioToTeamAverageDamageTaken:self('heal')&&every(team,'damageTaken'),championDamagePerMinute:self('damage')&&duration,csPerMinute:self('cs')&&duration};
-  for(const [prefix,key] of [['championDamage','damage'],['damageTaken','damageTaken'],['gold','gold'],['cs','cs'],['towerDamage','towerDamage'],['visionScore','vision'],['totalDamageShieldedOnTeammates','shield']]){
-    out[`${prefix}RatioToTeamMax`]=every(team,key);
-    out[`${prefix}RatioToExpectedContribution`]=every(team,key);
-    out[`${prefix}RatioToMax`]=every(all,key);
-    out[`${prefix}PercentageOfTeam`]=every(team,key);
+  const teamKills=every(team,'kills'),teamDamage=every(team,'damage'),teamTaken=every(team,'damageTaken');
+  const out={teamParticipantCount:true,win:true,kda,killParticipation:self('kills')&&self('assists')&&teamKills,damageGoldEfficiency:self('damage')&&self('gold'),killDamageEfficiency:self('kills')&&teamKills&&teamDamage,healingRatioToTeamAverageDamageTaken:self('heal')&&teamTaken,championDamagePerMinute:self('damage')&&duration,csPerMinute:self('cs')&&duration};
+  for(let i=0;i<RATIO_METRIC_PREFIXES.length;i++){
+    const [prefix,key]=RATIO_METRIC_PREFIXES[i];
+    const teamOk=key==='damage'?teamDamage:key==='damageTaken'?teamTaken:every(team,key);
+    const allOk=teamOk&&every(all,key);
+    out[`${prefix}RatioToTeamMax`]=teamOk;
+    out[`${prefix}RatioToExpectedContribution`]=teamOk;
+    out[`${prefix}RatioToMax`]=allOk;
+    out[`${prefix}PercentageOfTeam`]=teamOk;
   }
   return out;
 }
 
 const SCORE_DEPS={kdaScore:['kda'],winRateScore:['win'],dmgScore:['championDamageRatioToExpectedContribution'],dmgTakenScore:['damageTakenRatioToExpectedContribution'],healingScore:['healingRatioToTeamAverageDamageTaken'],csScore:['csPerMinute'],goldScore:['goldRatioToExpectedContribution'],participationScore:['killParticipation'],visionScore:['visionScoreRatioToExpectedContribution']};
+const SCORE_DEP_ENTRIES=Object.entries(SCORE_DEPS);
 function gateScore(score,dependencies){
-  for(const [key,fields] of Object.entries(SCORE_DEPS))if(!fields.every(field=>dependencies[field]))score[key]=null;
-  if(Object.keys(SCORE_DEPS).some(key=>score[key]===null)){score.total=null;score.outstanding=null;score.extraordinary=null;}
+  let anyNull=false;
+  for(let i=0;i<SCORE_DEP_ENTRIES.length;i++){
+    const [key,fields]=SCORE_DEP_ENTRIES[i];
+    if(!fields.every(field=>dependencies[field])){score[key]=null;anyNull=true;}
+    else if(score[key]===null)anyNull=true;
+  }
+  if(anyNull){score.total=null;score.outstanding=null;score.extraordinary=null;}
 }
 
 function aggregateAvailability(output,rows){
@@ -173,11 +315,12 @@ function aggregateAvailability(output,rows){
     summary[key]=samples(test);
     if(!all(test))output.summary[key]=null;
   }
-  for(const [key,fields] of Object.entries(SCORE_DEPS)){
+  for(let i=0;i<SCORE_DEP_ENTRIES.length;i++){
+    const [key,fields]=SCORE_DEP_ENTRIES[i];
     const test=row=>fields.every(field=>row.metrics[field]);score[key]=samples(test);
     if(!all(test))output.akariScore[key]=null;
   }
-  if(Object.keys(SCORE_DEPS).some(key=>output.akariScore[key]===null)){output.akariScore.total=null;output.akariScore.outstanding=null;output.akariScore.extraordinary=null;}
+  if(SCORE_DEP_ENTRIES.some(([key])=>output.akariScore[key]===null)){output.akariScore.total=null;output.akariScore.outstanding=null;output.akariScore.extraordinary=null;}
   if(output.summary.kdaCv<0)output.summary.kdaCv=null; // Original -1 sentinel: zero mean has no CV.
   if(!all(row=>POSITIONS.has(row.game.self.position)))output.positions=null;
   if(output.spells&&!all(row=>row.game.self.spells?.length===2&&row.game.self.spells.every(known)))output.spells={flashOnD:null,flashOnF:null};
@@ -228,6 +371,7 @@ function gateJungle(output,rows){
 /** Original AggregatedAnalysis shape, with conservative nulls when any metric dependency is absent. */
 export function analyzeAkariHistory(games,{timelines={}}={}){
   const rows=[],seen=new Set();let target='';
+  const isMap=timelines instanceof Map;
   for(const game of Array.isArray(games)?games:[]){
     if(!game?.self||!validPuuid(game.self.puuid)||!['win','loss'].includes(game.self.result)||!completeRoster(game))continue;
     if(game.pve||game.gameType!=='MATCHED_GAME')continue;
@@ -235,30 +379,46 @@ export function analyzeAkariHistory(games,{timelines={}}={}){
     if(!game.participants.some(p=>p.id===game.self.id&&p.puuid===game.self.puuid))continue;
     if(target&&target!==game.self.puuid)throw Error('Akari history requires a single query target');
     target=game.self.puuid;seen.add(game.id);
-    const timeline=canonicalTimeline(timelines instanceof Map?timelines.get(game.id):timelines[game.id],game);
+    const timeline=canonicalTimeline(isMap?timelines.get(game.id):timelines[game.id],game);
     rows.push({game,summary:canonicalSummary(game),timeline,metrics:metricDependencies(game)});
   }
   if(!rows.length)return null;
   rows.sort((a,b)=>(b.game.created??0)-(a.game.created??0)||b.game.id-a.game.id);
-  const output=analyzeGames(rows.map(row=>({gameId:row.game.id,summary:row.summary,...(row.timeline?{details:row.timeline.details}:{})})),target);
+  const output=analyzeGames(rows.map(row=>row.timeline?{gameId:row.game.id,summary:row.summary,details:row.timeline.details}:{gameId:row.game.id,summary:row.summary}),target);
   const availability=aggregateAvailability(output,rows);
+  const rowsByChampion=new Map();
+  for(let i=0;i<rows.length;i++){
+    const cid=rows[i].game.self.champion;
+    let list=rowsByChampion.get(cid);
+    if(!list){list=[];rowsByChampion.set(cid,list);}
+    list.push(rows[i]);
+  }
   // Run all upstream aggregates before mutating the cached single results.
   for(const champion of Object.values(output.champions)){
-    const championRows=rows.filter(row=>row.game.self.champion===champion.championId);
+    const championRows=rowsByChampion.get(champion.championId)||[];
     champion.availability=aggregateAvailability(champion,championRows);
     gateJungle(champion.jungle,championRows);
   }
   gateJungle(output.jungle,rows);
-  for(const row of rows){
-    const single=output.map[row.game.id];
+  for(let i=0;i<rows.length;i++){
+    const row=rows[i],single=output.map[row.game.id];
     for(const key of Object.keys(single.summary))if(row.metrics[key]===false)single.summary[key]=null;
     gateScore(single.akariScore,row.metrics);gateTimeline(single,row);
   }
-  const detailed=rows.filter(row=>row.timeline);
-  if(output.details&&detailed.some(row=>!row.timeline.availability.earlyDeaths))output.details.avgEarlyDeathsWithEnemyJunglerInvolved=null;
+  const detailed=[];
+  const timelineAvailabilities={};
+  let missingEarlyDeaths=false;
+  for(let i=0;i<rows.length;i++){
+    const row=rows[i];
+    if(!row.timeline)continue;
+    detailed.push(row);
+    timelineAvailabilities[row.game.id]=row.timeline.availability;
+    if(!row.timeline.availability.earlyDeaths)missingEarlyDeaths=true;
+  }
+  if(output.details&&missingEarlyDeaths)output.details.avgEarlyDeathsWithEnemyJunglerInvolved=null;
   output.availability={...availability,inputCount:Array.isArray(games)?games.length:0,includedCount:rows.length,excludedCount:(Array.isArray(games)?games.length:0)-rows.length,
     details:output.detailsCount,csSplit:false,conservative:true,
-    timelines:Object.fromEntries(detailed.map(row=>[row.game.id,row.timeline.availability]))};
+    timelines:timelineAvailabilities};
   return output;
 }
 

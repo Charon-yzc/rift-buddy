@@ -21,34 +21,80 @@ export function attributePreparation(champion){
 function rankCap(champion,key,level){
  // Same-patch CharacterRecords/Root SpellLevelUpInfoList: these first ranks
  // require level 2, independently of points spent in another ability.
- if(level<(firstUnlock[champion]?.[key]||1))return 0;
- if(champion==='Yuumi'&&key==='Q')return Math.min(6,Math.ceil(level/2));
- if(champion==='Udyr'||champion==='Jayce'&&key!=='R')return Math.min(6,Math.ceil(level/2));
+ const unlock=firstUnlock[champion]?.[key];
+ if(unlock!==undefined&&level<unlock||level<1)return 0;
+ const half=(level+1)>>1;
+ if(champion==='Yuumi'&&key==='Q')return half<6?half:6;
+ if(champion==='Udyr'||champion==='Jayce'&&key!=='R')return half<6?half:6;
  if(champion==='Jayce')return 1;
- if(key==='R')return (freeUltimate.has(champion)?1:0)+[6,11,16].filter(n=>level>=n).length;
- return Math.min(5,Math.ceil(level/2));
+ if(key==='R')return (freeUltimate.has(champion)?1:0)+(level>=16?3:level>=11?2:level>=6?1:0);
+ return half<5?half:5;
 }
 export function skillMechanismNote(champion){
- return champion==='Yuumi'?'Q 可升六级，第六级从英雄11级解锁；W 的主动投入从2级开始。尚未验证实时数据中自动可用 W 的等级与已投点对应关系，暂展示所选静态顺序，不推算本次升级。':champion==='Azir'?'一级只能学习 W；Q / E 从英雄2级解锁，攒点时按当前英雄等级确认，不要求先投入 W。':['Shen','Zilean'].includes(champion)?'一级可学习 Q / E，W 从英雄2级解锁；攒点时按当前英雄等级确认，不要求先投入其他技能。':champion==='Udyr'?'四种姿态都可从一级学习，第六级在英雄11级解锁；R不是普通大招。':champion==='Jayce'?'R自动学习，不消耗技能点；Q / W / E各可升六级，第六级在英雄11级解锁。':freeUltimate.has(champion)?'R在一级自带一级，不消耗技能点；后续R在6 / 11 / 16级升级。':champion==='Aphelios'?'技能自动成长，升级点用于攻击力、攻速与穿甲；请按游戏内属性加点，实时技能等级不能还原已投属性点。':'';
+ return champion==='Yuumi'?'Q 可升六级，第六级从英雄11级解锁；W 的主动投入从2级开始。尚未验证实时数据中自动可用 W 的等级与已投点对应关系，暂展示所选静态顺序，不推算本次升级。':champion==='Azir'?'一级只能学习 W；Q / E 从英雄2级解锁，攒点时按当前英雄等级确认，不要求先投入 W。':(champion==='Shen'||champion==='Zilean')?'一级可学习 Q / E，W 从英雄2级解锁；攒点时按当前英雄等级确认，不要求先投入其他技能。':champion==='Udyr'?'四种姿态都可从一级学习，第六级在英雄11级解锁；R不是普通大招。':champion==='Jayce'?'R自动学习，不消耗技能点；Q / W / E各可升六级，第六级在英雄11级解锁。':freeUltimate.has(champion)?'R在一级自带一级，不消耗技能点；后续R在6 / 11 / 16级升级。':champion==='Aphelios'?'技能自动成长，升级点用于攻击力、攻速与穿甲；请按游戏内属性加点，实时技能等级不能还原已投属性点。':'';
 }
 export function legalSkillOrder(order,champion=null){
- if(typeof order!=='string'||!/^([QWER]){3,18}$/.test(order))return false;
+ if(typeof order!=='string'||order.length<3||order.length>18)return false;
  return legalSkillPrefix(order,champion);
 }
 export function legalSkillPrefix(order,champion=null){
- if(typeof order!=='string'||!/^([QWER]){0,18}$/.test(order))return false;
- if(champion==='Aphelios')return false;
- const ranks=initialRanks(champion);
- for(let i=0;i<order.length;i++){const k=order[i],level=i+1;if(champion==='Jayce'&&k==='R')return false;ranks[k]++;if(ranks[k]>rankCap(champion,k,level))return false;}
+ if(typeof order!=='string'||order.length>18||champion==='Aphelios')return false;
+ const isJayce=champion==='Jayce';
+ let q=0,w=0,e=0,r=freeUltimate.has(champion)||isJayce?1:0;
+ for(let i=0;i<order.length;i++){
+  const c=order.charCodeAt(i),level=i+1;
+  if(c===81){if(++q>rankCap(champion,'Q',level))return false;}
+  else if(c===87){if(++w>rankCap(champion,'W',level))return false;}
+  else if(c===69){if(++e>rankCap(champion,'E',level))return false;}
+  else if(c===82){if(isJayce||++r>rankCap(champion,'R',level))return false;}
+  else return false;
+ }
  return true;
 }
 export function fillSkillOrder(prefix,champion,{preferred='',priority='QWE',first='QWE'}={}){
- if(!legalSkillPrefix(prefix,champion))return null;
- preferred=typeof preferred==='string'?preferred:'';priority=typeof priority==='string'?priority:'QWE';first=typeof first==='string'?first:'';
+ if(typeof prefix!=='string'||prefix.length>18||champion==='Aphelios')return null;
+ const isJayce=champion==='Jayce',isUdyr=champion==='Udyr';
+ let q=0,w=0,e=0,r=freeUltimate.has(champion)||isJayce?1:0;
+ for(let i=0;i<prefix.length;i++){
+  const c=prefix.charCodeAt(i),level=i+1;
+  if(c===81){if(++q>rankCap(champion,'Q',level))return null;}
+  else if(c===87){if(++w>rankCap(champion,'W',level))return null;}
+  else if(c===69){if(++e>rankCap(champion,'E',level))return null;}
+  else if(c===82){if(isJayce||++r>rankCap(champion,'R',level))return null;}
+  else return null;
+ }
+ preferred=typeof preferred==='string'?preferred:'';
+ priority=typeof priority==='string'?priority:'QWE';
+ first=typeof first==='string'?first:'';
+ const tryAdd=(k,level)=>{
+  if(k==='Q'){if(q+1<=rankCap(champion,'Q',level)){q++;return true;}return false;}
+  if(k==='W'){if(w+1<=rankCap(champion,'W',level)){w++;return true;}return false;}
+  if(k==='E'){if(e+1<=rankCap(champion,'E',level)){e++;return true;}return false;}
+  if(k==='R'){if(!isJayce&&r+1<=rankCap(champion,'R',level)){r++;return true;}return false;}
+  return false;
+ };
  let order=prefix;
  while(order.length<18){
-  const i=order.length,choices=[preferred[i],i<3?first[i]:null,champion!=='Udyr'?'R':null,...priority,'Q','W','E','R'];
-  const key=choices.find(k=>k&&legalSkillPrefix(order+k,champion));if(!key)return null;order+=key;
+  const i=order.length,level=i+1;
+  let picked='';
+  const c0=preferred[i];
+  if(c0&&tryAdd(c0,level))picked=c0;
+  else if(i<3&&first[i]&&tryAdd(first[i],level))picked=first[i];
+  else if(!isUdyr&&tryAdd('R',level))picked='R';
+  else {
+   for(let p=0;p<priority.length;p++){
+    const cp=priority[p];
+    if(cp&&tryAdd(cp,level)){picked=cp;break;}
+   }
+   if(!picked){
+    if(tryAdd('Q',level))picked='Q';
+    else if(tryAdd('W',level))picked='W';
+    else if(tryAdd('E',level))picked='E';
+    else if(tryAdd('R',level))picked='R';
+   }
+  }
+  if(!picked)return null;
+  order+=picked;
  }
  return order;
 }
@@ -81,29 +127,65 @@ export function skillOptions(champion,live){
  // Yuumi's automatically available W has no verified Live Client rank/point
  // mapping here. Static paid-point sequences are supported; do not infer the
  // next live investment from an unverified initial W value.
- if(!live?.matched||['Aphelios','Yuumi'].includes(champion)||!Number.isInteger(live.level)||live.level<1||live.level>30)return null;
+ if(!live?.matched||(champion==='Aphelios'||champion==='Yuumi')||!Number.isInteger(live.level)||live.level<1||live.level>30)return null;
  const ranks=live.skills;
- const initial=initialRanks(champion),cap=k=>rankCap(champion,k,live.level);
- if(!keys.every(k=>Number.isInteger(ranks?.[k])&&ranks[k]>=initial[k]&&ranks[k]<=cap(k)))return null;
- const spent=keys.reduce((n,k)=>n+ranks[k]-initial[k],0),points=Math.min(18,live.level)-spent;
+ if(!ranks)return null;
+ const initial=initialRanks(champion);
+ const rq=ranks.Q,rw=ranks.W,re=ranks.E,rr=ranks.R,lvl=live.level;
+ const cq=rankCap(champion,'Q',lvl),cw=rankCap(champion,'W',lvl),ce=rankCap(champion,'E',lvl),cr=rankCap(champion,'R',lvl);
+ if(!Number.isInteger(rq)||rq<initial.Q||rq>cq||!Number.isInteger(rw)||rw<initial.W||rw>cw||!Number.isInteger(re)||re<initial.E||re>ce||!Number.isInteger(rr)||rr<initial.R||rr>cr)return null;
+ const spent=(rq-initial.Q)+(rw-initial.W)+(re-initial.E)+(rr-initial.R),points=(lvl<18?lvl:18)-spent;
  if(points<0)return null;
- return {ranks,initial,spent,points,standardUltimate:champion!=='Udyr',allowed:points?keys.filter(k=>(champion!=='Jayce'||k!=='R')&&ranks[k]<cap(k)):[]};
+ const allowed=[];
+ if(points>0){
+  if(rq<cq)allowed.push('Q');
+  if(rw<cw)allowed.push('W');
+  if(re<ce)allowed.push('E');
+  if(champion!=='Jayce'&&rr<cr)allowed.push('R');
+ }
+ return {ranks,initial,spent,points,standardUltimate:champion!=='Udyr',allowed};
 }
 export function nextSkill(champion,priority,first,live,order=null){
  const options=skillOptions(champion,live);if(!options?.points)return null;
  const {allowed,spent,ranks}=options;
  if(legalSkillOrder(order,champion)&&spent<order.length){
-  const expected={...options.initial};for(const k of order.slice(0,spent+1))expected[k]++;
-  const wanted=[order[spent],...(priority||''),'Q','W','E','R'].find(k=>allowed.includes(k)&&ranks[k]<expected[k]);
-  if(wanted)return wanted;
+  const expected={Q:options.initial.Q,W:options.initial.W,E:options.initial.E,R:options.initial.R};
+  for(let i=0;i<=spent;i++)expected[order[i]]++;
+  const firstCandidate=order[spent];
+  if(allowed.includes(firstCandidate)&&ranks[firstCandidate]<expected[firstCandidate])return firstCandidate;
+  if(typeof priority==='string'){
+   for(let i=0;i<priority.length;i++){
+    const k=priority[i];
+    if(allowed.includes(k)&&ranks[k]<expected[k])return k;
+   }
+  }
+  for(let i=0;i<keys.length;i++){
+   const k=keys[i];
+   if(allowed.includes(k)&&ranks[k]<expected[k])return k;
+  }
  }
  if(options.standardUltimate&&allowed.includes('R'))return 'R';
  // Banked points must not skip earlier unlocks merely because the player is now level 3+.
  const opening=typeof first==='string'&&spent<3?first[spent]:null;
  if(opening&&allowed.includes(opening))return opening;
  const slots=champion==='Udyr'?'QWER':'QWE';
- const unlearned=[...(first||''),...(priority||'')].find(k=>slots.includes(k)&&ranks[k]===0&&allowed.includes(k));
- return unlearned||[...(priority||'')].find(k=>slots.includes(k)&&allowed.includes(k))||null;
+ if(typeof first==='string'){
+  for(let i=0;i<first.length;i++){
+   const k=first[i];
+   if(slots.includes(k)&&ranks[k]===0&&allowed.includes(k))return k;
+  }
+ }
+ if(typeof priority==='string'){
+  for(let i=0;i<priority.length;i++){
+   const k=priority[i];
+   if(slots.includes(k)&&ranks[k]===0&&allowed.includes(k))return k;
+  }
+  for(let i=0;i<priority.length;i++){
+   const k=priority[i];
+   if(slots.includes(k)&&allowed.includes(k))return k;
+  }
+ }
+ return null;
 }
 const protection={
  Lux:{priority:'WEQ',skill:'W',why:'W 曲光屏障可保护友军，提高等级会缩短冷却，适合频繁接团时补保护。',tradeoff:'会推迟 E 的消耗与清线；护盾需要命中队友。'},

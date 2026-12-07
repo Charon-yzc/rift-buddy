@@ -2,6 +2,10 @@ import {fingerprint,reuseUnchangedJSON} from './content-fingerprint.mjs';
 import {captureMechanicSourceAnchor,mechanicSourceInput,validMechanicSourceAnchor} from './mechanic-source.mjs';
 export {fingerprint} from './content-fingerprint.mjs';
 
+const lookupGetter=Object.prototype.__lookupGetter__;
+const lookupSetter=Object.prototype.__lookupSetter__;
+const propIsEnumerable=Object.prototype.propertyIsEnumerable;
+
 function firstById(rows){
  const byId=new Map();
  for(const row of rows){
@@ -14,9 +18,17 @@ function firstById(rows){
 
 // Share only within a review of one catalog and game-data snapshot.
 export function createCatalogReviewIndex(catalog,data){
+ const runes=[];
+ for(let i=0;i<data.runes.length;i++){
+  const slots=data.runes[i].slots;
+  for(let j=0;j<slots.length;j++){
+   const rs=slots[j].runes;
+   for(let k=0;k<rs.length;k++)runes.push(rs[k]);
+  }
+ }
  return {
   championsById:firstById(data.champions),
-  runesById:firstById(data.runes.flatMap(tree=>tree.slots.flatMap(slot=>slot.runes))),
+  runesById:firstById(runes),
   loadoutsById:firstById(catalog?.loadouts||[]),
   recordCache:new Map(),recordSources:new Map(),hashCache:new Map(),sourceCache:new Map(),
   loadoutRecords:new Map(),loadoutHashes:new Map(),
@@ -26,7 +38,7 @@ export function createCatalogReviewIndex(catalog,data){
 const championRecord=champion=>({stats:champion.stats,mechanics:champion.mechanics});
 const itemRecord=item=>({description:item.description,stats:item.stats,gold:item.gold,from:item.from,specialRecipe:item.specialRecipe,maps:item.maps,inStore:item.inStore,requiredChampion:item.requiredChampion,requiredAlly:item.requiredAlly});
 const runeRecord=rune=>({name:rune.name,description:rune.longDesc||rune.shortDesc});
-const recordHashes=new WeakMap(),championSources=new WeakMap();
+const recordHashes=new WeakMap(),championSources=new WeakMap(),anchorHashes=new WeakMap();
 const arraySome=Array.prototype.some;
 
 function dependencyValue(index,key,source,project,hashes){
@@ -57,10 +69,14 @@ function collectDependencies(entry,catalog,data,index,hashes){
   const saved=byLoadout.get(loadout);
   if(saved){Object.assign(result,saved);continue;}
   const dependencies={};
-  for(const id of [...loadout.items,loadout.boots,...loadout.late,...(loadout.early||[])]){
+  const addItem=id=>{
    const key='item:'+id;
    dependencies[key]=dependencyValue(index,key,data.items[id],itemRecord,hashes);
-  }
+  };
+  for(let i=0;i<loadout.items.length;i++)addItem(loadout.items[i]);
+  addItem(loadout.boots);
+  for(let i=0;i<loadout.late.length;i++)addItem(loadout.late[i]);
+  if(loadout.early)for(let i=0;i<loadout.early.length;i++)addItem(loadout.early[i]);
   for(const runeKey of loadout.runes)for(const id of catalog.runes[runeKey]?.page.selectedPerkIds||[]){
    if(id<5000||id>5013){
     const key='rune:'+id;
@@ -95,9 +111,9 @@ function sameSourceRecord(current,reviewed,nested=false){
  if(!reviewed||Object.getPrototypeOf(reviewed)!==Object.prototype)return false;
  const keys=Object.keys(current);
  if(keys.length!==Object.keys(reviewed).length)return false;
- for(const key of keys){
-  const property=Object.getOwnPropertyDescriptor(reviewed,key);
-  if(!property?.enumerable||!Object.hasOwn(property,'value'))return false;
+ for(let i=0;i<keys.length;i++){
+  const key=keys[i];
+  if(!Object.hasOwn(reviewed,key)||!propIsEnumerable.call(reviewed,key)||lookupGetter.call(reviewed,key)||lookupSetter.call(reviewed,key))return false;
   const value=current[key],reviewedValue=reviewed[key];
   if(!nested&&(key==='character'||key==='dataDragon')){
    if(!sameSourceRecord(value,reviewedValue,true))return false;
@@ -134,7 +150,8 @@ function indexedSourceMatches(index,champion,patch,anchor,legacyFingerprint){
   return true;
  }
  source.hash??=fingerprint(source.input);
- return source.hash===fingerprint(anchor.input);
+ const anchorHash=reuseUnchangedJSON(anchorHashes,anchor,anchor.input,()=>fingerprint(anchor.input));
+ return source.hash===anchorHash;
 }
 
 export function dependencyChanges(entry,catalog,data,index=createCatalogReviewIndex(catalog,data)){

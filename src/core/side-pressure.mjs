@@ -11,10 +11,30 @@ const supportMoves={
  Taliyah:'先清线再看 R 墙体的实际路径与落点，安全才转场；到场 E/W 接同一目标，不让墙挡住己方回撤，也不把墙当伤害。',
  Pantheon:'先处理本局兵线或营地，R 可用且实际落点安全才转场；落地 W 实际眩晕后 Q/普攻，E 留反击，不单凭大招覆盖决定越塔。',
 };
+export function hasSidePressurePair(a,b){
+ if(a.role==='top'&&sidelanes.has(a.champion)&&(Boolean(supportMoves[b.champion])||b.role==='jungle'))return true;
+ if(b.role==='top'&&sidelanes.has(b.champion)&&(Boolean(supportMoves[a.champion])||a.role==='jungle'))return true;
+ return false;
+}
 export function sidePressureActors(members){
- const side=members.find(m=>m.role==='top'&&sidelanes.has(m.champion));
- const mover=members.find(m=>m!==side&&supportMoves[m.champion])||members.find(m=>m!==side&&m.role==='jungle');
- if(!side||!mover)return null;
+ let side=null;
+ for(let i=0;i<members.length;i++){
+  const m=members[i];
+  if(m.role==='top'&&sidelanes.has(m.champion)){side=m;break;}
+ }
+ if(!side)return null;
+ let mover=null;
+ for(let i=0;i<members.length;i++){
+  const m=members[i];
+  if(m!==side&&supportMoves[m.champion]){mover=m;break;}
+ }
+ if(!mover){
+  for(let i=0;i<members.length;i++){
+   const m=members[i];
+   if(m!==side&&m.role==='jungle'){mover=m;break;}
+  }
+ }
+ if(!mover)return null;
  return {side,mover};
 }
 export function sidePressureRoute(members,graph){

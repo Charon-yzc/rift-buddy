@@ -1,5 +1,5 @@
 import {catalogChoiceMatches,catalogPlanCurrent} from './catalog-choice.mjs';
-import {DUOS,TRIOS,CROSS_SYNERGIES,profile} from './rules.mjs';
+import {DUOS,TRIOS,CROSS_SYNERGIES,profile,conventionalRole} from './rules.mjs';
 import {comboLoadout,loadoutOptions,LOADOUTS,RUNE_PLANS,SKILL_PLANS} from './loadouts.mjs';
 import {creativePlanMatches,creativeMemberCombo,validateCreativePlan} from './creative-plan.mjs';
 import {createCooperationGraph} from './cooperation.mjs';
@@ -8,6 +8,15 @@ import {comboKey} from './combo-members.mjs';
 import {threatNotes,describeCurve,describeForgiveness,controlChainLabel} from './strategy.mjs';
 
 const TEAM_TRAITS=['frontline','engage','peel','sustain','poke','aoe'];
+const singleProfileBox={cur:null,get(){return this.cur;}};
+function computeRelationshipKey(role,champion,p,c){
+ const tank=p.build==='tank'||p.build==='supportTank';
+ const off=!tank&&p.build!=='enchanter';
+ const carry=!!p.sustain&&off;
+ const ranged=(c?.stats?.attackrange??0)>250;
+ const bits=(p.peel?1:0)|(p.engage?2:0)|(p.frontline?4:0)|(p.poke?8:0)|(p.aoe?16:0)|(carry?32:0)|(off?64:0)|(ranged?128:0);
+ return `${role}:${champion}:${bits}`;
+}
 
 export function signature(slots){
  const n=slots.length;
@@ -125,7 +134,15 @@ export function teamAnalysis(slots,champions,context,scoreOnly,catalogMatches,co
    }
   }
   const p=loadout?.damage?{...base,damage:loadout.damage,damageWeights:loadout.damage==='ap'?{ad:0.1,ap:0.9}:loadout.damage==='ad'?{ad:0.9,ap:0.1}:{ad:0.5,ap:0.5}}:base;
-  const member=compact?{champion:s.champion,role:s.role,c,p,roleWeightKey:key}:{...s,c,p,catalogLoadoutId:loadoutId};
+  let member;
+  if(compact){
+   singleProfileBox.cur=p;
+   const conv=Boolean(c&&conventionalRole(c,s.role,singleProfileBox));
+   singleProfileBox.cur=null;
+   member={champion:s.champion,role:s.role,c,p,roleWeightKey:key,relKey:computeRelationshipKey(s.role,s.champion,p,c),conv};
+  }else{
+   member={...s,c,p,catalogLoadoutId:loadoutId};
+  }
   baseMembers?.set(key,member);members.push(member);
  }
  const avgDifficulty=!compact||context.averageDifficulty?averageDifficulty(members):null;

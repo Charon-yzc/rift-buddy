@@ -56,35 +56,68 @@ export const PUBLIC_STAT_FIELDS=Object.freeze(Object.fromEntries(PUBLIC_STAT_GRO
 // Akari's SGP types declare these flags as numbers, despite boolean rendering.
 // Preserve their actual 0/1 wire values; do not coerce strings or other fields.
 const NUMERIC_FLAGS=new Set(['highestChampionDamage','hadOpenNexus','PlayerBehavior_IsHeroInCombat']);
-const scalar=(value,field)=>field.format==='boolean'?(typeof value==='boolean'||NUMERIC_FLAGS.has(field.key)&&(value===0||value===1)?value:null):(typeof value==='number'&&Number.isFinite(value)&&Math.abs(value)<=1e12?value:null);
-const own=(object,key)=>object&&typeof object==='object'&&Object.hasOwn(object,key)?object[key]:undefined;
+const COMPILED_STAT_FIELDS=Object.freeze(Object.values(PUBLIC_STAT_FIELDS).map(f=>Object.freeze({
+ key:f.key,
+ isBoolean:f.format==='boolean',
+ allowNumericFlag:NUMERIC_FLAGS.has(f.key),
+})));
+const COMPILED_STAT_BY_KEY=Object.freeze(Object.fromEntries(COMPILED_STAT_FIELDS.map(f=>[f.key,f])));
+
+function scalarCompiled(value,isBoolean,allowNumericFlag){
+ if(isBoolean){
+  return typeof value==='boolean'||(allowNumericFlag&&(value===0||value===1))?value:null;
+ }
+ return typeof value==='number'&&Number.isFinite(value)&&value>=-1e12&&value<=1e12?value:null;
+}
+
 export function cleanPublicStats(participant,source='lcu'){
- const stats=source==='sgp'?participant:participant?.stats;
+ const isSgp=source==='sgp';
+ const stats=isSgp?participant:participant?.stats;
+ const hasStats=Boolean(stats&&typeof stats==='object');
+ const rawBehavior=isSgp&&hasStats&&Object.hasOwn(stats,'PlayerBehavior')?stats.PlayerBehavior:null;
+ const behavior=rawBehavior&&typeof rawBehavior==='object'?rawBehavior:null;
+ const rawChallenges=isSgp&&hasStats&&Object.hasOwn(stats,'challenges')?stats.challenges:null;
+ const challenges=rawChallenges&&typeof rawChallenges==='object'?rawChallenges:null;
  const values={};
- for(const field of Object.values(PUBLIC_STAT_FIELDS)){
+ for(let i=0;i<COMPILED_STAT_FIELDS.length;i++){
+  const f=COMPILED_STAT_FIELDS[i];
+  const key=f.key,isBool=f.isBoolean,numFlag=f.allowNumericFlag;
   // Akari explicitly reads these two public SGP subobjects; missions and all
   // other nested objects are intentionally excluded. Only primitives survive.
-  let value=scalar(own(stats,field.key),field);
-  if(source==='sgp'){
-   const behavior=scalar(own(own(stats,'PlayerBehavior'),field.key),field),challenge=scalar(own(own(stats,'challenges'),field.key),field),nested=challenge??behavior;
-   if(nested!==null)value=nested;
+  let value=hasStats&&Object.hasOwn(stats,key)?scalarCompiled(stats[key],isBool,numFlag):null;
+  if(isSgp){
+   const chVal=challenges&&Object.hasOwn(challenges,key)?scalarCompiled(challenges[key],isBool,numFlag):null;
+   if(chVal!==null)value=chVal;
+   else if(behavior&&Object.hasOwn(behavior,key)){
+    const bhVal=scalarCompiled(behavior[key],isBool,numFlag);
+    if(bhVal!==null)value=bhVal;
+   }
   }
-  values[field.key]=value;
+  values[key]=value;
  }
- if(values.damageGoldEfficiency===null&&values.totalDamageDealtToChampions!==null&&values.goldEarned>0)values.damageGoldEfficiency=scalar(values.totalDamageDealtToChampions/values.goldEarned,PUBLIC_STAT_FIELDS.damageGoldEfficiency);
+ if(values.damageGoldEfficiency===null&&values.totalDamageDealtToChampions!==null&&values.goldEarned>0){
+  values.damageGoldEfficiency=scalarCompiled(values.totalDamageDealtToChampions/values.goldEarned,false,false);
+ }
  return values;
 }
 // Exact aliases support already-normalized cards while the normalizer adopts
 // publicStats. Never infer a component or a missing total from other fields.
 const ALIASES=Object.freeze({kills:'kills',deaths:'deaths',assists:'assists',champLevel:'level',totalDamageDealtToChampions:'damage',physicalDamageDealtToChampions:'physicalDamage',magicDamageDealtToChampions:'magicDamage',trueDamageDealtToChampions:'trueDamage',totalDamageTaken:'damageTaken',physicalDamageTaken:'physicalTaken',magicDamageTaken:'magicTaken',trueDamageTaken:'trueTaken',goldEarned:'gold',goldSpent:'goldSpent',totalHeal:'heal',visionScore:'vision',damageDealtToTurrets:'towerDamage',timeCCingOthers:'cc',totalDamageShieldedOnTeammates:'shield',totalHealsOnTeammates:'allyHeal',soloKills:'soloKills',doubleKills:'doubleKills',tripleKills:'tripleKills',quadraKills:'quadraKills',pentaKills:'pentaKills',wardsPlaced:'wardsPlaced',wardsKilled:'wardsKilled',visionWardsBoughtInGame:'controlWards',totalTimeSpentDead:'timeDead',kda:'kda',killParticipation:'kp',damagePerMinute:'damagePerMinute',teamDamagePercentage:'damageShare'});
 export function publicStatValue(participant,key){
- if(!Object.hasOwn(PUBLIC_STAT_FIELDS,key))return null;
- const field=PUBLIC_STAT_FIELDS[key],value=scalar(own(participant?.publicStats,key),field);
- if(value!==null)return value;
- const alias=ALIASES[key];if(alias)return scalar(own(participant,alias),field);
+ if(!Object.hasOwn(COMPILED_STAT_BY_KEY,key))return null;
+ const f=COMPILED_STAT_BY_KEY[key];
+ const ps=participant?.publicStats;
+ if(ps&&typeof ps==='object'&&Object.hasOwn(ps,key)){
+  const value=scalarCompiled(ps[key],f.isBoolean,f.allowNumericFlag);
+  if(value!==null)return value;
+ }
+ const alias=ALIASES[key];
+ if(alias&&participant&&typeof participant==='object'&&Object.hasOwn(participant,alias)){
+  return scalarCompiled(participant[alias],f.isBoolean,f.allowNumericFlag);
+ }
  if(key==='damageGoldEfficiency'){
   const damage=publicStatValue(participant,'totalDamageDealtToChampions'),gold=publicStatValue(participant,'goldEarned');
-  return damage!==null&&gold>0?scalar(damage/gold,field):null;
+  return damage!==null&&gold>0?scalarCompiled(damage/gold,false,false):null;
  }
  return null;
 }

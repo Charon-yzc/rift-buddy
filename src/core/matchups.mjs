@@ -1,6 +1,16 @@
 // The matchup adapter follows LeagueAkari's normalized, unknown-relationship
 // representation. See THIRD_PARTY_NOTICES.md for the pinned source and license.
-export function validMatchups(rows){return Array.isArray(rows)&&rows.length<=100&&rows.every(r=>r&&typeof r.champion==='string'&&/^[A-Za-z][A-Za-z0-9]{0,39}$/.test(r.champion)&&r.relationship==='unknown'&&Number.isSafeInteger(r.samples)&&r.samples>0&&Number.isSafeInteger(r.wins)&&r.wins>=0&&r.wins<=r.samples)&&new Set(rows.map(r=>r.champion)).size===rows.length;}
+const HERO_ID_RE=/^[A-Za-z][A-Za-z0-9]{0,39}$/;
+export function validMatchups(rows){
+ if(!Array.isArray(rows)||rows.length>100)return false;
+ const seen=new Set();
+ for(let i=0;i<rows.length;i++){
+  const r=rows[i];
+  if(!r||typeof r.champion!=='string'||!HERO_ID_RE.test(r.champion)||r.relationship!=='unknown'||!Number.isSafeInteger(r.samples)||r.samples<=0||!Number.isSafeInteger(r.wins)||r.wins<0||r.wins>r.samples||seen.has(r.champion))return false;
+  seen.add(r.champion);
+ }
+ return true;
+}
 export function adaptMatchups(rows,champions,own){
  if(!Array.isArray(rows)||rows.length>100)return [];
  const ids=new Map(champions.map(c=>[Number(c.key),c.id])),seen=new Set(),result=[];

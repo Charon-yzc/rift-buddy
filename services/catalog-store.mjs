@@ -41,8 +41,9 @@ function validatePersonalChange(base,before,after,entryId,data){
  for(const combo of [...(after.duos||[]),...(after.trios||[])])if(changed(oldCombos.get(combo.id),combo)&&issues.status[combo.id]?.invalid)throw Error('组合引用的英雄或配置不可用，请先核对');
  const saved=[...(after.duos||[]),...(after.trios||[])].find(c=>c.id===entryId);
  if(!saved||issues.status[entryId]?.invalid)throw Error('当前组合引用的英雄或配置不可用，请先核对');
+ const nextLoadoutsById=new Map(nextCatalog.loadouts.map(l=>[l.id,l]));
  for(const member of comboMembers(saved)){
-  if(member.loadoutId!=='default')checkLoadout(nextCatalog.loadouts.find(l=>l.id===member.loadoutId));
+  if(member.loadoutId!=='default')checkLoadout(nextLoadoutsById.get(member.loadoutId));
   for(const p of nextCatalog.skillPlans||[])if(p.champion===member.champion&&p.role===member.role&&p.loadoutId===member.loadoutId&&!heroes.has(p.champion))throw Error('个人加点引用的英雄不可用，请先核对');
  }
  return nextCatalog;
@@ -86,7 +87,19 @@ export async function downloadCatalog(url,{lookup=dns.lookup,request=https.reque
 
 export async function createCatalogStore({root,getData,write=atomicJSON,download=downloadCatalog}){
  const filename=path.join(root,'combinations.json');let state={schema:1,installed:null,previous:null,personal:empty(),sourceUrl:'',lastCheckedAt:null},recovery='',recoveryBlocked=false;
- try{const raw=JSON.parse(await fs.readFile(filename,'utf8'));if(raw.schema!==1||JSON.stringify(raw).length>CATALOG_LIMIT*3)throw Error('存储格式');if(raw.installed)validateCatalog(raw.installed);if(raw.previous)validateCatalog(raw.previous);const personal={...empty(),...raw.personal};if(['duos','trios','loadouts'].some(k=>!Array.isArray(personal[k])||personal[k].some(x=>!x?.id?.startsWith('local-'))))throw Error('自定义格式');mergePersonal(raw.installed||BUNDLED_CATALOG,personal);if(raw.sourceUrl&&!safeSourceURL(raw.sourceUrl))throw Error('更新地址');state={...state,...raw,personal};}
+ try{
+  const rawText=await fs.readFile(filename,'utf8');
+  const raw=JSON.parse(rawText);
+  // JSON.stringify(JSON.parse(rawText)).length never exceeds rawText.length; only re-measure near the ceiling.
+  if(!raw||raw.schema!==1||(rawText.length>CATALOG_LIMIT*3&&JSON.stringify(raw).length>CATALOG_LIMIT*3))throw Error('存储格式');
+  if(raw.installed)validateCatalog(raw.installed);
+  if(raw.previous)validateCatalog(raw.previous);
+  const personal={...empty(),...raw.personal};
+  if(['duos','trios','loadouts'].some(k=>!Array.isArray(personal[k])||personal[k].some(x=>!x?.id?.startsWith('local-'))))throw Error('自定义格式');
+  mergePersonal(raw.installed||BUNDLED_CATALOG,personal);
+  if(raw.sourceUrl&&!safeSourceURL(raw.sourceUrl))throw Error('更新地址');
+  state={...state,...raw,personal};
+ }
  catch(error){
   if(error.code!=='ENOENT'){
    try{
