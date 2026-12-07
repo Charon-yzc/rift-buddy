@@ -56,7 +56,27 @@ const shouldHideMainForGame=()=>{const age=Date.now()-observedAt;return inGame()
 const mainRelease=require('./main-window-release.cjs')({getWindow:()=>win,canRelease:()=>shouldHideMainForGame()&&!mainExplicitInGame&&!!tray&&!quitting,isBusy:window=>!!mainRequests.get(window.webContents.id)||applyingRunes||importingItemSet||updating,getSaveTask:()=>saveTask,release:window=>{rendererReady=false;diagnostic('released hidden main renderer for game');window.destroy();},diagnostic});
 let synchronizeSavedState=()=>{},observeRoomPreferences=()=>{};
 function saveCurrentState(update,exclude,onCommitted){
- saveTask=saveTask.catch(()=>{}).then(async()=>{const snapshot=structuredClone(update?update(structuredClone(state)):state);await storage.saveState(storeRoot,snapshot);const previous=state.preferences;state=snapshot;observeRoomPreferences(previous,state.preferences);if(onCommitted)onCommitted(state);synchronizeSavedState(previous);publishWindows('state-update',{state,revision:++stateRevision},exclude);return state;});return saveTask;
+ const cloneBail=Symbol(),getter=Object.prototype.__lookupGetter__;
+ const cloneNode=(node,depth)=>{
+  if(node===null||typeof node!=='object'){const t=typeof node;if(t==='function'||t==='symbol')throw cloneBail;return node;}
+  if(depth>32)throw cloneBail;
+  if(Array.isArray(node)){
+   if(Object.getPrototypeOf(node)!==Array.prototype||Object.getOwnPropertySymbols(node).length!==0)throw cloneBail;
+   const len=node.length,out=new Array(len);
+   for(let i=0;i<len;i++){if(!Object.hasOwn(node,i)||getter.call(node,i))throw cloneBail;out[i]=cloneNode(node[i],depth+1);}
+   return out;
+  }
+  if(Object.getPrototypeOf(node)!==Object.prototype||Object.getOwnPropertySymbols(node).length!==0)throw cloneBail;
+  const keys=Object.keys(node),out={};
+  for(let i=0;i<keys.length;i++){
+   const k=keys[i];if(getter.call(node,k))throw cloneBail;
+   const c=cloneNode(node[k],depth+1);
+   if(k==='__proto__')Object.defineProperty(out,k,{value:c,configurable:true,enumerable:true,writable:true});else out[k]=c;
+  }
+  return out;
+ };
+ const fastClone=value=>{try{return cloneNode(value,0);}catch(e){if(e!==cloneBail)throw e;return structuredClone(value);}};
+ saveTask=saveTask.catch(()=>{}).then(async()=>{const snapshot=fastClone(update?update(fastClone(state)):state);await storage.saveState(storeRoot,snapshot);const previous=state.preferences;state=snapshot;observeRoomPreferences(previous,state.preferences);if(onCommitted)onCommitted(state);synchronizeSavedState(previous);publishWindows('state-update',{state,revision:++stateRevision},exclude);return state;});return saveTask;
 }
 app.setName('开黑搭子');
 if(process.platform==='win32')app.setAppUserModelId('local.rift-buddy');
@@ -746,7 +766,25 @@ async function boot(){
   const gameId=publicClientGameId(latestClient),draftContext=reconcileClientDraft(next.draft,gameId,state.draft?.clientGameId||state.guide?.match?.gameId,{phase:latestClient.phase});
   next.draft=draftContext.newGame&&state.draft?.clientGameId===gameId?structuredClone(state.draft):draftContext.draft;
   // The renderer cannot claim ownership of existing user rune pages.
-  const before=base?storage.validateState(base):structuredClone(state),same=isDeepStrictEqual;
+  const cloneStateFast=root=>{
+   const bail=Symbol(),getter=Object.prototype.__lookupGetter__;
+   const walk=(n,d)=>{
+    if(n===null||typeof n!=='object'){const t=typeof n;if(t==='function'||t==='symbol')throw bail;return n;}
+    if(d>32)throw bail;
+    if(Array.isArray(n)){
+     if(Object.getPrototypeOf(n)!==Array.prototype||Object.getOwnPropertySymbols(n).length!==0)throw bail;
+     const len=n.length,out=new Array(len);
+     for(let i=0;i<len;i++){if(!Object.hasOwn(n,i)||getter.call(n,i))throw bail;out[i]=walk(n[i],d+1);}
+     return out;
+    }
+    if(Object.getPrototypeOf(n)!==Object.prototype||Object.getOwnPropertySymbols(n).length!==0)throw bail;
+    const keys=Object.keys(n),out={};
+    for(let i=0;i<keys.length;i++){const k=keys[i];if(getter.call(n,k))throw bail;const c=walk(n[k],d+1);if(k==='__proto__')Object.defineProperty(out,k,{value:c,configurable:true,enumerable:true,writable:true});else out[k]=c;}
+    return out;
+   };
+   try{return walk(root,0);}catch(e){if(e!==bail)throw e;return structuredClone(root);}
+  };
+  const before=base?storage.validateState(base):cloneStateFast(state),same=isDeepStrictEqual;
   if(!same(next.preferences.buildSource,before.preferences.buildSource)){
    if(sourceEpoch===undefined)noteWindowSource(sender,next.preferences.buildSource,undefined,{saveFallback:true});
    else {const entry=windowSources.get(sender);if(!(entry&&sourceEpoch<entry.epoch&&same(entry.source,next.preferences.buildSource)))noteWindowSource(sender,next.preferences.buildSource,sourceEpoch);}

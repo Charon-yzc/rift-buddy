@@ -29,9 +29,47 @@ const GUIDE_PREF_KEYS=['guideEconomy','guideEquipment','guideHexRoutes','guideHe
 // Complete cooperation plans include saved member configurations. Use the
 // same UTF-8 budget for local settings and portable backups.
 export const STATE_MAX_BYTES=64*1024*1024;
+const storageLookupGetter=Object.prototype.__lookupGetter__;
+function estimateMaxUtf8JsonBytes(node,budget,depth){
+ if(budget<0||depth>32)return -1;
+ if(node===null||node===undefined)return budget-4;
+ const t=typeof node;
+ if(t==='string')return budget-(node.length*6+2);
+ if(t==='boolean')return budget-5;
+ if(t==='number')return budget-25;
+ if(t!=='object')return -1;
+ if(Array.isArray(node)){
+  if(Object.getPrototypeOf(node)!==Array.prototype||Object.hasOwn(node,'toJSON'))return -1;
+  const len=node.length;
+  let rem=budget-(2+len);
+  if(rem<0)return -1;
+  for(let i=0;i<len;i++){
+   if(storageLookupGetter.call(node,i))return -1;
+   rem=estimateMaxUtf8JsonBytes(node[i],rem,depth+1);
+   if(rem<0)return -1;
+  }
+  return rem;
+ }
+ if(Object.getPrototypeOf(node)!==Object.prototype||Object.hasOwn(node,'toJSON'))return -1;
+ let rem=budget-2;
+ if(rem<0)return -1;
+ const keys=Object.keys(node);
+ for(let i=0;i<keys.length;i++){
+  const k=keys[i];
+  if(storageLookupGetter.call(node,k))return -1;
+  const v=node[k];
+  if(v===undefined||typeof v==='function'||typeof v==='symbol')continue;
+  rem=estimateMaxUtf8JsonBytes(v,rem-(k.length*6+4),depth+1);
+  if(rem<0)return -1;
+ }
+ return rem;
+}
 const checkSize=value=>{
+ // Every UTF-16 code unit serializes to at most 6 UTF-8 JSON bytes (\uXXXX).
+ // Fast-path normal states with zero string/buffer allocation; fall back to
+ // exact JSON.stringify + Buffer.byteLength near the 64 MB ceiling or on hooks.
+ if(!('toJSON' in Array.prototype)&&!('toJSON' in Object.prototype)&&estimateMaxUtf8JsonBytes(value,STATE_MAX_BYTES,0)>=0)return;
  const json=JSON.stringify(value);
- // Each UTF-16 code unit encodes to at most 3 UTF-8 bytes; only scan full UTF-8 byte length near the 64 MB ceiling.
  if(json.length*3>STATE_MAX_BYTES&&Buffer.byteLength(json,'utf8')>STATE_MAX_BYTES){
   throw new Error('收藏与配置已超过保存空间，请先移出不需要的收藏');
  }

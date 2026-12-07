@@ -10,8 +10,9 @@ import {opponentBuildKey} from '../src/core/opponent-build-source.mjs';
 export async function loadOpponentBuildSources(root,data){
  const entries={};
  try{const parsed=JSON.parse(await fs.readFile(path.join(root,'opponent-builds.json'),'utf8'));
+  const heroes=new Map(data.champions.map(c=>[c.id,c]));
   for(const [key,ref] of Object.entries(parsed.entries||{})){
-   const champion=data.champions.find(c=>c.id===ref?.champion);
+   const champion=heroes.get(ref?.champion);
    if(champion&&ref.scope==='specific-opponent'&&typeof ref.opponent==='string'&&validReferenceForUse(ref,champion,ref.role,data,{allowOlder:true,opponent:ref.opponent})&&key===opponentBuildKey(champion.id,ref.role,ref.opponent,ref,ref.patch))entries[key]=ref;
   }
  }catch{}

@@ -18,12 +18,63 @@ const releasePattern=/^\d+\.\d+\.\d+-[a-f0-9]{16}$/;
 const manifestLimit=64*1024,packedLimit=16*1024*1024,rawLimit=32*1024*1024;
 const json=value=>Buffer.from(JSON.stringify(value));
 export const dataHash=bytes=>createHash('sha256').update(bytes).digest('hex');
+
+const propIsEnum=Object.prototype.propertyIsEnumerable;
+const isJsonOmitted=v=>v===undefined||typeof v==='function'||typeof v==='symbol';
+const isJsonNullScalar=v=>v===null||typeof v==='number'&&!Number.isFinite(v);
+const isStoreIgnoredKey=k=>k==='fetchedAt'||k==='checkedAt'||k==='contentCheckedAt';
+
 // A successful recheck is recorded separately. It must not create new copies
 // merely because a local fetch timestamp changed.
 export function contentEqual(left,right){
- const stable=(value,at=[])=>Array.isArray(value)?value.map((row,index)=>stable(row,[...at,index])):value&&typeof value==='object'?
-  Object.fromEntries(Object.keys(value).sort().filter(key=>!['fetchedAt','checkedAt','contentCheckedAt'].includes(key)&&!(key==='observedAt'&&at.at(-1)==='mechanicSource'&&Number.isInteger(at.at(-2))&&at.at(-3)==='champions'&&value.schema===1&&value.normalizer===1)).map(key=>[key,stable(value[key],[...at,key])])):value;
- return JSON.stringify(stable(left))===JSON.stringify(stable(right));
+ if(typeof left==='bigint'||typeof right==='bigint'){JSON.stringify(left);JSON.stringify(right);}
+ const leftOmitted=isJsonOmitted(left),rightOmitted=isJsonOmitted(right);
+ if(leftOmitted||rightOmitted)return leftOmitted&&rightOmitted;
+ let protoClean=true;
+ for(const _ in Object.prototype){protoClean=false;break;}
+ function equalNode(a,b,pathState){
+  if(typeof a==='bigint'||typeof b==='bigint'){JSON.stringify(a);JSON.stringify(b);}
+  if(a===b)return true;
+  if(a===null||typeof a!=='object'||b===null||typeof b!=='object'){
+   return isJsonNullScalar(a)&&isJsonNullScalar(b);
+  }
+  const arrA=Array.isArray(a);
+  if(arrA!==Array.isArray(b))return false;
+  if(arrA){
+   const len=a.length;
+   if(len!==b.length)return false;
+   const nextState=pathState===1?2:0;
+   for(let i=0;i<len;i++){
+    const ia=a[i],ib=b[i];
+    if(!equalNode(isJsonOmitted(ia)?null:ia,isJsonOmitted(ib)?null:ib,nextState))return false;
+   }
+   return true;
+  }
+  const skipObsA=pathState===3&&a.schema===1&&a.normalizer===1;
+  const skipObsB=pathState===3&&b.schema===1&&b.normalizer===1;
+  const plainA=protoClean&&Object.getPrototypeOf(a)===Object.prototype;
+  const plainB=protoClean&&Object.getPrototypeOf(b)===Object.prototype;
+  let countB=0;
+  for(const k in b){
+   if(!plainB&&!Object.hasOwn(b,k))continue;
+   if(isStoreIgnoredKey(k)||skipObsB&&k==='observedAt'||isJsonOmitted(b[k]))continue;
+   countB++;
+  }
+  let countA=0;
+  for(const k in a){
+   if(!plainA&&!Object.hasOwn(a,k))continue;
+   if(isStoreIgnoredKey(k)||skipObsA&&k==='observedAt')continue;
+   const va=a[k];
+   if(isJsonOmitted(va))continue;
+   if(++countA>countB||skipObsB&&k==='observedAt'||!propIsEnum.call(b,k))return false;
+   const vb=b[k];
+   if(isJsonOmitted(vb))return false;
+   const nextState=k==='champions'?1:pathState===2&&k==='mechanicSource'?3:0;
+   if(!equalNode(va,vb,nextState))return false;
+  }
+  return countA===countB;
+ }
+ return equalNode(left,right,0);
 }
 export function validateServerGame(game){
  if(game?.patchNotes!==undefined&&!validPatchNotes(game.patchNotes,game))throw Error('版本改动资料无效');
@@ -100,13 +151,15 @@ function validateReleaseBundle(manifest,bundle){
  if(manifest.version!==bundle.game.version||manifest.patch!==bundle.game.patch)throw Error('资料版本不匹配');
 }
 async function loadRelease(root,pointer){
- const dir=path.join(root,'releases',pointer.release),manifest=await readReleaseManifest(dir,pointer),bundle={};
- for(const name of SERVER_DATA_FILES){
+ const dir=path.join(root,'releases',pointer.release),manifest=await readReleaseManifest(dir,pointer);
+ const loaded=await Promise.all(SERVER_DATA_FILES.map(async name=>{
   const file=manifest.files[name],packed=await readReleaseFile(dir,name,file);
   const raw=await unzip(packed,{maxOutputLength:rawLimit});
   if(raw.length!==file.rawBytes||dataHash(raw)!==file.rawSha256)throw Error('资料内容校验失败');
-  bundle[name]=JSON.parse(raw);
- }
+  return JSON.parse(raw);
+ }));
+ const bundle={};
+ for(let i=0;i<SERVER_DATA_FILES.length;i++)bundle[SERVER_DATA_FILES[i]]=loaded[i];
  validateReleaseBundle(manifest,bundle);
  return {pointer,manifest,bundle};
 }
@@ -157,13 +210,27 @@ export async function stageServerData(root,bundle,{expectedRelease,maxBytes=512*
   current=await pruneServerData(root,{expectedRelease:current.pointer.release,current});
   if(contentEqual(bundle,current.bundle)&&contentEqual(generation,current.manifest.generation))return {...current,changed:false};
  }
- const files={},packedFiles={},storedBundle={};
+ const rawByName={};
  for(const name of SERVER_DATA_FILES){
   const raw=json(bundle[name]);if(raw.length>rawLimit)throw Error('资料内容超限');
-  const packed=await zip(raw);if(packed.length>packedLimit)throw Error('压缩资料超限');
-  files[name]={file:name+'.json.gz',bytes:packed.length,sha256:dataHash(packed),rawBytes:raw.length,rawSha256:dataHash(raw)};
-  packedFiles[name]=packed;
-  storedBundle[name]=JSON.parse(raw);
+  rawByName[name]=raw;
+ }
+ const zipped=await Promise.all(SERVER_DATA_FILES.map(async name=>{
+  const raw=rawByName[name],packed=await zip(raw);
+  if(packed.length>packedLimit)throw Error('压缩资料超限');
+  return {
+   name,
+   packed,
+   entry:{file:name+'.json.gz',bytes:packed.length,sha256:dataHash(packed),rawBytes:raw.length,rawSha256:dataHash(raw)},
+   stored:JSON.parse(raw),
+  };
+ }));
+ const files={},packedFiles={},storedBundle={};
+ for(let i=0;i<zipped.length;i++){
+  const item=zipped[i];
+  files[item.name]=item.entry;
+  packedFiles[item.name]=item.packed;
+  storedBundle[item.name]=item.stored;
  }
  const release=bundle.game.version+'-'+dataHash(json(generation?{files,generation}:files)).slice(0,16);
  const manifest={schema:1,release,version:bundle.game.version,patch:bundle.game.patch,createdAt:clock(),status:'candidate-needs-release-review',files,...(generation?{generation}:{})};

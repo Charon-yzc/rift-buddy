@@ -8,14 +8,22 @@ import {fetchHexBuild} from './hex-sources.mjs';
 import {buildSourceKey,buildSourcePendingKey,collectBuildSources,normalizeBuildSource,preferBuildReference,projectBuildSources,requireBuildSource,sameBuildSource} from '../src/core/build-source.mjs';
 import {mergeHexPoolEvidence} from '../src/core/hex-pool-evidence.mjs';
 
+function stripServerAuthority(stored){
+ if(!stored||typeof stored!=='object')return {};
+ if(!Object.hasOwn(stored,'serverCheckedAt'))return stored;
+ const {serverCheckedAt,...ref}=stored;
+ void serverCheckedAt;
+ return ref;
+}
+
 export async function loadBuildSources(roots,data){
- const result={};
+ const result={},heroes=new Map(data.champions.map(c=>[c.id,c]));
  for(const root of roots){
   try{const parsed=JSON.parse(await fs.readFile(path.join(root,'builds.json'),'utf8'));
    for(const [key,stored] of Object.entries(parsed.entries||{})){
     // Derived authority is restored only from the separately verified feed.
-    const {serverCheckedAt,...ref}=stored||{};
-    const champion=data.champions.find(c=>c.id===ref?.champion);
+    const ref=stripServerAuthority(stored);
+    const champion=heroes.get(ref?.champion);
     if(!champion||!validReferenceForUse(ref,champion,ref.role,data,{allowOlder:true}))continue;
     const cacheKey=buildSourceKey(champion.id,ref.role,ref,ref.patch);
     if((key===`${champion.id}:${ref.role}`||key===cacheKey)&&preferBuildReference(ref,result[cacheKey]))result[cacheKey]=ref;
@@ -26,14 +34,15 @@ export async function loadBuildSources(roots,data){
 }
 export async function loadBuilds(roots,data,source=data.buildSource){return projectBuildSources(await loadBuildSources(roots,data),source,data.patch);}
 export async function loadHexBuilds(roots,data){
- const result={};
+ const result={},heroes=new Map(data.champions.map(c=>[c.id,c]));
  for(const root of roots){
   try{const parsed=JSON.parse(await fs.readFile(path.join(root,'hex-builds.json'),'utf8'));
    for(const [key,stored] of Object.entries(parsed.entries||{})){
-    const {serverCheckedAt,...ref}=stored||{};
-    const champion=data.champions.find(c=>c.id===key);
+    const champion=heroes.get(key);
+    if(!champion)continue;
+    const ref=stripServerAuthority(stored);
     const current=result[key],patchOrder=current?compareBuildPatches(ref?.patch,current.patch):1;
-    if(champion&&validHexReference(ref,champion,data,{allowOlder:true})){
+    if(validHexReference(ref,champion,data,{allowOlder:true})){
      if(!current||patchOrder>0||patchOrder===0&&Date.parse(ref.fetchedAt)>Date.parse(current.fetchedAt))result[key]=mergeHexPoolEvidence(ref,current);
      else if(patchOrder===0)result[key]=mergeHexPoolEvidence(current,ref);
     }

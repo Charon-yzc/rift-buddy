@@ -1,8 +1,8 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import {createPublicKey,verify} from 'node:crypto';
+import {verify} from 'node:crypto';
 import {atomicJSON} from './data.mjs';
-import {DATA_FEED_KEYS,decodeFeedFile,feedHash,validFeedPatch} from './data-feed.mjs';
+import {DATA_FEED_KEYS,decodeFeedFile,feedHash,resolveFeedPublicKey,validFeedPatch} from './data-feed.mjs';
 import {downloadSignedFeed} from './signed-feed-download.mjs';
 import {commitReferenceCache,createReferenceContext} from './reference-cache-write.mjs';
 
@@ -27,7 +27,7 @@ export function validateHexItemsManifest(manifest){
 export function verifyHexItemsEnvelope(envelope,{keys=DATA_FEED_KEYS}={}){
  const {keyId,payload,signature}=envelope||{};
  if(typeof keyId!=='string'||!Object.hasOwn(keys,keyId)||typeof payload!=='string'||payload.length>HEX_ITEMS_MAX_MANIFEST||typeof signature!=='string'||!/^[A-Za-z0-9+/]{86}==$/.test(signature))throw Error('Invalid hex items signature format');
- const bytes=Buffer.from(payload,'base64'),sig=Buffer.from(signature,'base64'),key=createPublicKey(keys[keyId]);
+ const bytes=Buffer.from(payload,'base64'),sig=Buffer.from(signature,'base64'),key=resolveFeedPublicKey(keys[keyId]);
  if(bytes.toString('base64')!==payload||sig.toString('base64')!==signature||key.asymmetricKeyType!=='ed25519'||!verify(null,bytes,key,sig))throw Error('Invalid hex items signature');
  return validateHexItemsManifest(JSON.parse(bytes));
 }

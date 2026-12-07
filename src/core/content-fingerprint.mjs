@@ -18,10 +18,30 @@ function canonicalCopy(value) {
   return value;
 }
 
+function parseArrayIndexKey(key) {
+  const first = key.charCodeAt(0);
+  if (first < 48 || first > 57 || key.length > 10) return -1;
+  const index = key >>> 0;
+  return index !== 0xffffffff && String(index) === key ? index : -1;
+}
+
 export function canonicalKeys(value) {
   const keys = Object.keys(value);
   const len = keys.length;
   if (len <= 1) return keys;
+  // ECMA-262 enumerates array-index keys first in ascending numeric order.
+  // Purely indexed maps (e.g. game.items) are already canonical with zero sorting.
+  if (keys[0].charCodeAt(0) <= 57) {
+    let numEnd = 0;
+    let prevIdx = -1;
+    while (numEnd < len) {
+      const idx = parseArrayIndexKey(keys[numEnd]);
+      if (idx <= prevIdx) break;
+      prevIdx = idx;
+      numEnd++;
+    }
+    if (numEnd === len) return keys;
+  }
   if (len <= 16) {
     for (let i = 1; i < len; i++) {
       const cur = keys[i];
@@ -35,7 +55,14 @@ export function canonicalKeys(value) {
       }
     }
   } else {
-    keys.sort();
+    let sorted = true;
+    for (let i = 1; i < len; i++) {
+      if (keys[i - 1] > keys[i]) {
+        sorted = false;
+        break;
+      }
+    }
+    if (!sorted) keys.sort();
   }
   if (keys[0].charCodeAt(0) > 57) return keys;
   // JSON.stringify enumerates the copy's array-index keys in numeric order.
@@ -350,7 +377,7 @@ const TAG_ARR = Symbol();
 const TAG_OBJ = Symbol();
 const EMPTY_KEYS = Object.freeze([]);
 const shapeBuckets = Array.from({length: 33}, () => []);
-let scratchTape = new Array(32768);
+let scratchTape = new Array(65536);
 let scratchLen = 0;
 let scratchBusy = false;
 
@@ -491,7 +518,7 @@ function captureData(value, arrayCheck) {
     return scratchTape.slice(0, scratchLen);
   } finally {
     scratchTape.fill(null, 0, scratchLen);
-    if (scratchTape.length > 262144) scratchTape = new Array(65536);
+    if (scratchTape.length > 1048576) scratchTape = new Array(65536);
     scratchLen = 0;
     scratchBusy = false;
   }

@@ -6,7 +6,7 @@ import {atomicJSON} from './data.mjs';
 import {DATA_FEED_KEYS} from './data-feed.mjs';
 import {readOptionalStatistics} from './game-data-prepare.mjs';
 import {downloadSignedFeed} from './signed-feed-download.mjs';
-import {GENERATION_NAMES,GENERATION_MAX_MANIFEST,compareGenerationVersions,verifyGenerationEnvelope,decodeGenerationAssets,generationBaseIdentity} from './data-generation.mjs';
+import {GENERATION_NAMES,GENERATION_MAX_MANIFEST,compareGenerationVersions,verifyGenerationEnvelope,decodeGenerationAssets,generationBaseIdentity,captureBaseIdentityChecker} from './data-generation.mjs';
 
 export async function downloadDataGeneration(relative,{limit,fetcher=fetch,signal}={}){
  if(!/^\/v[23]\/(?:latest\.json|assets\/[a-f0-9]{64}\.json\.gz)$/.test(relative)||!Number.isSafeInteger(limit)||limit<1||limit>8*1024*1024)throw Error('整套资料下载地址或限制无效');
@@ -14,11 +14,26 @@ export async function downloadDataGeneration(relative,{limit,fetcher=fetch,signa
 }
 const protocolStatus=manifest=>({protocol:manifest?.schema??null,coverage:manifest?.coverage?structuredClone(manifest.coverage):null});
 
+const IGNORED_CONTEXT_KEYS=new Set(['dataFeed','communityFeed','hexRankings','hexRankingsSource','hexItemStats','communityRadar']);
+
 // prepare performs all awaited derivation without mutating active data.
 // replace is a synchronous, non-throwing reference assignment by the owner.
 export function preserveGameContext(getData,data=getData()){
- const semantic=key=>!['dataFeed','communityFeed','hexRankings','hexRankingsSource','hexItemStats','communityRadar'].includes(key),entries=Object.entries(data).filter(([key])=>semantic(key)),base=generationBaseIdentity(data),catalog=JSON.stringify(data.catalog);
- return ()=>getData()===data&&Object.keys(data).filter(semantic).length===entries.length&&entries.every(([key,value])=>data[key]===value)&&JSON.stringify(data.catalog)===catalog&&generationBaseIdentity(data)===base;
+ const rawKeys=Object.keys(data),semanticKeys=[],semanticValues=[];
+ for(let i=0;i<rawKeys.length;i++){
+  const k=rawKeys[i];
+  if(!IGNORED_CONTEXT_KEYS.has(k)){semanticKeys.push(k);semanticValues.push(data[k]);}
+ }
+ const sameBase=captureBaseIdentityChecker(data),catalog=JSON.stringify(data.catalog);
+ return ()=>{
+  if(getData()!==data)return false;
+  const curKeys=Object.keys(data);
+  let count=0;
+  for(let i=0;i<curKeys.length;i++)if(!IGNORED_CONTEXT_KEYS.has(curKeys[i]))count++;
+  if(count!==semanticKeys.length)return false;
+  for(let i=0;i<semanticKeys.length;i++)if(data[semanticKeys[i]]!==semanticValues[i])return false;
+  return JSON.stringify(data.catalog)===catalog&&sameBase();
+ };
 }
 export async function createDataGenerationCache({root,getData,prepare,replace,getContext=()=>null,getOptionalRevision=()=>0,readOptional=readOptionalStatistics,canActivate=()=>false,manualBase=null,onChange=()=>{},restoreAtStartup=true,download=downloadDataGeneration,keys=DATA_FEED_KEYS,clock=()=>Date.now(),write=atomicJSON,promote=renameSync}){
  if(typeof prepare!=='function'||typeof replace!=='function')throw Error('整套资料缺少准备与启用操作');

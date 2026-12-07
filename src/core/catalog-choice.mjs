@@ -23,18 +23,87 @@ export function catalogChoiceMatches(choice,combo,slots){
  return !!choice&&!!combo&&choice.id===combo.id&&choice.members.map(key).sort().join('|')===comboKey(combo)&&choice.members.every(m=>slots.some(s=>!s.publicIntent&&s.role===m.role&&s.champion===m.champion));
 }
 
+export function createCatalogRevisionIndex(catalog){
+ if(!catalog||!Array.isArray(catalog.loadouts)||!catalog.runes)return null;
+ const loadoutsById=new Map();
+ for(let i=0;i<catalog.loadouts.length;i++){
+  const l=catalog.loadouts[i];
+  if(l&&!loadoutsById.has(l.id))loadoutsById.set(l.id,{loadout:l,pos:i});
+ }
+ const skillPlansByScope=new Map(),plans=catalog.skillPlans||[];
+ for(let i=0;i<plans.length;i++){
+  const p=plans[i];
+  if(!p)continue;
+  const scopeKey=`${p.champion}\0${p.role}\0${p.loadoutId}`;
+  let bucket=skillPlansByScope.get(scopeKey);
+  if(!bucket){bucket=[];skillPlansByScope.set(scopeKey,bucket);}
+  bucket.push({plan:p,pos:i});
+ }
+ return {loadoutsById,skillPlansByScope};
+}
+
 // Bind the complete authored entry and every catalog-owned configuration it
 // references. A default position has no fixed build here, but its scoped skill
 // plans still belong to the catalog. This is change detection, not a signature.
-export function catalogEntryRevision(combo,catalog){
+export function catalogEntryRevision(combo,catalog,revisionIndex=null){
  if(!combo||!catalog||!Array.isArray(catalog.loadouts)||!catalog.runes)return null;
- const members=comboMembers(combo),ids=new Set(members.map(m=>m.loadoutId).filter(id=>id&&id!=='default'));
- const loadouts=catalog.loadouts.filter(l=>ids.has(l.id));
- if(loadouts.length!==ids.size)return null;
- const runeIds=new Set(loadouts.flatMap(l=>l.runes||[]));
- if([...runeIds].some(id=>!Object.hasOwn(catalog.runes,id)))return null;
- const runes=Object.fromEntries([...runeIds].sort().map(id=>[id,catalog.runes[id]]));
- const skillPlans=(catalog.skillPlans||[]).filter(p=>members.some(m=>m.champion===p.champion&&m.role===p.role&&m.loadoutId===p.loadoutId));
+ const members=comboMembers(combo);
+ let loadouts;
+ if(revisionIndex){
+  const seenIds=new Set(),matched=[];
+  for(let i=0;i<members.length;i++){
+   const id=members[i].loadoutId;
+   if(!id||id==='default'||seenIds.has(id))continue;
+   seenIds.add(id);
+   const hit=revisionIndex.loadoutsById.get(id);
+   if(!hit)return null;
+   matched.push(hit);
+  }
+  if(matched.length>1)matched.sort((a,b)=>a.pos-b.pos);
+  loadouts=new Array(matched.length);
+  for(let i=0;i<matched.length;i++)loadouts[i]=matched[i].loadout;
+ }else{
+  const ids=new Set();
+  for(let i=0;i<members.length;i++){
+   const id=members[i].loadoutId;
+   if(id&&id!=='default')ids.add(id);
+  }
+  loadouts=ids.size?catalog.loadouts.filter(l=>ids.has(l.id)):[];
+  if(loadouts.length!==ids.size)return null;
+ }
+ const runeIds=[];
+ for(let i=0;i<loadouts.length;i++){
+  const rList=loadouts[i].runes;
+  if(!rList)continue;
+  for(let j=0;j<rList.length;j++){
+   const id=rList[j];
+   if(!Object.hasOwn(catalog.runes,id))return null;
+   if(!runeIds.includes(id))runeIds.push(id);
+  }
+ }
+ if(runeIds.length>1)runeIds.sort();
+ const runes={};
+ for(let i=0;i<runeIds.length;i++){
+  const id=runeIds[i];
+  runes[id]=catalog.runes[id];
+ }
+ let skillPlans;
+ if(revisionIndex){
+  const matched=[];
+  for(let i=0;i<members.length;i++){
+   const m=members[i],bucket=revisionIndex.skillPlansByScope.get(`${m.champion}\0${m.role}\0${m.loadoutId}`);
+   if(!bucket)continue;
+   for(let j=0;j<bucket.length;j++){
+    const entry=bucket[j];
+    if(!matched.includes(entry))matched.push(entry);
+   }
+  }
+  if(matched.length>1)matched.sort((a,b)=>a.pos-b.pos);
+  skillPlans=new Array(matched.length);
+  for(let i=0;i<matched.length;i++)skillPlans[i]=matched[i].plan;
+ }else{
+  skillPlans=(catalog.skillPlans||[]).filter(p=>members.some(m=>m.champion===p.champion&&m.role===p.role&&m.loadoutId===p.loadoutId));
+ }
  return fingerprint({combo,loadouts,runes,skillPlans});
 }
 

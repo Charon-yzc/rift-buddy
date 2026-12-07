@@ -1,8 +1,8 @@
-import {createPublicKey,verify} from 'node:crypto';
+import {verify} from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {atomicJSON} from './data.mjs';
-import {DATA_FEED_KEYS} from './data-feed.mjs';
+import {DATA_FEED_KEYS,resolveFeedPublicKey} from './data-feed.mjs';
 import {downloadSignedFeed} from './signed-feed-download.mjs';
 import {commitReferenceCache,createReferenceContext} from './reference-cache-write.mjs';
 import {validateHexRankings} from '../src/core/hex-rankings.mjs';
@@ -15,7 +15,7 @@ const RETRY_INTERVAL=15*60*1000;
 export function verifyHexRankingsEnvelope(envelope,data,{keys=DATA_FEED_KEYS}={}){
  if(!envelope||typeof envelope.payload!=='string'||envelope.payload.length>900000||typeof envelope.signature!=='string'||!Object.hasOwn(keys,envelope.keyId)||!/^[A-Za-z0-9+/]{86}==$/.test(envelope.signature))throw Error('海克斯榜单资料签名格式无效');
  const bytes=Buffer.from(envelope.payload,'base64'),signature=Buffer.from(envelope.signature,'base64');
- const key=createPublicKey(keys[envelope.keyId]);
+ const key=resolveFeedPublicKey(keys[envelope.keyId]);
  if(bytes.toString('base64')!==envelope.payload||signature.toString('base64')!==envelope.signature||key.asymmetricKeyType!=='ed25519'||!verify(null,bytes,key,signature))throw Error('海克斯榜单资料签名校验失败');
  const payload=JSON.parse(bytes);
  return data===undefined?validateHexRankings(payload):validateHexRankings(payload,data);

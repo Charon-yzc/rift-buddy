@@ -14,8 +14,71 @@ MCowBQYDK2VwAyEA01SEpVxVmulRWdIiVvTYKI4qcc9tb3lKgywo/9bpjOE=
 export const DATA_FEED_NAMES=Object.freeze(['rankings','builds','hex-builds']);
 export const DATA_FEED_MAX_PACKED=8*1024*1024,DATA_FEED_MAX_RAW=16*1024*1024;
 const unzip=promisify(gunzip),hashPattern=/^[a-f0-9]{64}$/;
+const pemPublicKeyCache=new Map();
+const propIsEnum=Object.prototype.propertyIsEnumerable;
+const isJsonOmitted=v=>v===undefined||typeof v==='function'||typeof v==='symbol';
+const isJsonNullScalar=v=>v===null||typeof v==='number'&&!Number.isFinite(v);
+const isFeedIgnoredKey=k=>k==='fetchedAt'||k==='checkedAt'||k==='serverCheckedAt';
+
+export function resolveFeedPublicKey(rawKey){
+ if(typeof rawKey==='string'){
+  let cached=pemPublicKeyCache.get(rawKey);
+  if(!cached){
+   cached=createPublicKey(rawKey);
+   if(pemPublicKeyCache.size>=64)pemPublicKeyCache.clear();
+   pemPublicKeyCache.set(rawKey,cached);
+  }
+  return cached;
+ }
+ return createPublicKey(rawKey);
+}
+
 export const feedHash=value=>createHash('sha256').update(value).digest('hex');
 export const validFeedPatch=value=>typeof value==='string'&&/^[1-9]\d{0,2}\.[1-9]\d{0,2}$/.test(value);
+
+function feedContentEqual(left,right,protoClean){
+ if(typeof left==='bigint'||typeof right==='bigint'){JSON.stringify(left);JSON.stringify(right);}
+ const leftOmitted=isJsonOmitted(left),rightOmitted=isJsonOmitted(right);
+ if(leftOmitted||rightOmitted)return leftOmitted&&rightOmitted;
+ function equalNode(a,b){
+  if(typeof a==='bigint'||typeof b==='bigint'){JSON.stringify(a);JSON.stringify(b);}
+  if(a===b)return true;
+  if(a===null||typeof a!=='object'||b===null||typeof b!=='object'){
+   return isJsonNullScalar(a)&&isJsonNullScalar(b);
+  }
+  const arrA=Array.isArray(a);
+  if(arrA!==Array.isArray(b))return false;
+  if(arrA){
+   const len=a.length;
+   if(len!==b.length)return false;
+   for(let i=0;i<len;i++){
+    const ia=a[i],ib=b[i];
+    if(!equalNode(isJsonOmitted(ia)?null:ia,isJsonOmitted(ib)?null:ib))return false;
+   }
+   return true;
+  }
+  const plainA=protoClean&&Object.getPrototypeOf(a)===Object.prototype;
+  const plainB=protoClean&&Object.getPrototypeOf(b)===Object.prototype;
+  let countB=0;
+  for(const k in b){
+   if(!plainB&&!Object.hasOwn(b,k))continue;
+   if(isFeedIgnoredKey(k)||isJsonOmitted(b[k]))continue;
+   countB++;
+  }
+  let countA=0;
+  for(const k in a){
+   if(!plainA&&!Object.hasOwn(a,k))continue;
+   if(isFeedIgnoredKey(k))continue;
+   const va=a[k];
+   if(isJsonOmitted(va))continue;
+   if(++countA>countB||!propIsEnum.call(b,k))return false;
+   const vb=b[k];
+   if(isJsonOmitted(vb)||!equalNode(va,vb))return false;
+  }
+  return countA===countB;
+ }
+ return equalNode(left,right);
+}
 
 export function validateFeedManifest(value){
  if(value?.schema!==1||!validFeedPatch(value.patch)||!Number.isSafeInteger(value.sequence)||value.sequence<1||!hashPattern.test(value.release||'')||!Number.isFinite(Date.parse(value.publishedAt)))throw Error('资料清单格式无效');
@@ -32,7 +95,7 @@ export function verifyFeedEnvelope(envelope,{keys=DATA_FEED_KEYS}={}){
  if(!envelope||typeof envelope.keyId!=='string'||!Object.hasOwn(keys,envelope.keyId)||typeof envelope.payload!=='string'||envelope.payload.length>65536||typeof envelope.signature!=='string'||!/^[A-Za-z0-9+/]{86}==$/.test(envelope.signature))throw Error('资料签名格式无效');
  const payload=Buffer.from(envelope.payload,'base64'),signature=Buffer.from(envelope.signature,'base64');
  if(payload.toString('base64')!==envelope.payload)throw Error('资料清单编码无效');
- const key=createPublicKey(keys[envelope.keyId]);
+ const key=resolveFeedPublicKey(keys[envelope.keyId]);
  if(key.asymmetricKeyType!=='ed25519'||!verify(null,payload,key,signature))throw Error('资料签名校验失败');
  return validateFeedManifest(JSON.parse(payload));
 }
@@ -75,11 +138,13 @@ export function applyFeedBundle(data,bundle,manifest=null){
  }
  // Freshness authority comes only from the verified manifest. An asset may
  // retain other scopes or old patches which this collector never rechecked.
- if(manifest?.patch===data.patch&&Number.isFinite(Date.parse(manifest.checkedAt))){
-  const stable=value=>Array.isArray(value)?value.map(stable):value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().filter(key=>!['fetchedAt','checkedAt','serverCheckedAt'].includes(key)).map(key=>[key,stable(value[key])])):value;
+ const checkedMs=manifest?.patch===data.patch?Date.parse(manifest.checkedAt):NaN;
+ if(Number.isFinite(checkedMs)){
+  let protoClean=true;
+  for(const _ in Object.prototype){protoClean=false;break;}
   for(const [name,target] of [['rankings',rankings],['builds',builds],['hex-builds',hex]])for(const [key,ref] of Object.entries(bundle[name].entries)){
    const local=target[key];if(!local||ref.patch!==data.patch||name==='builds'&&(!sameBuildSource(ref,DEFAULT_BUILD_SOURCE)||ref.scope!==undefined||ref.opponent!==undefined))continue;
-   if(Date.parse(manifest.checkedAt)<=Math.max(Date.parse(local.fetchedAt)||0,Date.parse(local.serverCheckedAt)||0)||JSON.stringify(stable(local))!==JSON.stringify(stable(ref)))continue;
+   if(checkedMs<=Math.max(Date.parse(local.fetchedAt)||0,Date.parse(local.serverCheckedAt)||0)||!feedContentEqual(local,ref,protoClean))continue;
    target[key]={...local,serverCheckedAt:manifest.checkedAt};
   }
  }

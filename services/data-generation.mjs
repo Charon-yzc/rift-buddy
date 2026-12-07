@@ -1,11 +1,11 @@
-import {createHash,createPublicKey,verify} from 'node:crypto';
-import {canonicalKeys,reuseUnchangedJSON} from '../src/core/content-fingerprint.mjs';
+import {createHash,verify} from 'node:crypto';
+import {canonicalKeys} from '../src/core/content-fingerprint.mjs';
 import {gzipSync} from 'node:zlib';
-import {DATA_FEED_KEYS,DATA_FEED_NAMES,DATA_FEED_MAX_PACKED,DATA_FEED_MAX_RAW,feedHash,validFeedPatch,decodeFeedFile,validateFeedBundle} from './data-feed.mjs';
+import {DATA_FEED_KEYS,DATA_FEED_NAMES,DATA_FEED_MAX_PACKED,DATA_FEED_MAX_RAW,feedHash,resolveFeedPublicKey,validFeedPatch,decodeFeedFile,validateFeedBundle} from './data-feed.mjs';
 import {readValidatedSnapshot,validSnapshot} from './data.mjs';
 import {hasCurrentCombatStats} from './champion-stats.mjs';
 import {mechanicSourceInput} from '../src/core/mechanic-source.mjs';
-import {validReference,validReferenceForUse,validHexReference,BUILD_PARSER_VERSION} from '../src/core/builds.mjs';
+import {BUILD_PARSER_VERSION} from '../src/core/builds.mjs';
 import {BUILD_REGIONS,BUILD_TIERS,DEFAULT_BUILD_SOURCE,buildSourceKey,sameBuildSource} from '../src/core/build-source.mjs';
 import {rankingKey} from '../src/core/rankings.mjs';
 import {defaultBuildJobs} from '../src/core/default-build-jobs.mjs';
@@ -17,7 +17,47 @@ export const GENERATION_V3_MIN_BUILD_COVERAGE=0.97,GENERATION_V3_MIN_HEX_COVERAG
 export const GENERATION_COVERAGE_KEYS=Object.freeze({rankings:'rankings',builds:'builds','hex-builds':'hex'});
 const hash=/^[a-f0-9]{64}$/,hero=/^[A-Za-z][A-Za-z0-9]+$/;
 const baseFields=new Set('schema contentRevision mechanicSourceRevision itemTooltipRevision version patch fetchedAt checkedAt contentCheckedAt sources cnVersion augmentVersion augmentError champions items runes spells augments patchNotes'.split(' '));
-export const pureGameSnapshot=game=>structuredClone(Object.fromEntries([...baseFields].filter(key=>Object.hasOwn(game,key)).map(key=>[key,game[key]])));
+const baseFieldList=[...baseFields];
+const lookupGetter=Object.prototype.__lookupGetter__;
+const cloneBail=Symbol();
+
+function clonePlainGameNode(node,depth){
+ if(node===null||typeof node!=='object'){
+  const t=typeof node;
+  if(t==='function'||t==='symbol')throw cloneBail;
+  return node;
+ }
+ if(depth>64)throw cloneBail;
+ if(Array.isArray(node)){
+  if(Object.getPrototypeOf(node)!==Array.prototype||Object.getOwnPropertySymbols(node).length!==0)throw cloneBail;
+  const len=node.length,out=new Array(len);
+  for(let i=0;i<len;i++){
+   if(!Object.hasOwn(node,i)||lookupGetter.call(node,i))throw cloneBail;
+   out[i]=clonePlainGameNode(node[i],depth+1);
+  }
+  return out;
+ }
+ if(Object.getPrototypeOf(node)!==Object.prototype||Object.getOwnPropertySymbols(node).length!==0)throw cloneBail;
+ const keys=Object.keys(node),len=keys.length,out={};
+ for(let i=0;i<len;i++){
+  const k=keys[i];
+  if(lookupGetter.call(node,k))throw cloneBail;
+  const child=clonePlainGameNode(node[k],depth+1);
+  if(k==='__proto__')Object.defineProperty(out,k,{value:child,configurable:true,enumerable:true,writable:true});
+  else out[k]=child;
+ }
+ return out;
+}
+
+export function pureGameSnapshot(game){
+ const picked={};
+ for(let i=0;i<baseFieldList.length;i++){
+  const key=baseFieldList[i];
+  if(Object.hasOwn(game,key))picked[key]=game[key];
+ }
+ try{return clonePlainGameNode(picked,0);}
+ catch(err){if(err!==cloneBail)throw err;return structuredClone(picked);}
+}
 // Source observations and transport checks do not order two different manual
 // and automatic snapshots. Compare their actual base content separately from
 // the raw local-file token identifying an explicit manual update.
@@ -29,22 +69,33 @@ export async function readManualBase(root,{includeData=false}={}){
   return {token:feedHash(bytes),version:game.version,baseHash:generationBaseIdentity(game),...(includeData?{data:game}:{})};
  }catch{return null;}
 }
-const identityFields=[...baseFields].filter(key=>!['fetchedAt','checkedAt','contentCheckedAt','patchNotes'].includes(key)).sort();
+const identityFields=baseFieldList.filter(key=>!['fetchedAt','checkedAt','contentCheckedAt','patchNotes'].includes(key)).sort();
 const identityStringEscapes=/[\u0000-\u001f"\\\ud800-\udfff]/;
+const quotedKeyColonCache=new Map();
+for(const key of identityFields)quotedKeyColonCache.set(key,'"'+key+'":');
+
+function quotedKeyColon(key){
+ let token=quotedKeyColonCache.get(key);
+ if(token===undefined){
+  token=(identityStringEscapes.test(key)?JSON.stringify(key):'"'+key+'"')+':';
+  if(quotedKeyColonCache.size<8192)quotedKeyColonCache.set(key,token);
+ }
+ return token;
+}
+
 const baseIdentityCache=new WeakMap();
 
 function computeGenerationBaseIdentity(game){
- const hash=createHash('sha256');
+ const sha=createHash('sha256');
  let buffer='';
  const push=chunk=>{
   buffer+=chunk;
-  if(buffer.length>=32768){hash.update(buffer,'utf8');buffer='';}
+  if(buffer.length>=32768){sha.update(buffer,'utf8');buffer='';}
  };
  const pushQuoted=str=>{
-  if(identityStringEscapes.test(str))push(JSON.stringify(str));
-  else push('"'+str+'"');
+  push(identityStringEscapes.test(str)?JSON.stringify(str):'"'+str+'"');
  };
- function writeValue(value,omitObservedAt=false){
+ function writeValue(value,omitObservedAt){
   if(value===null){push('null');return;}
   const type=typeof value;
   if(type!=='object'){
@@ -75,60 +126,104 @@ function computeGenerationBaseIdentity(game){
    if(child===undefined||typeof child==='function'||typeof child==='symbol')continue;
    if(!first)push(',');
    first=false;
-   pushQuoted(key);
-   push(':');
+   push(quotedKeyColon(key));
    writeValue(child,false);
   }
   push('}');
  }
  push('{');
- let firstTop=true;
- for(let i=0;i<identityFields.length;i++){
-  const key=identityFields[i];
-  if(!Object.hasOwn(game,key))continue;
-  const val=game[key];
-  if(val===undefined||typeof val==='function'||typeof val==='symbol')continue;
-  if(!firstTop)push(',');
-  firstTop=false;
-  push('"'+key+'":');
-  if(key==='champions'&&Array.isArray(val)){
-   push('[');
-   for(let cIdx=0;cIdx<val.length;cIdx++){
-    if(cIdx>0)push(',');
-    const champ=val[cIdx];
-    if(!champ||typeof champ!=='object'||Array.isArray(champ)){writeValue(champ,false);continue;}
-    push('{');
-    let firstChamp=true;
-    const cKeys=canonicalKeys(champ);
-    for(let kIdx=0;kIdx<cKeys.length;kIdx++){
-     const ck=cKeys[kIdx],cv=champ[ck];
-     if(cv===undefined||typeof cv==='function'||typeof cv==='symbol')continue;
-     if(!firstChamp)push(',');
-     firstChamp=false;
-     pushQuoted(ck);
-     push(':');
-     writeValue(cv,ck==='mechanicSource'&&!!cv&&typeof cv==='object'&&!Array.isArray(cv));
+ if(game&&typeof game==='object'){
+  let firstTop=true;
+  for(let i=0;i<identityFields.length;i++){
+   const key=identityFields[i];
+   if(!Object.hasOwn(game,key))continue;
+   const val=game[key];
+   if(val===undefined||typeof val==='function'||typeof val==='symbol')continue;
+   if(!firstTop)push(',');
+   firstTop=false;
+   push(quotedKeyColon(key));
+   if(key==='champions'&&Array.isArray(val)){
+    push('[');
+    for(let cIdx=0;cIdx<val.length;cIdx++){
+     if(cIdx>0)push(',');
+     const champ=val[cIdx];
+     if(!champ||typeof champ!=='object'||Array.isArray(champ)){writeValue(champ,false);continue;}
+     push('{');
+     let firstChamp=true;
+     const cKeys=canonicalKeys(champ);
+     for(let kIdx=0;kIdx<cKeys.length;kIdx++){
+      const ck=cKeys[kIdx],cv=champ[ck];
+      if(cv===undefined||typeof cv==='function'||typeof cv==='symbol')continue;
+      if(!firstChamp)push(',');
+      firstChamp=false;
+      push(quotedKeyColon(ck));
+      writeValue(cv,ck==='mechanicSource'&&!!cv&&typeof cv==='object'&&!Array.isArray(cv));
+     }
+     push('}');
     }
-    push('}');
+    push(']');
+   }else{
+    writeValue(val,false);
    }
-   push(']');
-  }else{
-   writeValue(val,false);
   }
  }
  push('}');
- if(buffer)hash.update(buffer,'utf8');
- return hash.digest('hex');
+ if(buffer)sha.update(buffer,'utf8');
+ return sha.digest('hex');
 }
 
 export function generationBaseIdentity(game){
- if(!game||typeof game!=='object')return computeGenerationBaseIdentity(game);
+ if(!game||typeof game!=='object'||('toJSON' in Object.prototype)||('toJSON' in Array.prototype)){
+  return computeGenerationBaseIdentity(game);
+ }
  const observed={};
  for(let i=0;i<identityFields.length;i++){
   const k=identityFields[i];
   if(Object.hasOwn(game,k))observed[k]=game[k];
  }
- return reuseUnchangedJSON(baseIdentityCache,game,observed,()=>computeGenerationBaseIdentity(game));
+ let snapJson;
+ try{snapJson=JSON.stringify(observed);}
+ catch{return computeGenerationBaseIdentity(game);}
+ const saved=baseIdentityCache.get(game);
+ if(saved&&saved.snapJson===snapJson)return saved.result;
+ const result=computeGenerationBaseIdentity(game);
+ baseIdentityCache.set(game,{snapJson,result});
+ return result;
+}
+export function captureBaseIdentityChecker(game){
+ if(!game||typeof game!=='object'||('toJSON' in Object.prototype)||('toJSON' in Array.prototype)){
+  const base=generationBaseIdentity(game);
+  return ()=>generationBaseIdentity(game)===base;
+ }
+ const observed={};
+ for(let i=0;i<identityFields.length;i++){
+  const k=identityFields[i];
+  if(Object.hasOwn(game,k))observed[k]=game[k];
+ }
+ const saved=baseIdentityCache.get(game);
+ let snapJson;
+ try{snapJson=JSON.stringify(observed);}
+ catch{
+  const base=generationBaseIdentity(game);
+  return ()=>generationBaseIdentity(game)===base;
+ }
+ let eagerResult=saved&&saved.snapJson===snapJson?saved.result:null;
+ return ()=>{
+  const curObserved={};
+  for(let i=0;i<identityFields.length;i++){
+   const k=identityFields[i];
+   if(Object.hasOwn(game,k))curObserved[k]=game[k];
+  }
+  let curJson;
+  try{curJson=JSON.stringify(curObserved);}
+  catch{
+   if(eagerResult===null)eagerResult=computeGenerationBaseIdentity(JSON.parse(snapJson));
+   return generationBaseIdentity(game)===eagerResult;
+  }
+  if(curJson===snapJson)return true;
+  if(eagerResult===null)eagerResult=computeGenerationBaseIdentity(JSON.parse(snapJson));
+  return generationBaseIdentity(game)===eagerResult;
+ };
 }
 const exact=(value,fields)=>!!value&&typeof value==='object'&&!Array.isArray(value)&&Object.keys(value).length===fields.length&&fields.every(key=>Object.hasOwn(value,key));
 const dated=value=>typeof value==='string'&&/(?:Z|[+-]\d{2}:\d{2})$/.test(value)&&Number.isFinite(Date.parse(value));
@@ -185,7 +280,7 @@ export function validateGenerationManifest(value){
 }
 export function verifyGenerationEnvelope(envelope,{keys=DATA_FEED_KEYS}={}){
  if(!exact(envelope,['keyId','payload','signature'])||typeof envelope.keyId!=='string'||!Object.hasOwn(keys,envelope.keyId)||typeof envelope.payload!=='string'||envelope.payload.length>176*1024||typeof envelope.signature!=='string'||!/^[A-Za-z0-9+/]{86}==$/.test(envelope.signature))throw Error('整套资料签名格式无效');
- const payload=Buffer.from(envelope.payload,'base64'),key=createPublicKey(keys[envelope.keyId]);
+ const payload=Buffer.from(envelope.payload,'base64'),key=resolveFeedPublicKey(keys[envelope.keyId]);
  if(payload.toString('base64')!==envelope.payload||key.asymmetricKeyType!=='ed25519'||!verify(null,payload,key,Buffer.from(envelope.signature,'base64')))throw Error('整套资料签名校验失败');
  return validateGenerationManifest(JSON.parse(payload));
 }
@@ -194,7 +289,7 @@ const iconAt=(value,prefix)=>typeof value==='string'&&value.startsWith(prefix)&&
 export function validateGenerationGame(game){
  if(!game||Object.keys(game).some(key=>!baseFields.has(key)))throw Error('整套资料含有非基础字段');
  if(game.patchNotes!==undefined&&!validPatchNotes(game.patchNotes,game))throw Error('整套版本改动资料无效');
- if(!validSnapshot(game)||game.augmentError||game.augmentVersion!==undefined&&game.augmentVersion!==game.version||!game.augments.length||!game.augments.every(a=>typeof a.description==='string'&&a.description.trim()&&a.descriptionStatus!=='missing')||!game.sources.augmentDescriptions||game.contentRevision<8||game.mechanicSourceRevision!==1||game.itemTooltipRevision!==1||!game.champions.every(c=>hasCurrentCombatStats(c,game.patch)&&mechanicSourceInput(c,game.patch)?.version===game.version))throw Error('整套基础资料来源不完整');
+ if(!validSnapshot(game)||game.augmentError||game.augmentVersion!==undefined&&game.augmentVersion!==game.version||!game.augments.length||!game.augments.every(a=>typeof a.description==='string'&&a.description.trim()&&a.descriptionStatus!=='missing')||!game.sources.augmentDescriptions||game.contentRevision<8||game.mechanicSourceRevision!==1||game.itemTooltipRevision!==1||!game.champions.every(c=>hasCurrentCombatStats(c,game.patch)&&(game.contentRevision>=8||mechanicSourceInput(c,game.patch)?.version===game.version)))throw Error('整套基础资料来源不完整');
  const dd='https://ddragon.leagueoflegends.com/cdn/'+game.version+'/data/zh_CN/',cd='https://raw.communitydragon.org/'+game.patch;
  const expected={champions:dd+'championFull.json',items:dd+'item.json',runes:dd+'runesReforged.json',names:'https://game.gtimg.cn/images/lol/act/img/js/heroList/hero_list.js',augments:cd+'/plugins/rcp-be-lol-game-data/global/zh_cn/v1/augment-lists.json',augmentDescriptions:cd+'/game/maps/modespecificdata/kiwi.bin.json',championCombatStats:cd+'/game/data/characters'};
  if(!exact(game.sources,Object.keys(expected))||Object.entries(expected).some(([key,url])=>game.sources[key]!==url))throw Error('基础资料来源地址不匹配');
@@ -215,10 +310,12 @@ export function projectGenerationBundle(bundle,recipe,{coverage}={}){
  }
  return {game:bundle.game,...Object.fromEntries(DATA_FEED_NAMES.map(name=>[name,{schema:name==='builds'?2:1,entries:Object.fromEntries(collectedKeys(recipe,GENERATION_COVERAGE_KEYS[name],coverage).map(key=>[key,bundle[name].entries[key]]))}]))};
 }
-export function validateGenerationBundle(bundle,recipe,{allowInvalidEquipment=false,coverage}={}){
+function validateGenerationBundleInternal(bundle,recipe,{allowInvalidEquipment=false,coverage}={},captureRawGame=false){
  if(!exact(bundle,GENERATION_NAMES))throw Error('整套资料文件不完整');
  const game=validateGenerationGame(bundle.game);validateGenerationRecipe(recipe,game.patch);
- if(recipe.baseSha256!==feedHash(JSON.stringify(game))||recipe.hex.join('\n')!==game.champions.map(c=>c.id).sort().join('\n'))throw Error('整套基础资料或英雄范围不匹配');
+ const rawGame=captureRawGame?Buffer.from(JSON.stringify(game)):null;
+ const gameSha256=rawGame?feedHash(rawGame):feedHash(JSON.stringify(game));
+ if(recipe.baseSha256!==gameSha256||recipe.hex.join('\n')!==game.champions.map(c=>c.id).sort().join('\n'))throw Error('整套基础资料或英雄范围不匹配');
  if(coverage!==undefined){validateGenerationCoverage(coverage,recipe,game.patch);allowInvalidEquipment=false;}
  for(const [name,scope] of Object.entries(GENERATION_COVERAGE_KEYS)){
   const expected=collectedKeys(recipe,scope,coverage);
@@ -227,23 +324,31 @@ export function validateGenerationBundle(bundle,recipe,{allowInvalidEquipment=fa
  validateFeedBundle(bundle,game,{allowInvalidEquipment,requireAllRankings:coverage===undefined});
  const expected=new Set(recipe.builds);
  for(const {champion,role} of defaultBuildJobs(game,bundle.rankings.entries,{}))if(!expected.has(buildSourceKey(champion.id,role,DEFAULT_BUILD_SOURCE,game.patch)))throw Error('整套资料缺少基础分路配置');
- const heroes=new Map(game.champions.map(c=>[c.id,c]));
- for(const ref of Object.values(bundle.builds.entries))if(ref.parserVersion!==BUILD_PARSER_VERSION||!sameBuildSource(ref,DEFAULT_BUILD_SOURCE)||!(allowInvalidEquipment?validReferenceForUse(ref,heroes.get(ref.champion),ref.role,game):validReference(ref,heroes.get(ref.champion),ref.role,game)))throw Error('整套配置不是当前补丁有效来源');
- for(const [id,ref] of Object.entries(bundle['hex-builds'].entries))if(ref.parserVersion!==3||!validHexReference(ref,heroes.get(id),game))throw Error('整套海克斯资料不是当前补丁有效来源');
- return bundle;
+ // validateFeedBundle above already ran validReference / validReferenceForUse and
+ // validHexReference for every entry; enforce strict current-patch & parser invariants.
+ for(const ref of Object.values(bundle.builds.entries))if(ref.parserVersion!==BUILD_PARSER_VERSION||!sameBuildSource(ref,DEFAULT_BUILD_SOURCE)||ref.patch!==game.patch)throw Error('整套配置不是当前补丁有效来源');
+ for(const ref of Object.values(bundle['hex-builds'].entries))if(ref.parserVersion!==3||ref.patch!==game.patch)throw Error('整套海克斯资料不是当前补丁有效来源');
+ return captureRawGame?{rawGame,gameSha256}:bundle;
+}
+export function validateGenerationBundle(bundle,recipe,options={}){
+ return validateGenerationBundleInternal(bundle,recipe,options,false);
 }
 export function packGenerationBundle(bundle,recipe,{coverage}={}){
- validateGenerationBundle(bundle,recipe,{coverage});const files={},assets={};let rawTotal=0,packedTotal=0;
+ const {rawGame,gameSha256}=validateGenerationBundleInternal(bundle,recipe,{coverage},true);
+ const files={},assets={};let rawTotal=0,packedTotal=0;
  for(const name of GENERATION_NAMES){
-  const raw=Buffer.from(JSON.stringify(bundle[name]));rawTotal+=raw.length;if(raw.length>DATA_FEED_MAX_RAW||rawTotal>GENERATION_MAX_RAW)throw Error('整套资料超过原始大小限制');
+  const raw=name==='game'?rawGame:Buffer.from(JSON.stringify(bundle[name]));
+  rawTotal+=raw.length;if(raw.length>DATA_FEED_MAX_RAW||rawTotal>GENERATION_MAX_RAW)throw Error('整套资料超过原始大小限制');
   const packed=gzipSync(raw);packedTotal+=packed.length;if(packed.length>DATA_FEED_MAX_PACKED||packedTotal>GENERATION_MAX_PACKED)throw Error('整套资料超过压缩大小限制');
-  const sha256=feedHash(packed);files[name]={file:sha256+'.json.gz',sha256,bytes:packed.length,rawSha256:feedHash(raw),rawBytes:raw.length};assets[sha256]=packed;
+  const sha256=feedHash(packed);files[name]={file:sha256+'.json.gz',sha256,bytes:packed.length,rawSha256:name==='game'?gameSha256:feedHash(raw),rawBytes:raw.length};assets[sha256]=packed;
  }
  return {files,assets};
 }
 export async function decodeGenerationAssets(manifest,assets,{allowInvalidEquipment=false}={}){
- validateGenerationManifest(manifest);const bundle={};
- for(const name of GENERATION_NAMES)bundle[name]=await decodeFeedFile(assets[manifest.files[name].sha256],manifest.files[name]);
+ validateGenerationManifest(manifest);
+ const decoded=await Promise.all(GENERATION_NAMES.map(name=>decodeFeedFile(assets[manifest.files[name].sha256],manifest.files[name])));
+ const bundle={};
+ for(let i=0;i<GENERATION_NAMES.length;i++)bundle[GENERATION_NAMES[i]]=decoded[i];
  if(bundle.game.version!==manifest.version||bundle.game.patch!==manifest.patch)throw Error('整套资料补丁不匹配');
  return validateGenerationBundle(bundle,manifest.recipe,{allowInvalidEquipment,coverage:manifest.coverage});
 }

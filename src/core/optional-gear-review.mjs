@@ -1,5 +1,5 @@
 import {comboKey,comboMembers} from './combo-members.mjs';
-import {catalogEntryRevision} from './catalog-choice.mjs';
+import {catalogEntryRevision,createCatalogRevisionIndex} from './catalog-choice.mjs';
 import {dependencyChanges} from './catalog-review.mjs';
 import {loadoutMechanicIssues} from './mechanics.mjs';
 import {validateRunePage} from './rune-page.mjs';
@@ -84,14 +84,41 @@ const revisions=Object.freeze({
 // Only the store can establish the origin of a merged entry. An identical
 // personal override is still personal and must not inherit a public review.
 export function publicOptionalGearReviews(base,merged,personal={}){
- const result=[],privateCombos=[...(personal.duos||[]),...(personal.trios||[])];
- for(const entry of [...base.duos,...base.trios]){
-  const revision=revisions[entry.id],current=[...merged.duos,...merged.trios].find(row=>row.id===entry.id);
-  if(!revision||catalogEntryRevision(entry,base)!==revision||catalogEntryRevision(current,merged)!==revision||privateCombos.some(row=>row.id===entry.id||comboKey(row)===comboKey(entry)))continue;
-  const members=comboMembers(entry),loadoutIds=new Set(members.map(member=>member.loadoutId).filter(id=>id&&id!=='default'));
-  const runes=new Set(base.loadouts.filter(loadout=>loadoutIds.has(loadout.id)).flatMap(loadout=>loadout.runes));
-  if((personal.loadouts||[]).some(loadout=>loadoutIds.has(loadout.id))||[...runes].some(id=>Object.hasOwn(personal.runes||{},id))||(personal.skillPlans||[]).some(plan=>members.some(member=>member.champion===plan.champion&&member.role===plan.role&&member.loadoutId===plan.loadoutId)))continue;
-  result.push(entry.id);
+ const result=[];
+ const privateCombos=[...(personal.duos||[]),...(personal.trios||[])];
+ const privateIds=privateCombos.length?new Set(privateCombos.map(v=>v.id)):null;
+ const privateKeys=privateCombos.length?new Set(privateCombos.map(comboKey)):null;
+ const personalLoadoutIds=personal.loadouts?.length?new Set(personal.loadouts.map(v=>v.id)):null;
+ const personalRunes=personal.runes||null;
+ const hasPersonalRunes=!!(personalRunes&&Object.keys(personalRunes).length);
+ const personalSkillScopes=personal.skillPlans?.length?new Set(personal.skillPlans.map(v=>`${v.champion}\0${v.role}\0${v.loadoutId}`)):null;
+ const mergedById=new Map();
+ for(const list of [merged.duos||[],merged.trios||[]])for(let i=0;i<list.length;i++)mergedById.set(list[i].id,list[i]);
+ const baseIndex=createCatalogRevisionIndex(base),mergedIndex=merged===base?baseIndex:createCatalogRevisionIndex(merged);
+ for(const list of [base.duos||[],base.trios||[]]){
+  for(let i=0;i<list.length;i++){
+   const entry=list[i],revision=revisions[entry.id];
+   if(!revision)continue;
+   const current=mergedById.get(entry.id);
+   if(!current)continue;
+   if(privateIds&&(privateIds.has(entry.id)||privateKeys.has(comboKey(entry))))continue;
+   const members=comboMembers(entry);
+   let overridden=false;
+   for(let mIdx=0;mIdx<members.length;mIdx++){
+    const m=members[mIdx],lid=m.loadoutId;
+    if(personalSkillScopes&&personalSkillScopes.has(`${m.champion}\0${m.role}\0${lid}`)){overridden=true;break;}
+    if(lid&&lid!=='default'){
+     if(personalLoadoutIds&&personalLoadoutIds.has(lid)){overridden=true;break;}
+     if(hasPersonalRunes){
+      const hit=baseIndex?.loadoutsById.get(lid);
+      if(hit?.loadout.runes?.some(rid=>Object.hasOwn(personalRunes,rid))){overridden=true;break;}
+     }
+    }
+   }
+   if(overridden)continue;
+   if(catalogEntryRevision(entry,base,baseIndex)!==revision||catalogEntryRevision(current,merged,mergedIndex)!==revision)continue;
+   result.push(entry.id);
+  }
  }
  return result;
 }
@@ -115,8 +142,10 @@ export function memberLoadoutAvailable(member,catalog,data,loadoutId='default'){
  }catch{return false;}
 }
 export const defaultMemberAvailable=(member,catalog,data)=>memberLoadoutAvailable(member,catalog,data);
-export function optionalGearCompatibility(entry,catalog,data,{checkDefaults=true}={}){
- if(!entry||entry.patch!==data.patch||catalogEntryRevision(entry,catalog)!==revisions[entry.id]||(entry.partners||[]).some(id=>!data.champions.some(champion=>champion.id===id)))return null;
+export function optionalGearCompatibility(entry,catalog,data,{checkDefaults=true,revisionIndex=null}={}){
+ if(!entry||entry.patch!==data.patch||catalogEntryRevision(entry,catalog,revisionIndex)!==revisions[entry.id])return null;
+ const heroIds=new Set(data.champions.map(c=>c.id));
+ if((entry.partners||[]).some(id=>!heroIds.has(id)))return null;
  const missing=new Set(),required=new Set(),members=comboMembers(entry),loadouts=[],defaults=[];
  const available=(id,champion)=>{
   const item=data.items[id],purchase=item?.inStore&&item.gold?.purchasable!==false?item:data.items[item?.specialRecipe];
@@ -124,10 +153,10 @@ export function optionalGearCompatibility(entry,catalog,data,{checkDefaults=true
   return !!(item?.maps?.['11']&&purchase?.maps?.['11']&&purchase.inStore&&purchase.gold?.purchasable!==false&&eligible(item)&&eligible(purchase));
  };
  for(const member of members){
-  if(!data.champions.some(champion=>champion.id===member.champion))return null;
+  if(!heroIds.has(member.champion))return null;
   if(!member.loadoutId||member.loadoutId==='default'){defaults.push(member);continue;}
   const loadout=catalog.loadouts.find(value=>value.id===member.loadoutId);
-  if(!loadout||(loadout.patch||catalog.patch)!==data.patch||!loadout.champions.includes(member.champion)||loadout.champions.some(id=>!data.champions.some(champion=>champion.id===id))||!loadout.roles.includes(member.role)||loadoutMechanicIssues(loadout,catalog.runes).length||!loadout.runes.every(key=>validateRunePage(catalog.runes[key]?.page,data.runes))||loadout.summoners&&!loadout.summoners.every(id=>summonerOptions(data,'rift').includes(id)))return null;
+  if(!loadout||(loadout.patch||catalog.patch)!==data.patch||!loadout.champions.includes(member.champion)||loadout.champions.some(id=>!heroIds.has(id))||!loadout.roles.includes(member.role)||loadoutMechanicIssues(loadout,catalog.runes).length||!loadout.runes.every(key=>validateRunePage(catalog.runes[key]?.page,data.runes))||loadout.summoners&&!loadout.summoners.every(id=>summonerOptions(data,'rift').includes(id)))return null;
   for(const id of requiredLoadoutItems(loadout,data))required.add(id);
   for(const id of [...loadout.items,loadout.boots])if(!available(id,member.champion))return null;
   for(const id of [...loadout.late,...(loadout.early||[])])if(!available(id,member.champion))missing.add(String(id));

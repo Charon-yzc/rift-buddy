@@ -7,7 +7,7 @@ import {validBuildSource,buildSourceLabel,selectedBuildReference,collectBuildSou
 import {profile, RULES_PATCH, RULES_VERSION, DUOS, TRIOS} from './rules.mjs';
 import {dependencyChanges} from './catalog-review.mjs';
 import {LOADOUT_DATE,LOADOUT_PATCH,RUNE_PLANS,SKILL_PLANS,loadoutOptions,loadoutSkillPlans,comboLoadout,comboSources,mechanismRuneKeys} from './loadouts.mjs';
-import {itemConflicts,runeMechanicIssue} from './mechanics.mjs';
+import {itemConflicts,itemPairConflicts,runeMechanicIssue} from './mechanics.mjs';
 import {adaptEquipment} from './adaptive-build.mjs';
 import {validRankedStatistics} from './ranked-statistics.mjs';
 import {prepareGear} from './gear-choices.mjs';
@@ -67,42 +67,141 @@ const skillOrders={
 };
 const firstLevels={Aatrox:'QEW',Akshan:'EQQ',Ambessa:'QWE',Anivia:'QEE',AurelionSol:'EQW',Aurora:'QEW',Azir:'WQE',Belveth:'QEW',Briar:'WEQ',Evelynn:'QEW',Gnar:'QWE',Illaoi:'QWE',Irelia:'QEW',Jayce:'QWE',Kayn:'QEW',Kled:'QEW',KSante:'QEW',Leblanc:'WQE',Locke:'QEW',Mel:'QEW',Naafiri:'QEW',Qiyana:'WQE',Quinn:'EQW',RekSai:'QWE',Skarner:'QWE',Yunara:'QWE',Zaahen:'QEW',Yasuo:'QEW',Yone:'QWE',Jinx:'QWE',Jhin:'QWE',Ashe:'WQE',Caitlyn:'QWE',Corki:'EQW',Lux:'EQW',MissFortune:'QWE',Alistar:'QWE',Malphite:'QEW',Amumu:'QEW',Nautilus:'QWE',Leona:'EQW',Rell:'WQE',Ezreal:'QEW',Lucian:'QEW',Nami:'WEQ',Lulu:'EQW',KogMaw:'WQE',Twitch:'EQW',Samira:'QEW',Nilah:'QEW',Taric:'EQW',Seraphine:'QEW',Sona:'QWE',Zyra:'EQW',Veigar:'QEW',Chogath:'EQW',TahmKench:'QWE',Senna:'QWE',Heimerdinger:'QWE',Ziggs:'QEW',Swain:'EQW',Kalista:'EQW',Pyke:'QEW',Xayah:'WQE',Rakan:'WQE'};
 
-function validSourceRows(rows,data,map,older=false){return Array.isArray(rows)&&rows.length<=30&&rows.every(row=>row&&Array.isArray(row.items)&&row.items.length<=12&&row.items.every(id=>Number.isSafeInteger(id)&&id>0&&(older||data.items[id]?.maps?.[map]))&&Number.isFinite(row.samples)&&row.samples>=0);}
-function validSourceMetadata(ref,data,older=false){return Number.isFinite(Date.parse(ref.fetchedAt))&&typeof ref.sourceUrl==='string'&&ref.sourceUrl.startsWith('https://op.gg/')&&
- (ref.summoners===null||Array.isArray(ref.summoners)&&ref.summoners.length===2&&ref.summoners.every(id=>typeof id==='string'&&(older||data.spells[id])))&&
- (ref.priority===null||typeof ref.priority==='string'&&/^[QWER]{3}$/.test(ref.priority)&&new Set(ref.priority).size===3);}
-function storedRunePage(page){return !!(page&&Number.isSafeInteger(page.primaryStyleId)&&page.primaryStyleId>0&&Number.isSafeInteger(page.subStyleId)&&page.subStyleId>0&&page.primaryStyleId!==page.subStyleId&&Array.isArray(page.selectedPerkIds)&&page.selectedPerkIds.length===9&&page.selectedPerkIds.every(id=>Number.isSafeInteger(id)&&id>0));}
+const BUILD_OPTION_ID_RE=/^[a-z0-9-]{1,150}$/;
+const BUILD_PATCH_RE=/^[1-9]\d*\.[1-9]\d*$/;
+const RIFT_ROLE_SET=new Set(['top','jungle','mid','bottom','support']);
+
+function isQwerCode(code){return code===81||code===87||code===69||code===82;}
+function validPriorityString(p){
+ if(p===null)return true;
+ if(typeof p!=='string'||p.length!==3)return false;
+ const c0=p.charCodeAt(0),c1=p.charCodeAt(1),c2=p.charCodeAt(2);
+ return isQwerCode(c0)&&isQwerCode(c1)&&isQwerCode(c2)&&c0!==c1&&c0!==c2&&c1!==c2;
+}
+function validSourceRows(rows,data,map,skipMap=false){
+ if(!Array.isArray(rows)||rows.length>30)return false;
+ const itemsMap=data.items;
+ for(let i=0;i<rows.length;i++){
+  const row=rows[i];
+  if(!row||!Array.isArray(row.items)||row.items.length>12||!Number.isFinite(row.samples)||row.samples<0)return false;
+  const rItems=row.items;
+  for(let j=0;j<rItems.length;j++){
+   const id=rItems[j];
+   if(!Number.isSafeInteger(id)||id<=0||(!skipMap&&!itemsMap[id]?.maps?.[map]))return false;
+  }
+ }
+ return true;
+}
+function validCoreRows(rows,data,map,skipMap,checkConflicts){
+ if(!Array.isArray(rows)||rows.length===0||rows.length>30)return false;
+ const itemsMap=data.items;
+ for(let i=0;i<rows.length;i++){
+  const row=rows[i];
+  if(!row||!Array.isArray(row.items)||row.items.length!==3||!Number.isFinite(row.samples)||row.samples<0)return false;
+  const id0=row.items[0],id1=row.items[1],id2=row.items[2];
+  if(!Number.isSafeInteger(id0)||id0<=0||!Number.isSafeInteger(id1)||id1<=0||!Number.isSafeInteger(id2)||id2<=0)return false;
+  if(!skipMap){
+   if(!itemsMap[id0]?.maps?.[map]||!itemsMap[id1]?.maps?.[map]||!itemsMap[id2]?.maps?.[map])return false;
+   if(checkConflicts&&(itemPairConflicts(id1,id0)||itemPairConflicts(id2,id0)||itemPairConflicts(id2,id1)))return false;
+  }
+ }
+ return true;
+}
+function validLaterRows(later,data,map,skipMap){
+ if(!Array.isArray(later))return false;
+ for(let i=0;i<later.length;i++)if(!validSourceRows(later[i],data,map,skipMap))return false;
+ return true;
+}
+function validSourceMetadata(ref,data,older=false){
+ if(typeof ref.sourceUrl!=='string'||!ref.sourceUrl.startsWith('https://op.gg/')||!validPriorityString(ref.priority)||!Number.isFinite(Date.parse(ref.fetchedAt)))return false;
+ const sum=ref.summoners;
+ if(sum===null)return true;
+ if(!Array.isArray(sum)||sum.length!==2)return false;
+ const s0=sum[0],s1=sum[1];
+ return typeof s0==='string'&&typeof s1==='string'&&(older||!!(data.spells[s0]&&data.spells[s1]));
+}
+function storedRunePage(page){
+ if(!page||!Number.isSafeInteger(page.primaryStyleId)||page.primaryStyleId<=0||!Number.isSafeInteger(page.subStyleId)||page.subStyleId<=0||page.primaryStyleId===page.subStyleId)return false;
+ const perks=page.selectedPerkIds;
+ if(!Array.isArray(perks)||perks.length!==9)return false;
+ for(let i=0;i<9;i++){
+  const id=perks[i];
+  if(!Number.isSafeInteger(id)||id<=0)return false;
+ }
+ return true;
+}
 export function compareBuildPatches(a,b){
- const parts=patch=>/^[1-9]\d*\.[1-9]\d*$/.test(patch||'')?patch.split('.').map(Number):null;
- const left=parts(a),right=parts(b);
- return left&&right?Math.sign(left[0]-right[0]||left[1]-right[1]):null;
+ if(typeof a!=='string'||typeof b!=='string'||!BUILD_PATCH_RE.test(a)||!BUILD_PATCH_RE.test(b))return null;
+ if(a===b)return 0;
+ const dotA=a.indexOf('.'),dotB=b.indexOf('.');
+ const majDiff=Number(a.slice(0,dotA))-Number(b.slice(0,dotB));
+ if(majDiff!==0)return Math.sign(majDiff);
+ return Math.sign(Number(a.slice(dotA+1))-Number(b.slice(dotB+1)));
 }
 export function usableBuildPatch(patch,current,allowOlder=false){const order=compareBuildPatches(patch,current);return order===0||allowOlder&&order===-1;}
 export function previousPatch(patch){
  const match=/^(\d+)\.(\d+)$/.exec(patch||'');
  return match&&Number(match[2])>1?`${Number(match[1])}.${Number(match[2])-1}`:null;
 }
+function validRuneOptionsList(options,runes,older){
+ if(options===undefined)return true;
+ if(!Array.isArray(options)||options.length===0||options.length>18)return false;
+ for(let i=0;i<options.length;i++){
+  const o=options[i];
+  if(!o||typeof o.id!=='string'||!BUILD_OPTION_ID_RE.test(o.id)||!Number.isFinite(o.samples)||o.samples<0||!(older?storedRunePage(o.page):validateRunePage(o.page,runes)))return false;
+ }
+ return true;
+}
+function validSkillOptionsList(options,heroId){
+ if(options===undefined)return true;
+ if(!Array.isArray(options)||options.length>5)return false;
+ for(let i=0;i<options.length;i++){
+  const o=options[i];
+  if(!o||typeof o.id!=='string'||!BUILD_OPTION_ID_RE.test(o.id)||!Number.isSafeInteger(o.samples)||o.samples<=0||!legalSkillOrder(o.order,heroId))return false;
+ }
+ return true;
+}
 export function validReference(ref,champion,role,data,{allowOlder=false,opponent,allowInvalidEquipment=false}={}) {
- const older=allowOlder&&compareBuildPatches(ref?.patch,data.patch)===-1;
- const relaxedEquipment=allowInvalidEquipment&&ref?.patch===data.patch;
- return !!(ref&&ref.schema===1&&ref.champion===champion.id&&ref.role===role&&usableBuildPatch(ref.patch,data.patch,allowOlder)&&
-  (opponent?validOpponentScope(ref,champion,role,opponent,data):ref.scope===undefined&&ref.opponent===undefined)&&
-  validBuildSource(ref)&&Array.isArray(ref.core)&&ref.core.length&&
-  ref.core.every(c=>c&&Array.isArray(c.items)&&c.items.length===3&&c.items.every((id,i)=>Number.isSafeInteger(id)&&id>0&&(older||relaxedEquipment||data.items[id]?.maps?.['11']&&(i===0||!itemConflicts(id,c.items.slice(0,i))))))&&
-  validSourceMetadata(ref,data,older)&&validSourceRows(ref.core,data,'11',older||relaxedEquipment)&&validSourceRows(ref.boots,data,'11',older||relaxedEquipment)&&validSourceRows(ref.start,data,'11',older||relaxedEquipment)&&Array.isArray(ref.later)&&ref.later.every(rows=>validSourceRows(rows,data,'11',older||relaxedEquipment))&&(older?storedRunePage(ref.runePage):validateRunePage(ref.runePage,data.runes))&&
-  (ref.runeOptions===undefined||Array.isArray(ref.runeOptions)&&ref.runeOptions.length>0&&ref.runeOptions.length<=18&&ref.runeOptions.every(o=>o&&typeof o.id==='string'&&/^[a-z0-9-]{1,150}$/.test(o.id)&&Number.isFinite(o.samples)&&o.samples>=0&&(older?storedRunePage(o.page):validateRunePage(o.page,data.runes))))&&
+ if(!ref||ref.schema!==1||ref.champion!==champion.id||ref.role!==role)return false;
+ const patchOrder=compareBuildPatches(ref.patch,data.patch);
+ if(patchOrder!==0&&!(allowOlder&&patchOrder===-1))return false;
+ const older=allowOlder&&patchOrder===-1;
+ const skipMap=older||(allowInvalidEquipment&&patchOrder===0);
+ return !!((opponent?validOpponentScope(ref,champion,role,opponent,data):ref.scope===undefined&&ref.opponent===undefined)&&
+  validBuildSource(ref)&&validCoreRows(ref.core,data,'11',skipMap,true)&&
+  validSourceRows(ref.boots,data,'11',skipMap)&&validSourceRows(ref.start,data,'11',skipMap)&&validLaterRows(ref.later,data,'11',skipMap)&&
+  validSourceMetadata(ref,data,older)&&(older?storedRunePage(ref.runePage):validateRunePage(ref.runePage,data.runes))&&
+  validRuneOptionsList(ref.runeOptions,data.runes,older)&&
   validSourceSummonerOptions(ref.sourceSummonerOptions,data,{older})&&
   (ref.matchups===undefined||validMatchups(ref.matchups))&&(ref.rankedStatistics===undefined||validRankedStatistics(ref.rankedStatistics))&&
-  (ref.skillOptions===undefined||Array.isArray(ref.skillOptions)&&ref.skillOptions.length<=5&&ref.skillOptions.every(o=>o&&typeof o.id==='string'&&/^[a-z0-9-]{1,150}$/.test(o.id)&&legalSkillOrder(o.order,champion.id)&&Number.isSafeInteger(o.samples)&&o.samples>0)));
+  validSkillOptionsList(ref.skillOptions,champion.id));
+}
+function validObsoleteRowStats(rows){
+ for(let i=0;i<rows.length;i++){
+  const row=rows[i];
+  if(!row||!Number.isSafeInteger(row.samples)||row.samples<0)return false;
+  if(row.wins!=null&&(!Number.isSafeInteger(row.wins)||row.wins<0||row.wins>row.samples))return false;
+  if(row.wins!=null&&row.winRate!=null&&(row.samples===0||!Number.isFinite(row.winRate)||Math.abs(row.winRate-100*row.wins/row.samples)>0.005001))return false;
+  if(row.winRate!=null&&(!Number.isFinite(row.winRate)||row.winRate<0||row.winRate>100))return false;
+  if(row.pickRate!=null&&(!Number.isFinite(row.pickRate)||row.pickRate<0||row.pickRate>100))return false;
+  if(row.early!==undefined){
+   if(!Array.isArray(row.early)||row.early.length>12)return false;
+   for(let j=0;j<row.early.length;j++)if(!Number.isSafeInteger(row.early[j])||row.early[j]<=0)return false;
+  }
+ }
+ return true;
 }
 // Admit current source records with obsolete equipment only after validating their
 // original identity. Each equipment row is still checked when it is displayed.
 export function validReferenceForUse(ref,champion,role,data,{allowOlder=false,opponent}={}){
- if(!champion||!['top','jungle','mid','bottom','support'].includes(role))return false;
+ if(!champion||!RIFT_ROLE_SET.has(role))return false;
  if(validReference(ref,champion,role,data,{allowOlder,opponent}))return true;
- if(ref?.patch!==data.patch||ref.source!=='OP.GG'||!Array.isArray(ref.core)||!Array.isArray(ref.boots)||!Array.isArray(ref.start)||!Array.isArray(ref.later)||!ref.later.every(Array.isArray))return false;
- const rows=[...(ref.core||[]),...(ref.boots||[]),...(ref.start||[]),...(Array.isArray(ref.later)?ref.later.flat():[])];
- if(rows.some(row=>!row||!Number.isSafeInteger(row.samples)||row.samples<0||row.wins!=null&&(!Number.isSafeInteger(row.wins)||row.wins<0||row.wins>row.samples)||row.wins!=null&&row.winRate!=null&&(row.samples===0||!Number.isFinite(row.winRate)||Math.abs(row.winRate-100*row.wins/row.samples)>0.005001)||['winRate','pickRate'].some(key=>row[key]!=null&&(!Number.isFinite(row[key])||row[key]<0||row[key]>100))||row.early!==undefined&&(!Array.isArray(row.early)||row.early.length>12||!row.early.every(id=>Number.isSafeInteger(id)&&id>0))))return false;
+ if(ref?.patch!==data.patch||ref.source!=='OP.GG'||!Array.isArray(ref.core)||!Array.isArray(ref.boots)||!Array.isArray(ref.start)||!Array.isArray(ref.later))return false;
+ if(!validObsoleteRowStats(ref.core)||!validObsoleteRowStats(ref.boots)||!validObsoleteRowStats(ref.start))return false;
+ for(let i=0;i<ref.later.length;i++){
+  const sub=ref.later[i];
+  if(!Array.isArray(sub)||!validObsoleteRowStats(sub))return false;
+ }
  const position=role==='bottom'?'adc':role;
  try{
   const url=new URL(ref.sourceUrl);
@@ -117,10 +216,12 @@ export function validReferenceForUse(ref,champion,role,data,{allowOlder=false,op
 // caller still passes the former allowOlder option. Saved player plans remain
 // independent of this source-validation boundary.
 export function validHexReference(ref,champion,data){
- return !!(ref&&ref.schema===1&&ref.mode==='hex'&&ref.champion===champion.id&&ref.patch===data.patch&&ref.region==='global'&&ref.tier==='all'&&
-  Array.isArray(ref.core)&&ref.core.length&&ref.core.every(c=>Array.isArray(c.items)&&c.items.length===3&&c.items.every(id=>Number.isSafeInteger(id)&&id>0&&data.items[id]?.maps?.['12']))&&
-  validSourceMetadata(ref,data,false)&&validSourceRows(ref.core,data,'12',false)&&validSourceRows(ref.boots,data,'12',false)&&validSourceRows(ref.start,data,'12',false)&&Array.isArray(ref.later)&&ref.later.every(rows=>validSourceRows(rows,data,'12',false))&&Array.isArray(ref.augmentIds)&&ref.augmentIds.every(Number.isInteger)&&
-  (ref.poolEvidence===undefined||validHexPoolRecord(ref.poolEvidence,champion.id,ref.patch))&&
+ if(!ref||ref.schema!==1||ref.mode!=='hex'||ref.champion!==champion.id||ref.patch!==data.patch||ref.region!=='global'||ref.tier!=='all')return false;
+ if(!validCoreRows(ref.core,data,'12',false,false)||!validSourceRows(ref.boots,data,'12',false)||!validSourceRows(ref.start,data,'12',false)||!validLaterRows(ref.later,data,'12',false)||!validSourceMetadata(ref,data,false))return false;
+ const augIds=ref.augmentIds;
+ if(!Array.isArray(augIds))return false;
+ for(let i=0;i<augIds.length;i++)if(!Number.isInteger(augIds[i]))return false;
+ return !!((ref.poolEvidence===undefined||validHexPoolRecord(ref.poolEvidence,champion.id,ref.patch))&&
   (ref.augmentStats===undefined||validHexAugmentStats(ref.augmentStats,champion.id,ref.patch)));
 }
 // A current statistical reference is distinct from the legacy global rule review.

@@ -211,11 +211,11 @@ export function validateCatalog(value,data){
  if(data){const issues=catalogIssues(c,data);assert(!issues.errors.length,issues.errors.slice(0,3).join('；'));}
  return c;
 }
-export function catalogIssues(c,data){
+export function catalogIssues(c,data,sharedReviewIndex=null){
  const errors=[],status={},loadoutStatus={},skillPlanStatus={},skillReviewTasks=[];
  const heroes=new Set(data.champions.map(hero=>hero.id));
  const hasReviews=c.skillPlans?.length||c.loadouts?.length||c.duos?.length||c.trios?.length;
- const reviewIndex=hasReviews?createCatalogReviewIndex(c,data):null;
+ const reviewIndex=hasReviews?(sharedReviewIndex||createCatalogReviewIndex(c,data)):null;
  for(const p of c.skillPlans||[])if(!heroes.has(p.champion))errors.push(`加点 ${p.name}：英雄 ${p.champion} 不存在`);
  for(const p of c.skillPlans||[]){
   const changedDependencies=dependencyChanges(p,c,data,reviewIndex),invalid=!heroes.has(p.champion),reasons=[];
@@ -256,7 +256,26 @@ export function catalogIssues(c,data){
 export function installValidatedCatalog(catalog){configureRuleCatalog(catalog);configureLoadoutCatalog(catalog);return catalog;}
 export function configureCatalog(c){return installValidatedCatalog(validateCatalog(c));}
 export function mergePersonal(base,personal={duos:[],trios:[],loadouts:[],runes:{}}){
- const result=structuredClone(base);for(const key of ['duos','trios','loadouts','skillPlans']){const additions=personal[key]||[];const ids=new Set(additions.map(x=>x.id));result[key]=(result[key]||[]).filter(x=>!ids.has(x.id)&&!(['duos','trios'].includes(key)&&additions.some(a=>comboKey(a)===comboKey(x)))&&!(key==='skillPlans'&&additions.some(a=>a.champion===x.champion&&a.role===x.role&&a.loadoutId===x.loadoutId))).concat(structuredClone(additions));}
- result.runes={...result.runes,...structuredClone(personal.runes||{})};return validateCatalog(result);
+ // validateCatalog deep-clones every node via cloneAndCheckCatalogLimit, so we
+ // never need an upfront 5.3 MB structuredClone(base) before validation.
+ if(!base||typeof base!=='object'||Array.isArray(base))return validateCatalog(base);
+ const hasRunes=!!(personal.runes&&Object.keys(personal.runes).length);
+ const hasArrays=!!(personal.duos?.length||personal.trios?.length||personal.loadouts?.length||personal.skillPlans?.length);
+ if(!hasRunes&&!hasArrays)return validateCatalog(Array.isArray(base.skillPlans)?base:{...base,skillPlans:[]});
+ const result={...base};
+ for(const key of ['duos','trios','loadouts','skillPlans']){
+  const additions=personal[key]||[];
+  if(!additions.length){
+   if(Object.hasOwn(result,key)||key!=='skillPlans')result[key]=result[key]||[];
+   else result[key]=[];
+   continue;
+  }
+  const ids=new Set(additions.map(x=>x.id));
+  const comboKeys=(key==='duos'||key==='trios')?new Set(additions.map(comboKey)):null;
+  const skillKeys=key==='skillPlans'?new Set(additions.map(a=>`${a.champion}\0${a.role}\0${a.loadoutId}`)):null;
+  result[key]=(result[key]||[]).filter(x=>!ids.has(x.id)&&(!comboKeys||!comboKeys.has(comboKey(x)))&&(!skillKeys||!skillKeys.has(`${x.champion}\0${x.role}\0${x.loadoutId}`))).concat(additions);
+ }
+ if(hasRunes||result.runes)result.runes={...result.runes,...(personal.runes||{})};
+ return validateCatalog(result);
 }
 export function catalogDiff(before,after){const changes=[];for(const [id,name] of Object.entries({name:"组合库名称",notes:"维护说明",source:"来源说明",version:"组合库版本",patch:"整理版本",reviewedAt:"复核日期",linkReviews:"逐条联动复核"}))if(JSON.stringify(before[id])!==JSON.stringify(after[id]))changes.push({kind:"metadata",type:"changed",id,name});for(const key of ['duos','trios','loadouts','runes','links','skillPlans']){const rows=c=>key==='runes'?Object.entries(c.runes).map(([id,v])=>({id,...v})):key==='links'?c.links.map(v=>({id:v.slice(0,2).sort().join(':'),name:v[2],value:v})):c[key]||[];const old=new Map(rows(before).map(v=>[v.id,v])),next=new Map(rows(after).map(v=>[v.id,v]));for(const [id,v] of next)if(!old.has(id)||JSON.stringify(old.get(id))!==JSON.stringify(v))changes.push({kind:key,type:old.has(id)?'changed':'added',id,name:v.name||id});for(const [id,v] of old)if(!next.has(id))changes.push({kind:key,type:'removed',id,name:v.name||id});}return changes;}
