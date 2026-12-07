@@ -12,7 +12,7 @@ import {buildWindowObserver} from '../services/window-observer.mjs';
 import {buildHexOcrWorker} from '../services/hex-card-ocr.mjs';
 const root=path.resolve('.'),stamp=new Date().toISOString().replace(/[:.]/g,'-');
 const manifest=JSON.parse(await fs.readFile(path.join(root,'package.json'),'utf8'));
-if(!process.version.startsWith('v24.'))throw Error('请在 Windows x64 上使用 Node.js 24 打包，以提供兼容的连接进程');
+if(process.platform!=='win32'||process.arch!=='x64'||!process.version.startsWith('v24.'))throw Error('请在 Windows x64 上使用 Node.js 24 打包，以提供兼容的连接进程');
 const allowStaleData=process.argv.includes('--allow-stale-data')||process.env.RIFT_BUDDY_ALLOW_STALE_DATA==='1';
 let freshness;
 if(!allowStaleData){
@@ -27,7 +27,6 @@ if(!allowStaleData){
  }
 }
 await import('./build-renderer.mjs');
-if(process.platform!=='win32'||process.arch!=='x64')throw Error('请在 Windows x64 上使用 Node.js 24 打包，以提供兼容的连接进程');
 const out=path.join(root,'release',`build-${stamp}`);
 // Fail before building the large bundle if the Windows-native launcher cannot compile.
 const nativeBuild=path.resolve('.local',`connection-launcher-${stamp}`);

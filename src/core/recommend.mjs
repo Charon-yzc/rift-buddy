@@ -272,6 +272,12 @@ function summaryCombo(entry){
  return entry.trio||entry.duo||(coversAnalysis&&{tempo:adaptive.tempo,why:adaptive.why,risk:adaptive.failures.join(' ')})||(entry.creative&&{tempo:entry.creative.tempo,why:entry.creative.why,risk:entry.creative.caution});
 }
 function readyCandidate(row){return {row,render:()=>row};}
+function detachDeliveredRow(row,championRecords,extra=null){
+ const members=row.analysis.members.map(member=>({...member,c:null}));
+ const result=structuredClone(extra?{...row,analysis:{...row.analysis,members},...extra}:{...row,analysis:{...row.analysis,members}});
+ for(const member of result.analysis.members)member.c=championRecords.get(member.champion);
+ return result;
+}
 const EXACT_FIT={compatible:true,exact:true};
 
 export function recommend(input,{communityCandidates=null}={}){
@@ -348,6 +354,7 @@ function createOrderedRecommendationStream({slots,champions,style='fun',excluded
  // Visibility affects fit in every draft; `enemy` separately controls which
  // heroes cannot be selected. Keep the legacy argument as the default.
  const context={byId:new Map(champions.map(c=>[c.id,c])),mandatoryOwn:lockedOwnSlot(slots,clientSession),publicAllies,profiles:publicProfiles(champions,publicSnapshot),pool:new Set(heroPool),poolMode,scope,play,rolePools,catalogStatus,catalogLinks,linkByChamp,enemyTraits:summarizeEnemyTraits(visibleEnemies,champions),comboCache:new Map(),scoreCache:new Map(),comboLoadouts:new Map()};
+ const deliver=!deferred&&publicSnapshot?row=>detachDeliveredRow(row,context.byId):row=>row;
  context.baseMembers=new Map();context.averageDifficulty=style==='balanced';context.tempoRequested=play.tempo&&play.tempo!=='any';
  context.compositionScores=null;context.compositionScoreTable=null;context.publicGrades=null;
  if(deferred){context.comboIndex=comboIndex();context.loadouts=LOADOUTS;}
@@ -410,9 +417,9 @@ function createOrderedRecommendationStream({slots,champions,style='fun',excluded
    // Legacy plans have no record of that permission: require an explicit unlock.
    const editableTargets=(plan.editableTargets||[]).filter(role=>scopeSlots(slots,scope).some(s=>s.role===role&&(s.party||['bot','solo'].includes(scope))&&!(clientSession&&s.locked&&Number.isInteger(s.clientCellId))));
    const strategyCombo=plan.members.length===g.analysis.members.length?{tempo:plan.tempo,why:plan.why,risk:plan.caution}:summaryCombo({...g,adaptive:null,creative:null});
-    return [readyCandidate({id:signature(slots),slots:structuredClone(slots),...g,trio:curated&&plan.members.length===3?original:null,duo:curated&&plan.members.length===2?original:null,creative:cooperation||curated?null:plan,adaptive:cooperation?(plan.shared||plan.cooperation):curated?null:g.adaptive,creativePlan:plan,origin:curated?'curated':cooperation?'adaptive':'creative',scope,title:plan.name,reason:plan.why,reasonPoints:[plan.why],targets:[],editableTargets,contributions:[],strategy:strategySummary(g.analysis,strategyCombo,play.tempo,context.enemyTraits),catalogState:null})];
+    return [readyCandidate(deliver({id:signature(slots),slots:structuredClone(slots),...g,trio:curated&&plan.members.length===3?original:null,duo:curated&&plan.members.length===2?original:null,creative:cooperation||curated?null:plan,adaptive:cooperation?(plan.shared||plan.cooperation):curated?null:g.adaptive,creativePlan:plan,origin:curated?'curated':cooperation?'adaptive':'creative',scope,title:plan.name,reason:plan.why,reasonPoints:[plan.why],targets:[],editableTargets,contributions:[],strategy:strategySummary(g.analysis,strategyCombo,play.tempo,context.enemyTraits),catalogState:null}))];
   }
-   return [readyCandidate(attachPartyCounterplay({id:signature(slots),slots:structuredClone(slots),...g,scope,origin:g.trio||g.duo?'curated':g.adaptive?'adaptive':'generated',title:g.trio?.name||g.duo?.name||g.adaptive?.name||'当前阵容',reason:'当前范围没有未锁定位置，下面展示已选英雄的配合与配置。',reasonPoints:['当前范围没有未锁定位置，下面展示已选英雄的配合与配置。'],targets:[],contributions:[],strategy:strategySummary(g.analysis,summaryCombo(g),play.tempo,context.enemyTraits),catalogState:catalogStatus[(g.trio||g.duo)?.id]||null},scope,champions,visibleEnemies,context.patch))];
+   return [readyCandidate(deliver(attachPartyCounterplay({id:signature(slots),slots:structuredClone(slots),...g,scope,origin:g.trio||g.duo?'curated':g.adaptive?'adaptive':'generated',title:g.trio?.name||g.duo?.name||g.adaptive?.name||'当前阵容',reason:'当前范围没有未锁定位置，下面展示已选英雄的配合与配置。',reasonPoints:['当前范围没有未锁定位置，下面展示已选英雄的配合与配置。'],targets:[],contributions:[],strategy:strategySummary(g.analysis,summaryCombo(g),play.tempo,context.enemyTraits),catalogState:catalogStatus[(g.trio||g.duo)?.id]||null},scope,champions,visibleEnemies,context.patch)))];
  }
  const fixed=slots.map(s=>{if(!targets.includes(s.role))return {...s};const {clientCellId,manualPosition,...draft}=s;return {...draft,champion:null};});
  const slotIndex=new Map(fixed.map((slot,index)=>[slot.role,index]));
@@ -646,7 +653,7 @@ function createOrderedRecommendationStream({slots,champions,style='fun',excluded
   return {row,fitException:deferred&&row.communityRecommendation&&communityFitException(row,EXACT_FIT),
    render(){
     const graded=gradeEntry?gradeEntry():entry;
-    return present(catalogPlan||completePartyPlan(graded,graded.slots,planContext),row,recommendationSource);
+    return deliver(present(catalogPlan||completePartyPlan(graded,graded.slots,planContext),row,recommendationSource));
    },
   };
  };
@@ -779,10 +786,7 @@ export function createRecommendationSearch(input,resources=null){
    const row=candidate.render();
    // Internal profiles, slots and graph edges may be shared with candidates
    // on a later page. Detach the delivered row while keeping its game records.
-   const members=row.analysis.members.map(member=>({...member,c:null}));
-   const result=structuredClone({...row,analysis:{...row.analysis,members},recommendationFit:fitFor(candidate)});
-   for(const member of result.analysis.members)member.c=championRecords.get(member.champion);
-   return result;
+   return detachDeliveredRow(row,championRecords,{recommendationFit:fitFor(candidate)});
   }),complete:true,exhausted,steps:page.length,preparationSteps:0};
  }};
 }

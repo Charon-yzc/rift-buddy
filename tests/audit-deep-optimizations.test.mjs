@@ -430,6 +430,11 @@ test('Wave 2A: bgraToGray8 fixed-point luminance, C# 5.0 native OCR worker invar
  assert.match(csSource, /gate\.Wait\(WinRtTimeoutMs\)/, 'AwaitOp must enforce bounded WinRT timeout');
  assert.match(csSource, /GRAY8:/, 'Zero-PNG GRAY8 protocol must be supported');
  assert.match(csSource, /GetSoftwareBitmapAsync\(BitmapPixelFormat\.Bgra8,\s*BitmapAlphaMode\.Premultiplied\)/);
+ // Both GRAY8: and B64: Main() handlers must report TimeoutException as "timeout" before bare decode_error catch
+ const timeoutCatchMatches = csSource.match(/catch\s*\(\s*TimeoutException\s*\)\s*\{\s*status\s*=\s*"timeout";\s*\}\s*catch\s*\{\s*status\s*=\s*"decode_error";\s*\}/g) || [];
+ assert.equal(timeoutCatchMatches.length, 2, 'Both GRAY8: and B64: handlers in Main() must map TimeoutException to status="timeout"');
+ assert.match(csSource, /RecognizeGray8Line\(engine,\s*trimmed\)[\s\S]*?catch\s*\(\s*TimeoutException\s*\)\s*\{\s*status\s*=\s*"timeout";\s*\}\s*catch\s*\{\s*status\s*=\s*"decode_error";\s*\}/);
+ assert.match(csSource, /RecognizeBytes\(engine,\s*bytes\)[\s\S]*?catch\s*\(\s*TimeoutException\s*\)\s*\{\s*status\s*=\s*"timeout";\s*\}\s*catch\s*\{\s*status\s*=\s*"decode_error";\s*\}/);
 
  // 3. O(1) Uint32Array bigram matcher exactness against reference multiset Dice + mutation invalidation
  const game = JSON.parse(await fs.readFile(new URL('../data/game.json', import.meta.url), 'utf8'));
@@ -619,4 +624,276 @@ test('downloadCatalog preserves size-limit and timeout errors even if res emits 
    mode === 'size' ? /组合库数据超过/ : /组合库下载超时/,
   );
  }
+});
+
+test('recommend() and non-deferred communityCandidates detach delivered rows when publicSnapshot is reused', async () => {
+ const {createSlots, recommend, createRecommendationSearch} = await import('../src/core/recommend.mjs');
+ const {buildRoleEvidence} = await import('../src/core/builds.mjs');
+ const {DUOS, TRIOS} = await import('../src/core/rules.mjs');
+ const data = JSON.parse(await fs.readFile(new URL('../data/game.json', import.meta.url), 'utf8'));
+ data.builds = JSON.parse(await fs.readFile(new URL('../data/builds.json', import.meta.url), 'utf8')).entries;
+ const pairStatistics = JSON.parse(await fs.readFile(new URL('../data/pair-statistics.json', import.meta.url), 'utf8'));
+ const baseline = JSON.parse(await fs.readFile(new URL('../src/core/cooperation-baseline.json', import.meta.url), 'utf8'));
+ const sourceRoles = buildRoleEvidence(data);
+ const slots3 = createSlots().map(s => ({...s, party: ['mid', 'bottom', 'support'].includes(s.role)}));
+ const slotsTopMidBot = createSlots().map(s => ({...s, party: ['top', 'mid', 'bottom'].includes(s.role)}));
+ const makeCatalogStatus = patch => Object.fromEntries(
+  [...DUOS, ...TRIOS].map(c => [c.id, {
+   invalid: false, stale: false, patch: c.patch,
+   historicalCompatible: true, historicalPatch: patch, historicalEvidence: 'audit-fixture',
+  }]),
+ );
+
+ // Part A: Baseline-reviewed champions populate both publicSnapshot.profileTables and scoringGraphs (adaptive.edges)
+ const reviewedChamps = structuredClone(data.champions);
+ for (const c of reviewedChamps) {
+  const anchor = baseline.sourceAnchors?.[c.id];
+  if (anchor && c.mechanicSource) {
+   c.mechanicSource = {
+    ...c.mechanicSource,
+    patch: anchor.input.patch,
+    version: anchor.input.version,
+    dataDragonURL: anchor.input.dataDragon.url,
+    character: structuredClone(anchor.input.character),
+   };
+   c.combatStatsSource = {...c.combatStatsSource, patch: anchor.input.patch};
+  }
+ }
+ const reviewedOpts = {
+  champions: reviewedChamps, builds: data.builds, sourceRoles, pairStatistics,
+  patch: baseline.patch, catalogStatus: makeCatalogStatus(baseline.patch),
+  scope: 'party', style: 'fun', limit: 5,
+ };
+ const r1 = recommend({...reviewedOpts, slots: slots3});
+ const communityCandidates = [];
+ const r2 = recommend({...reviewedOpts, slots: slots3}, {communityCandidates});
+ assert.equal(r2[0].id, r1[0].id);
+ assert.equal(r2[0].score, r1[0].score);
+ // Delivered member.c must still point to the caller's original champion record
+ const firstMember = r2[0].analysis.members[0];
+ assert.equal(firstMember.c, reviewedChamps.find(c => c.id === firstMember.champion));
+
+ // Mutate returned member.p, adaptive.edges (plus sourceUrls), and non-deferred communityCandidates in place
+ firstMember.p.poke = false;
+ firstMember.p.aoe = false;
+ firstMember.p.difficulty = 999;
+ firstMember.p.roles.length = 0;
+ firstMember.p.damageWeights.ad = 999;
+ const rowWithEdge = r2.find(row => row.adaptive?.edges?.length > 0);
+ assert.ok(rowWithEdge, 'Expected at least one warm row with adaptive.edges');
+ const origEdgeCurrent = rowWithEdge.adaptive.edges[0].current;
+ const origEdgeUrls = structuredClone(rowWithEdge.adaptive.edges[0].sourceUrls);
+ rowWithEdge.adaptive.edges[0].current = !origEdgeCurrent;
+ if (Array.isArray(rowWithEdge.adaptive.edges[0].sourceUrls)) {
+  rowWithEdge.adaptive.edges[0].sourceUrls.push('poisoned-url');
+ }
+ assert.ok(communityCandidates.length > 0, 'Expected non-deferred communityCandidates to be populated');
+ const ccMember = communityCandidates[0].analysis.members[0];
+ assert.equal(ccMember.c, reviewedChamps.find(c => c.id === ccMember.champion));
+ ccMember.p.difficulty = 999;
+ ccMember.p.poke = false;
+ ccMember.p.damageWeights.ap = 999;
+ const ccWithEdge = communityCandidates.find(row => row.adaptive?.edges?.length > 0);
+ if (ccWithEdge) {
+  ccWithEdge.adaptive.edges[0].current = !ccWithEdge.adaptive.edges[0].current;
+ }
+
+ // Subsequent warm recommend() must remain bit-identical and unpoisoned
+ const r3 = recommend({...reviewedOpts, slots: slots3});
+ assert.equal(r3[0].id, r1[0].id);
+ assert.equal(r3[0].score, r1[0].score);
+ assert.equal(r3[0].analysis.members[0].p.difficulty, r1[0].analysis.members[0].p.difficulty);
+ assert.deepEqual(r3[0].analysis.members[0].p.roles, r1[0].analysis.members[0].p.roles);
+ assert.deepEqual(r3[0].analysis.members[0].p.damageWeights, r1[0].analysis.members[0].p.damageWeights);
+ const r3MatchingEdgeRow = r3.find(row => row.id === rowWithEdge.id);
+ assert.ok(r3MatchingEdgeRow?.adaptive?.edges?.length > 0);
+ assert.equal(r3MatchingEdgeRow.adaptive.edges[0].current, origEdgeCurrent);
+ assert.deepEqual(r3MatchingEdgeRow.adaptive.edges[0].sourceUrls, origEdgeUrls);
+
+ // Part B: Current-patch recommend() mutation must not poison shared compositionScoreTables or createRecommendationSearch()
+ const liveChamps = structuredClone(data.champions);
+ const liveOpts = {
+  champions: liveChamps, builds: data.builds, sourceRoles, pairStatistics,
+  patch: data.patch, catalogStatus: makeCatalogStatus(data.patch),
+  scope: 'party', style: 'fun', limit: 5,
+ };
+ const liveCold = recommend({...liveOpts, slots: slots3});
+ const liveCc = [];
+ const liveWarm = recommend({...liveOpts, slots: slots3}, {communityCandidates: liveCc});
+ assert.ok(liveCc.length > 0);
+ liveWarm[0].analysis.members[0].p.poke = false;
+ liveWarm[0].analysis.members[0].p.aoe = false;
+ liveWarm[0].analysis.members[0].p.difficulty = 999;
+ liveCc[0].analysis.members[0].p.difficulty = 999;
+ const liveAfter = recommend({...liveOpts, slots: slots3});
+ assert.equal(liveAfter[0].id, liveCold[0].id);
+ assert.equal(liveAfter[0].score, liveCold[0].score);
+
+ recommend({...liveOpts, slots: slotsTopMidBot});
+ const afterSearch = createRecommendationSearch({...liveOpts, slots: slotsTopMidBot}).advance({limit: 3}).rows;
+ const controlChamps = structuredClone(data.champions);
+ const controlSearch = createRecommendationSearch({...liveOpts, champions: controlChamps, slots: slotsTopMidBot}).advance({limit: 3}).rows;
+ assert.equal(afterSearch[0].id, controlSearch[0].id);
+ assert.equal(afterSearch[0].score, controlSearch[0].score);
+});
+
+test('GLOBAL_COMBO_INDEX guards non-object hexBuilds, separates patch keys, skips non-finite stats, and invalidates on in-place mutations', async () => {
+ const raw = JSON.parse(await fs.readFile(new URL('../data/game.json', import.meta.url), 'utf8'));
+ const hero = raw.champions[0].id;
+
+ // 1. Non-object hexBuilds must return null comboStat cleanly without WeakMap TypeError
+ for (const badHexBuilds of ['bad', 123, true, null, undefined]) {
+  const verdict = evaluateHexOffers({
+   data: {...raw, hexBuilds: badHexBuilds},
+   hero,
+   offers: [1048],
+   owned: [1047],
+  });
+  assert.equal(verdict.cards[0].comboStat, null, `Expected null comboStat for hexBuilds=${String(badHexBuilds)}`);
+ }
+
+ // 2. byPatch must key directly by patch so undefined, null, and '' never collide
+ const sharedPatchHexBuilds = {
+  __PatchUndef: {patch: undefined, augmentStats: {combos: [{a: 1047, b: 1048, winRate: 60.0, delta: 5.0, pickRate: 0.9}]}},
+  __PatchEmpty: {patch: '', augmentStats: {combos: [{a: 1047, b: 1048, winRate: 52.0, delta: 1.0, pickRate: 0.9}]}},
+  __PatchNull: {patch: null, augmentStats: {combos: [{a: 1047, b: 1048, winRate: 56.0, delta: 3.0, pickRate: 0.9}]}},
+ };
+ const undefVerdict = evaluateHexOffers({data: {...raw, patch: undefined, hexBuilds: sharedPatchHexBuilds}, hero, offers: [1048], owned: [1047]});
+ const emptyVerdict = evaluateHexOffers({data: {...raw, patch: '', hexBuilds: sharedPatchHexBuilds}, hero, offers: [1048], owned: [1047]});
+ const nullVerdict = evaluateHexOffers({data: {...raw, patch: null, hexBuilds: sharedPatchHexBuilds}, hero, offers: [1048], owned: [1047]});
+ assert.equal(undefVerdict.cards[0].comboStat?.delta, 5.0);
+ assert.equal(emptyVerdict.cards[0].comboStat?.delta, 1.0);
+ assert.equal(nullVerdict.cards[0].comboStat?.delta, 3.0);
+
+ // 3. Non-finite winRate/delta entries are skipped instead of poisoning aggregates to NaN
+ const nonFiniteData = {
+  ...raw,
+  hexBuilds: {
+   __BadWr: {patch: raw.patch, augmentStats: {combos: [{a: 1047, b: 1048, winRate: Number.NaN, delta: 9.0, pickRate: 0.9}]}},
+   __BadDelta: {patch: raw.patch, augmentStats: {combos: [{a: 1047, b: 1048, winRate: 58.0, delta: Number.POSITIVE_INFINITY, pickRate: 0.9}]}},
+   __ValidA: {patch: raw.patch, augmentStats: {combos: [{a: 1047, b: 1048, winRate: 58.0, delta: 4.0, pickRate: 0.9}]}},
+   __ValidBadPr: {patch: raw.patch, augmentStats: {combos: [{a: 1047, b: 1048, winRate: 58.0, delta: 4.0, pickRate: Number.POSITIVE_INFINITY}]}},
+  },
+ };
+ const nfVerdict = evaluateHexOffers({data: nonFiniteData, hero, offers: [1048], owned: [1047]});
+ assert.equal(nfVerdict.cards[0].comboStat?.winRate, 58.0);
+ assert.equal(nfVerdict.cards[0].comboStat?.delta, 4.0);
+ assert.equal(nfVerdict.cards[0].comboStat?.heroCount, 2);
+
+ // 4. Structural and in-place combos mutations invalidate GLOBAL_COMBO_INDEX immediately
+ const mutData = {
+  ...raw,
+  hexBuilds: {
+   __MutSeed: {patch: raw.patch, augmentStats: {combos: []}},
+  },
+ };
+ const initial = evaluateHexOffers({data: mutData, hero, offers: [1048], owned: [1047]});
+ assert.equal(initial.cards[0].comboStat, null);
+
+ // 4a. Adding a new hero ref in place
+ mutData.hexBuilds.__MutAdded = {
+  patch: raw.patch,
+  augmentStats: {combos: [{a: 1047, b: 1048, winRate: 62.0, delta: 12.5, pickRate: 0.9}]},
+ };
+ assert.equal(evaluateHexOffers({data: mutData, hero, offers: [1048], owned: [1047]}).cards[0].comboStat?.delta, 12.5);
+
+ // 4b. In-place mutation of a field inside an existing combos entry (same array + same element ref)
+ mutData.hexBuilds.__MutAdded.augmentStats.combos[0].delta = 22.2;
+ assert.equal(evaluateHexOffers({data: mutData, hero, offers: [1048], owned: [1047]}).cards[0].comboStat?.delta, 22.2);
+
+ // 4c. In-place push into an existing combos array
+ mutData.hexBuilds.__MutAdded.augmentStats.combos.push({a: 1047, b: 1058, winRate: 64.0, delta: 14.4, pickRate: 0.9});
+ assert.equal(evaluateHexOffers({data: mutData, hero, offers: [1058], owned: [1047]}).cards[0].comboStat?.delta, 14.4);
+
+ // 4d. In-place element replacement inside an existing combos array (same length)
+ mutData.hexBuilds.__MutAdded.augmentStats.combos[0] = {a: 1047, b: 1048, winRate: 66.0, delta: 18.8, pickRate: 0.9};
+ assert.equal(evaluateHexOffers({data: mutData, hero, offers: [1048], owned: [1047]}).cards[0].comboStat?.delta, 18.8);
+
+ // 4e. In-place patch mutation on hero ref invalidates cached match
+ mutData.hexBuilds.__MutAdded.patch = '0.0';
+ assert.equal(evaluateHexOffers({data: mutData, hero, offers: [1048], owned: [1047]}).cards[0].comboStat, null);
+});
+
+test('relay/node-server enforces global 256-client saturation before evicting silent room peers', async t => {
+ const url = new URL('../relay/node-server.mjs', import.meta.url);
+ const mockWs = 'data:text/javascript,' + encodeURIComponent(`
+  export const WebSocket = {OPEN: 1, CLOSING: 2, CLOSED: 3};
+  export class WebSocketServer {
+   clients = new Set();
+   handleUpgrade(_req, socket, _head, accept) {
+    this.clients.add(socket);
+    socket.once('close', () => this.clients.delete(socket));
+    accept(socket);
+   }
+   close() {}
+  }`);
+ const hook = registerHooks({
+  resolve(name, context, next) {
+   if (name === 'ws' && context.parentURL?.startsWith(url.href)) return {url: mockWs, shortCircuit: true};
+   return next(name, context);
+  },
+ });
+ let relay;
+ try {
+  relay = (await import(url.href + '?saturation=' + Date.now())).createRelayServer();
+ } finally {
+  hook.deregister();
+ }
+ t.after(relay.stop);
+
+ const connect = roomPath => {
+  const socket = Object.assign(new EventEmitter(), {
+   readyState: 1,
+   bufferedAmount: 0,
+   sent: [],
+   closedWith: null,
+   endedWith: '',
+   end(data = '') { this.endedWith += String(data); },
+   send(line, done) { this.sent.push(line); done?.(); },
+   close(code, reason) {
+    this.closedWith = {code, reason};
+    this.readyState = 3;
+    queueMicrotask(() => this.emit('close'));
+   },
+   terminate() { this.close(1006, 'terminated'); },
+  });
+  relay.server.emit('upgrade', {url: roomPath}, socket, Buffer.alloc(0));
+  return socket;
+ };
+
+ const targetRoom = '/room/654321';
+ const silentPeers = Array.from({length: MAX_SOCKETS}, () => connect(targetRoom));
+ assert.equal(silentPeers.every(s => s.endedWith === ''), true);
+
+ // Fill remaining global capacity up to 256 sockets across auxiliary rooms
+ const auxPeers = [];
+ const remaining = 256 - MAX_SOCKETS;
+ for (let i = 0; i < remaining; i++) {
+  const roomNum = 100000 + Math.floor(i / MAX_SOCKETS);
+  const s = connect(`/room/${roomNum}`);
+  assert.equal(s.endedWith, '', `Aux socket ${i} should be admitted`);
+  auxPeers.push(s);
+ }
+
+ // Under 256-client saturation, upgrade to full room must reject 503 WITHOUT evicting any silent peer
+ const rejected = connect(targetRoom);
+ assert.match(rejected.endedWith, /^HTTP\/1\.1 503 Service Unavailable/);
+ assert.equal(silentPeers.every(s => s.closedWith === null), true, 'Global saturation must not evict silent peers');
+
+ // Once global capacity frees up by 1, upgrade to the full room evicts one silent peer and succeeds
+ auxPeers[0].close(1000, 'leaving');
+ await new Promise(resolve => queueMicrotask(resolve));
+ const admitted = connect(targetRoom);
+ assert.equal(admitted.endedWith, '', 'Upgrade should succeed once global clients drop below 256');
+ assert.deepEqual(silentPeers[0].closedWith, {code: 4005, reason: 'Evicted silent connection'});
+});
+
+test('scripts/package.mjs validates win32/x64/Node24 together before freshness check and build-renderer', async () => {
+ const pkgSource = await fs.readFile(new URL('../scripts/package.mjs', import.meta.url), 'utf8');
+ const combinedIdx = pkgSource.indexOf("if(process.platform!=='win32'||process.arch!=='x64'||!process.version.startsWith('v24.'))");
+ const freshnessIdx = pkgSource.indexOf('checkBaselineFreshness()');
+ const rendererIdx = pkgSource.indexOf("import('./build-renderer.mjs')");
+ assert.ok(combinedIdx >= 0, 'Combined win32/x64/Node24 check must exist at top of scripts/package.mjs');
+ assert.ok(combinedIdx < freshnessIdx && combinedIdx < rendererIdx, 'Platform/arch/Node24 check must precede network freshness and build-renderer');
+ assert.equal(pkgSource.slice(rendererIdx).includes("process.platform!=='win32'"), false, 'Split platform/arch check after build-renderer must be removed');
 });

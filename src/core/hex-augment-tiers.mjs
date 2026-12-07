@@ -272,35 +272,93 @@ const AUGMENT_ITEM_AFFINITY={
  1353:[3084,3068], // 生命/灼烧坦装：心之钢 + 日炎
 };
 
-function getGlobalComboIndex(hexBuilds,patch){
- let byPatch=GLOBAL_COMBO_INDEX.get(hexBuilds);
- if(!byPatch){byPatch=new Map();GLOBAL_COMBO_INDEX.set(hexBuilds,byPatch);}
- const key=String(patch??'');
- let table=byPatch.get(key);
- if(table)return table;
- table=new Map();
- for(const otherRef of Object.values(hexBuilds)){
-  if(!otherRef||otherRef.patch!==patch||!Array.isArray(otherRef.augmentStats?.combos))continue;
-  const seenPairs=new Set();
-  for(const hit of otherRef.augmentStats.combos){
-   if(!hit||!Number.isInteger(hit.a)||!Number.isInteger(hit.b))continue;
-   const pairKey=hit.a<hit.b?`${hit.a}:${hit.b}`:`${hit.b}:${hit.a}`;
-   if(seenPairs.has(pairKey))continue;
-   seenPairs.add(pairKey);
-   const w=Math.max(0.15,hit.pickRate||0.2);
-   let agg=table.get(pairKey);
-   if(!agg){agg={wSum:0,wrSum:0,dSum:0,count:0};table.set(pairKey,agg);}
-   agg.wSum+=w;agg.wrSum+=hit.winRate*w;agg.dSum+=hit.delta*w;agg.count++;
+function matchesComboIndexSnapshot(hexBuilds,patch,entry){
+ const keys=Object.keys(hexBuilds);
+ const {heroKeys,heroRefs,heroPatches,comboArrays,comboLengths,comboFields}=entry;
+ if(keys.length!==heroKeys.length)return false;
+ let cursor=0;
+ for(let i=0;i<keys.length;i++){
+  const key=keys[i];
+  if(key!==heroKeys[i])return false;
+  const ref=hexBuilds[key];
+  if(ref!==heroRefs[i])return false;
+  const isRefObj=Boolean(ref&&typeof ref==='object');
+  const refPatch=isRefObj?ref.patch:undefined;
+  if(!Object.is(refPatch,heroPatches[i]))return false;
+  const combos=isRefObj&&ref.patch===patch?ref.augmentStats?.combos:null;
+  if(combos!==comboArrays[i])return false;
+  const len=Array.isArray(combos)?combos.length:-1;
+  if(len!==comboLengths[i])return false;
+  if(len>0){
+   for(let j=0;j<len;j++){
+    const hit=combos[j];
+    const isObj=Boolean(hit&&typeof hit==='object');
+    if(isObj!==comboFields[cursor++]
+     ||!Object.is(isObj?hit.a:undefined,comboFields[cursor++])
+     ||!Object.is(isObj?hit.b:undefined,comboFields[cursor++])
+     ||!Object.is(isObj?hit.winRate:undefined,comboFields[cursor++])
+     ||!Object.is(isObj?hit.delta:undefined,comboFields[cursor++])
+     ||!Object.is(isObj?hit.pickRate:undefined,comboFields[cursor++])){
+     return false;
+    }
+   }
   }
  }
- byPatch.set(key,table);
+ return cursor===comboFields.length;
+}
+
+function getGlobalComboIndex(hexBuilds,patch){
+ if(!hexBuilds||typeof hexBuilds!=='object')return new Map();
+ let byPatch=GLOBAL_COMBO_INDEX.get(hexBuilds);
+ if(!byPatch){byPatch=new Map();GLOBAL_COMBO_INDEX.set(hexBuilds,byPatch);}
+ const cached=byPatch.get(patch);
+ if(cached&&matchesComboIndexSnapshot(hexBuilds,patch,cached))return cached.table;
+ const table=new Map();
+ const heroKeys=Object.keys(hexBuilds);
+ const heroRefs=new Array(heroKeys.length);
+ const heroPatches=new Array(heroKeys.length);
+ const comboArrays=new Array(heroKeys.length);
+ const comboLengths=new Array(heroKeys.length);
+ const comboFields=[];
+ for(let i=0;i<heroKeys.length;i++){
+  const otherRef=hexBuilds[heroKeys[i]];
+  heroRefs[i]=otherRef;
+  const isRefObj=Boolean(otherRef&&typeof otherRef==='object');
+  heroPatches[i]=isRefObj?otherRef.patch:undefined;
+  const combos=isRefObj&&otherRef.patch===patch?otherRef.augmentStats?.combos:null;
+  comboArrays[i]=combos;
+  const isArr=Array.isArray(combos);
+  comboLengths[i]=isArr?combos.length:-1;
+  if(!isArr)continue;
+  const seenPairs=new Set();
+  for(let j=0;j<combos.length;j++){
+   const hit=combos[j];
+   const isObj=Boolean(hit&&typeof hit==='object');
+   const a=isObj?hit.a:undefined;
+   const b=isObj?hit.b:undefined;
+   const winRate=isObj?hit.winRate:undefined;
+   const delta=isObj?hit.delta:undefined;
+   const pickRate=isObj?hit.pickRate:undefined;
+   comboFields.push(isObj,a,b,winRate,delta,pickRate);
+   if(!isObj||!Number.isInteger(a)||!Number.isInteger(b)||!Number.isFinite(winRate)||!Number.isFinite(delta))continue;
+   const pairKey=a<b?`${a}:${b}`:`${b}:${a}`;
+   if(seenPairs.has(pairKey))continue;
+   seenPairs.add(pairKey);
+   const pr=Number.isFinite(pickRate)?pickRate:0;
+   const w=Math.max(0.15,pr||0.2);
+   let agg=table.get(pairKey);
+   if(!agg){agg={wSum:0,wrSum:0,dSum:0,count:0};table.set(pairKey,agg);}
+   agg.wSum+=w;agg.wrSum+=winRate*w;agg.dSum+=delta*w;agg.count++;
+  }
+ }
+ byPatch.set(patch,{table,heroKeys,heroRefs,heroPatches,comboArrays,comboLengths,comboFields});
  return table;
 }
 
 function lookupAugmentComboStat({data,hero,offerId,ownedIds,catalog}){
  const normalizedOwned=normalizeAugmentIds(ownedIds);
  const offer=Number(offerId);
- if(!normalizedOwned.length||!Number.isSafeInteger(offer)||offer<=0||!data?.hexBuilds)return null;
+ if(!normalizedOwned.length||!Number.isSafeInteger(offer)||offer<=0||!data?.hexBuilds||typeof data.hexBuilds!=='object')return null;
  const ref=data.hexBuilds[hero];
  const heroStats=ref&&ref.patch===data.patch?validHexAugmentStats(ref.augmentStats,hero,data.patch):null;
  const heroCombos=heroStats?.combos||[];

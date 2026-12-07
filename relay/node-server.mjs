@@ -92,12 +92,13 @@ export function createRelayServer(){
   const match=/^\/room\/(\d{6})$/.exec(req.url||'');
   if(!match){reject('404 Not Found');return;}
   const room=match[1];let existing=rooms.get(room);
+  if(wss.clients.size>=256||(!existing&&rooms.size>=128)){reject('503 Service Unavailable');return;}
   if((existing?.peers.size||0)>=MAX_SOCKETS){
    const silent=[...existing.peers].find(p=>!p.nick&&isOpen(p))||[...existing.peers].find(p=>!p.nick&&!p.closed);
    if(silent)close(silent,4005,'Evicted silent connection');
    existing=rooms.get(room);
   }
-  if(wss.clients.size>=256||(!existing&&rooms.size>=128)||(existing?.peers.size||0)>=MAX_SOCKETS){reject('503 Service Unavailable');return;}
+  if((existing?.peers.size||0)>=MAX_SOCKETS){reject('503 Service Unavailable');return;}
   wss.handleUpgrade(req,socket,head,ws=>{
    const state=rooms.get(room)||{peers:new Set(),pinHash:undefined};rooms.set(room,state);
    const peer={ws,state,room,nick:null,memberId:null,budget:undefined,closed:false,removed:false,alive:true,timer:null,packedStates:false,large:false};state.peers.add(peer);

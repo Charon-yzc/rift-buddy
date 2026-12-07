@@ -210,6 +210,10 @@ internal static class Program
                         rows = RecognizeGray8Line(engine, trimmed);
                         status = rows.Count > 0 ? "ok" : "empty";
                     }
+                    catch (TimeoutException)
+                    {
+                        status = "timeout";
+                    }
                     catch
                     {
                         status = "decode_error";
@@ -238,6 +242,10 @@ internal static class Program
                         {
                             rows = RecognizeBytes(engine, bytes);
                             status = rows.Count > 0 ? "ok" : "empty";
+                        }
+                        catch (TimeoutException)
+                        {
+                            status = "timeout";
                         }
                         catch
                         {
