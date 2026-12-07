@@ -23,7 +23,7 @@ const {createGameDisplayCoordinator}=require('./kernel/game-display-coordinator.
 const {createOpenLinkHandler}=require('./kernel/open-link-policy.cjs');
 const {buildAppUpdateBase,createAppUpdaterCoordinator}=require('./kernel/app-updater-coordinator.cjs');
 const {createRoomCoordinator}=require('./kernel/room-coordinator.cjs');
-const {projectRendererData}=require('./kernel/data-projection.cjs');
+const {projectRendererData,projectRendererChanges}=require('./kernel/data-projection.cjs');
 const preparationLedger=createPreparationLedger();
 const sharedDataFields=new Map();
 function appWindows(){return [win,companion?.getWindow()].filter(w=>w&&!w.isDestroyed()&&w.webContents&&!w.webContents.isDestroyed?.());}
@@ -41,14 +41,8 @@ function observePreparation(){publishPreparation(preparationLedger.observe(lates
 function beginPreparation(kind,payload){observePreparation();const operation=preparationLedger.begin(kind,payload);publishPreparation(operation.event);if(kind!=='items')latestNoticeOperation=operation.token.operationId;return operation.token;}
 function finishPreparation(token,payload){return publishPreparation(preparationLedger.finish(token,payload));}
 function publishData(keys,replace=false){
- if(replace)sharedDataFields.clear();
- const skipBuilds=replace&&data?.buildSources&&Object.keys(data.buildSources).length>0;
- const changes={};
- for(const key of keys){
-  if(skipBuilds&&key==='builds'){sharedDataFields.set('builds',data.builds);continue;}
-  if(replace||sharedDataFields.get(key)!==data[key]){changes[key]=data[key];sharedDataFields.set(key,data[key]);}
- }
- if(Object.keys(changes).length)publishWindows('data-update',{changes,replace,revision:++dataRevision});
+ const changes=projectRendererChanges(data,keys,sharedDataFields,replace);
+ for(const _ in changes){publishWindows('data-update',{changes,replace,revision:++dataRevision});break;}
 }
 const {installClientDictionary}=require('../src/core/client-dictionary.mjs');
 let dictionaryRevision=0;

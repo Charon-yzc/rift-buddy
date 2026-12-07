@@ -96,10 +96,27 @@ export function getRadarEvidenceAugmentIds(play, data) {
   return matches.length === 1 ? [matches[0].a, matches[0].b] : [];
 }
 
+const augmentNameMaps = new WeakMap();
+function augmentNameLookup(augments) {
+  if (!Array.isArray(augments)) return () => '';
+  const cached = augmentNameMaps.get(augments);
+  if (cached && cached.refs.length === augments.length && cached.refs.every((ref, i) => ref === augments[i] && cached.names[i] === augments[i]?.name && cached.ids[i] === augments[i]?.id)) {
+    return id => cached.map.get(id) || '';
+  }
+  const map = new Map();
+  const refs = augments.slice();
+  const ids = augments.map(a => a?.id);
+  const names = augments.map(a => a?.name);
+  for (const a of augments) if (isId(a?.id) && !map.has(a.id)) map.set(a.id, trimmed(a.name));
+  augmentNameMaps.set(augments, { map, refs, ids, names });
+  return id => map.get(id) || '';
+}
+
 export function describeRadarEvidenceScope(play, data) {
   if (play?.evidenceTier === 'conflict-warning') return '机制冲突警告';
   const stats = play?.stats;
-  const augmentName = id => trimmed(list(data?.augments).find(augment => augment?.id === id)?.name) || `强化 #${id}`;
+  const lookupName = augmentNameLookup(data?.augments);
+  const augmentName = id => lookupName(id) || `强化 #${id}`;
   if (stats?.kind === 'combo') {
     const pair = getRadarEvidenceAugmentIds(play, data);
     const pairLabel = pair.length ? `「${pair.map(augmentName).join(' + ')}」` : '具体组合未标明';
@@ -258,7 +275,7 @@ const validTimestamp = value => typeof value === 'string' &&
 const validRate = (value, min = 0) => Number.isFinite(value) && value >= min && value <= 100;
 const validIds = ids => Array.isArray(ids) && ids.length <= ENTITY_LIMIT && [...ids].every(isId) && new Set(ids).size === ids.length;
 
-function validPlayStats({ stats, augmentIds, hero }, schema, patch, data) {
+function validPlayStats({ stats, augmentIds, hero }, schema, patch, data, heroCombosCache = null) {
   if (stats === null) return true;
   const combo = stats?.kind === 'combo';
   const keys = ['source', 'kind', 'winRate', 'delta', 'pickRate', 'games'];
@@ -267,7 +284,12 @@ function validPlayStats({ stats, augmentIds, hero }, schema, patch, data) {
     if (schema !== 2 || !validIds(pair) || pair.length !== 2 || pair[0] >= pair[1] || !pair.every(id => augmentIds.includes(id))) return false;
     const record = data?.hexBuilds?.[hero]?.augmentStats;
     if (record?.patch === patch) {
-      const combos = validHexAugmentStats(record, hero, patch)?.combos;
+      let combos;
+      if (heroCombosCache?.has(hero)) combos = heroCombosCache.get(hero);
+      else {
+        combos = validHexAugmentStats(record, hero, patch)?.combos;
+        heroCombosCache?.set(hero, combos);
+      }
       if (!combos?.some(({ a, b, winRate, delta, pickRate }) => a === pair[0] && b === pair[1] &&
           winRate === stats.winRate && delta === stats.delta && pickRate === stats.pickRate)) return false;
     }
@@ -289,7 +311,7 @@ export function validateCommunityRadar(payload, data) {
     throw Error('Invalid community radar metadata');
   }
 
-  const roster = data && championIds(data);
+  const roster = data && championIds(data), heroCombosCache = new Map();
   const playKeys = ['id', 'source', 'hero', 'title', 'author', 'url', 'publishedAt', 'views',
     'augmentIds', 'itemIds', 'kind', 'evidenceTier', 'stats', 'summary'];
   for (const play of payload.plays) {
@@ -299,7 +321,7 @@ export function validateCommunityRadar(payload, data) {
         !isAllowedCommunityUrl(play.url) || (play.author !== null && !text(play.author)) ||
         (play.publishedAt !== null && !validTimestamp(play.publishedAt)) || (play.views !== null && !isCount(play.views)) ||
         !validIds(play.augmentIds) || !validIds(play.itemIds) || (play.kind !== 'tier-list' && !play.augmentIds.length && !play.itemIds.length) ||
-        !validPlayStats(play, payload.schema, payload.patch, data) || play.evidenceTier !== evidenceTier(play.augmentIds, play.stats)) {
+        !validPlayStats(play, payload.schema, payload.patch, data, heroCombosCache) || play.evidenceTier !== evidenceTier(play.augmentIds, play.stats)) {
       throw Error('Invalid community radar play');
     }
   }

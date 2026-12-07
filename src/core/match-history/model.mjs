@@ -74,9 +74,18 @@ export function filterMatches(games,filter={}){
  const from=filter.from?localMidnight(filter.from):null,to=filter.to?localMidnight(filter.to,true):null;
  if(Number.isNaN(from)||Number.isNaN(to))return [];
  const advanced=compileHistoryFilter(filter.advanced);
+ if(!advanced.valid)return [];
+ const hasAdvanced=advanced.rules.length>0||advanced.tree!==null;
+ const wantResult=filter.result||null;
+ const wantChampion=filter.champion?Number(filter.champion):null;
+ const wantQueue=filter.queue?Number(filter.queue):null;
+ const wantPosition=filter.position||null;
+ const wantMinKda=filter.minKda?Number(filter.minKda):null;
+ const excludePve=Boolean(filter.excludePve);
+ const checkDate=from!==null||to!==null;
  return games.filter(m=>{
-  if((from!==null||to!==null)&&!Number.isFinite(m.created))return false;
+  if(checkDate&&!Number.isFinite(m.created))return false;
   const p=m.self;
-  return (!filter.result||p?.result===filter.result)&&(!filter.champion||p?.champion===Number(filter.champion))&&(!filter.queue||m.queue===Number(filter.queue))&&(!filter.position||p?.position===filter.position)&&(!filter.minKda||p?.kda!==null&&p?.kda>=Number(filter.minKda))&&(from===null||m.created>=from)&&(to===null||m.created<to)&&(!filter.excludePve||!m.pve)&&matchesRules(m,advanced);
+  return (!wantResult||p?.result===wantResult)&&(wantChampion===null||p?.champion===wantChampion)&&(wantQueue===null||m.queue===wantQueue)&&(!wantPosition||p?.position===wantPosition)&&(wantMinKda===null||(p?.kda!==null&&p?.kda>=wantMinKda))&&(from===null||m.created>=from)&&(to===null||m.created<to)&&(!excludePve||!m.pve)&&(!hasAdvanced||matchesRules(m,advanced));
  });
 }

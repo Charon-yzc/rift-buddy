@@ -7,7 +7,7 @@ import {currentCombo} from '../core/recommend.mjs';
 import {creativeComboContext} from '../core/creative-plan.mjs';
 import {referenceRune} from '../rune-reference-view.mjs';
 import {referenceHeroTiles} from '../champion-reference-view.mjs';
-import {referenceItemTiles} from '../item-reference-view.mjs';
+import {referenceItemTiles, renderReferenceItemList} from '../item-reference-view.mjs';
 
 export function createReferenceActionHandler(ctx) {
   const resolveRankingReference = ctx.rankingReference || rankingReference;
@@ -117,7 +117,7 @@ export function createReferenceActionHandler(ctx) {
       return true;
     }
     if (action === 'reference-role') {
-      if (!['all', ...ROLES.map(r => r.id)].includes(el.dataset.role)) return true;
+      if (!VALID_REFERENCE_ROLES.has(el.dataset.role)) return true;
       s.referenceRole = el.dataset.role;
       ctx.render();
       return true;
@@ -236,14 +236,15 @@ export function createReferenceActionHandler(ctx) {
       s.referenceItemQuery = event.target.value;
       const grid = doc().getElementById('item-reference-grid');
       if (grid) {
-        grid.innerHTML = referenceItemTiles(s.data, {
+        const rendered = renderReferenceItemList(s.data, {
           query: s.referenceItemQuery,
           mode: s.referenceItemMode,
           scope: s.referenceItemScope,
           id: s.referenceItem,
         });
+        grid.innerHTML = rendered.html;
         const count = doc().querySelector('[data-item-reference-count]');
-        if (count) count.textContent = String(grid.querySelectorAll('.item-reference-tile').length);
+        if (count) count.textContent = String(rendered.count);
       }
       return true;
     }

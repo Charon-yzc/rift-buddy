@@ -237,22 +237,38 @@ const MATCHES={
  },
 };
 const POSITIONS=new Set(['top','jungle','mid','bottom','support']);
+const PROOF_IDS=Object.keys(PROOFS);
+const PROOF_INDEX=Object.create(null);
+for(let i=0;i<PROOF_IDS.length;i++)PROOF_INDEX[PROOF_IDS[i]]=i;
+const PAIR_STRIDE=PROOF_IDS.length;
 
 export function createCompositionMechanics(byId,patch){
- const proofs=new Map();
- function proof(id){
-  if(!Object.hasOwn(PROOFS,id))return null;
-  if(proofs.has(id))return proofs.get(id);
+ const proofs=new Array(PAIR_STRIDE);
+ const pairRoutes=new Array(PAIR_STRIDE*PAIR_STRIDE);
+ function proofAt(idx,id){
+  const cached=proofs[idx];
+  if(cached!==undefined)return cached;
   const c=byId.get(id),source=mechanicSourceInput(c,patch);
   const matchesPin=pin=>pin&&source.character.sha256===pin[1]&&source.dataDragon.fingerprint===pin[0];
   const exact=source&&(matchesPin(PROOFS[id])||patch==='16.21'&&matchesPin(BUNDLED_PROOFS[id]));
   const channels=exact?CHANNELS[id].filter(([slot,spell])=>slot==='P'?c.mechanicSource.passive.image?.full===spell:c.mechanicSource.spells[SLOT_INDEX[slot]].id===spell):[];
   const result=channels.length?{channels,sourceUrls:[source.character.url,source.dataDragon.url]}:null;
-  proofs.set(id,result);return result;
+  proofs[idx]=result;return result;
+ }
+ function proof(id){
+  const idx=PROOF_INDEX[id];
+  return idx===undefined?null:proofAt(idx,id);
  }
  function match(a,b,details){
-  if(a.champion===b.champion||a.role===b.role||!POSITIONS.has(a.role)||!POSITIONS.has(b.role))return null;
-  const ap=proof(a.champion),bp=proof(b.champion);if(!ap||!bp)return null;
+  const ia=PROOF_INDEX[a.champion],ib=PROOF_INDEX[b.champion];
+  if(ia===undefined||ib===undefined||ia===ib||a.role===b.role||!POSITIONS.has(a.role)||!POSITIONS.has(b.role))return null;
+  const pairIdx=!details?(ia<ib?ia*PAIR_STRIDE+ib:ib*PAIR_STRIDE+ia):-1;
+  if(pairIdx>=0){
+   const hit=pairRoutes[pairIdx];
+   if(hit!==undefined)return hit;
+  }
+  const ap=proofAt(ia,a.champion),bp=proofAt(ib,b.champion);
+  if(!ap||!bp){if(pairIdx>=0)pairRoutes[pairIdx]=null;return null;}
   let bestRelation=null,bestTactic=null;
   for(const [lead,follow,leadProof,followProof] of [[a,b,ap,bp],[b,a,bp,ap]])for(const setup of leadProof.channels)for(const answer of followProof.channels){
    const match=MATCHES[setup[2]]?.[answer[2]];if(!match)continue;
@@ -276,7 +292,9 @@ export function createCompositionMechanics(byId,patch){
    if(relationWins)bestRelation=route;
    if(tacticWins)bestTactic=route;
   }
-  return bestRelation?{relation:bestRelation,tactic:bestTactic}:null;
+  const outcome=bestRelation?{relation:bestRelation,tactic:bestTactic}:null;
+  if(pairIdx>=0)pairRoutes[pairIdx]=outcome;
+  return outcome;
  }
- return {match,has:id=>!!proof(id),clear:()=>proofs.clear()};
+ return {match,has:id=>!!proof(id),clear:()=>{proofs.fill(undefined);pairRoutes.fill(undefined);}};
 }

@@ -17,7 +17,9 @@ const numeric=value=>(typeof value==='number'||typeof value==='string'&&value.tr
 const fail=message=>{throw new Error('筛选树：'+message);};
 const safeText=value=>typeof value==='string'&&value.length>0&&value.length<=160&&!/[\u0000-\u001f\u007f-\u009f]/.test(value);
 const invalidFilter=Object.freeze({valid:false,mode:'all',rules:Object.freeze([]),tree:null});
+import {reuseUnchangedData} from '../content-fingerprint.mjs';
 const compiledFilters=new WeakSet([invalidFilter]);
+const compiledInputCache=new WeakMap();
 
 class BudgetExceededError extends Error {}
 
@@ -99,10 +101,8 @@ function freezeFilterTree(node){
  return Object.freeze(node);
 }
 
-export function compileHistoryFilter(advanced={}){
- if(compiledFilters.has(advanced))return advanced;
+function compileRawHistoryFilter(advanced){
  try{
-  if(!plain(advanced))return invalidFilter;
   const {rules=[],mode='all',tree=null}=advanced;
   if(!Array.isArray(rules)||!['all','any'].includes(mode))return invalidFilter;
   const length=rules.length;
@@ -119,6 +119,12 @@ export function compileHistoryFilter(advanced={}){
   compiledFilters.add(compiled);
   return compiled;
  }catch{return invalidFilter;}
+}
+
+export function compileHistoryFilter(advanced={}){
+ if(compiledFilters.has(advanced))return advanced;
+ if(!plain(advanced))return invalidFilter;
+ return reuseUnchangedData(compiledInputCache,advanced,advanced,()=>compileRawHistoryFilter(advanced));
 }
 
 // Three-valued evaluation keeps unknown data unknown even underneath NOT.
@@ -205,6 +211,36 @@ export function evaluateHistoryFilter(game,compiledOrAdvanced){
  }catch(error){return evaluationResult(false,error instanceof BudgetExceededError);}
 }
 
+function fastFlatRuleMatch(game,rule){
+ if(GAME_FIELDS.has(rule.field)){
+  const value=rule.field==='matched'?(game.gameType?game.gameType==='MATCHED_GAME':null):game[rule.field];
+  return !(value===null||value===undefined||typeof value==='string'&&!value)&&compare(value,rule.operator,rule.value);
+ }
+ const player=game.self;
+ if(!player)return false;
+ return participantMatch(game,player,rule)===true;
+}
+
 export function matchesRules(game,advanced={}){
- return evaluateHistoryFilter(game,advanced).matched;
+ const compiled=compileHistoryFilter(advanced);
+ if(!compiled.valid)return false;
+ const {mode,rules,tree}=compiled;
+ if(tree===null){
+  const len=rules.length;
+  if(len===0)return true;
+  let allFlatSelf=true;
+  for(let i=0;i<len;i++){
+   const r=rules[i];
+   if(r.type&&r.type!=='rule'||r.scope&&r.scope!=='self'){allFlatSelf=false;break;}
+  }
+  if(allFlatSelf){
+   if(mode==='all'){
+    for(let i=0;i<len;i++)if(!fastFlatRuleMatch(game,rules[i]))return false;
+    return true;
+   }
+   for(let i=0;i<len;i++)if(fastFlatRuleMatch(game,rules[i]))return true;
+   return false;
+  }
+ }
+ return evaluateHistoryFilter(game,compiled).matched;
 }

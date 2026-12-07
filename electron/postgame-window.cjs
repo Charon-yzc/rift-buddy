@@ -3,10 +3,28 @@ const {pathToFileURL} = require('node:url');
 
 module.exports = function createPostgameWindow({root, onOpenHistory, onDismiss = () => {}, isStreamer = () => false, getPresentation = () => undefined, diagnostic = () => {}, electron = require('electron'), idleReleaseMs = 30000}) {
   const {BrowserWindow, ipcMain, screen} = electron;
+  const postgameUrl = pathToFileURL(path.join(root, 'src/postgame.html')).href;
   let win = null;
   let currentReport = null;
   let ready = false;
   let releaseTimer = null;
+  let latePublishId = null;
+  let projectedCache = null;
+
+  function cancelLatePublish() {
+    if (latePublishId !== null) {
+      clearImmediate(latePublishId);
+      latePublishId = null;
+    }
+  }
+
+  function scheduleLatePublish() {
+    cancelLatePublish();
+    latePublishId = setImmediate(() => {
+      latePublishId = null;
+      if (currentReport) publish();
+    });
+  }
 
   function cancelRelease() {
     clearTimeout(releaseTimer);
@@ -71,7 +89,7 @@ module.exports = function createPostgameWindow({root, onOpenHistory, onDismiss =
     win.setAlwaysOnTop(true, 'floating');
     win.webContents.setWindowOpenHandler(() => ({action: 'deny'}));
     win.webContents.on('will-navigate', (event, url) => {
-      if (url !== pathToFileURL(path.join(root, 'src/postgame.html')).href) event.preventDefault();
+      if (url !== postgameUrl) event.preventDefault();
     });
 
     const created = win;
@@ -83,12 +101,13 @@ module.exports = function createPostgameWindow({root, onOpenHistory, onDismiss =
         publish();
         created.showInactive();
         // Late async publish as insurance in case the renderer was not ready on first send
-        setImmediate(() => publish());
+        scheduleLatePublish();
       }
     });
 
     win.on('closed', () => {
       if (win !== created) return;
+      cancelLatePublish();
       cancelRelease();
       ready = false;
       win = null;
@@ -99,8 +118,21 @@ module.exports = function createPostgameWindow({root, onOpenHistory, onDismiss =
 
   function reportForRenderer() {
     if (!currentReport) return null;
-    const streamer = isStreamer();
+    const streamer = Boolean(isStreamer());
     const presentation = presentationForRenderer();
+    const theme = presentation?.theme;
+    const textScale = presentation?.textScale;
+    if (
+      projectedCache &&
+      projectedCache.report === currentReport &&
+      projectedCache.teams === currentReport.teams &&
+      projectedCache.streamer === streamer &&
+      projectedCache.hasPresentation === Boolean(presentation) &&
+      projectedCache.theme === theme &&
+      projectedCache.textScale === textScale
+    ) {
+      return projectedCache.value;
+    }
     let playerIndex = 0;
     const teams = currentReport.teams.map(team => ({
       ...team,
@@ -110,7 +142,9 @@ module.exports = function createPostgameWindow({root, onOpenHistory, onDismiss =
         return player;
       })
     }));
-    return {...currentReport, teams, ...(streamer ? {streamer: true, displayGameId: ''} : {}), ...(presentation ? {presentation} : {})};
+    const value = {...currentReport, teams, ...(streamer ? {streamer: true, displayGameId: ''} : {}), ...(presentation ? {presentation} : {})};
+    projectedCache = {report: currentReport, teams: currentReport.teams, streamer, hasPresentation: Boolean(presentation), theme, textScale, value};
+    return value;
   }
 
   function presentationForRenderer() {
@@ -141,12 +175,14 @@ module.exports = function createPostgameWindow({root, onOpenHistory, onDismiss =
         win.showInactive();
       }
       // Late async publish as insurance in case the renderer missed the synchronous send
-      setImmediate(() => publish());
+      scheduleLatePublish();
     }
   }
 
   function hide() {
+    cancelLatePublish();
     currentReport = null;
+    projectedCache = null;
     if (win && !win.isDestroyed()) {
       win.hide();
       // Clear stale panel so reuse never flashes the last game before update arrives
@@ -202,8 +238,10 @@ module.exports = function createPostgameWindow({root, onOpenHistory, onDismiss =
     refreshPrivacy: () => { if (ready && currentReport) publish(); },
     isVisible: () => !!win && !win.isDestroyed() && win.isVisible(),
     destroy: () => {
+      cancelLatePublish();
       cancelRelease();
       currentReport = null;
+      projectedCache = null;
       ready = false;
       if (win && !win.isDestroyed()) win.destroy();
       win = null;

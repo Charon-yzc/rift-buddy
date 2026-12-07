@@ -6,6 +6,7 @@
 
 import {validateCreativePlan} from './creative-plan.mjs';
 import {fingerprint} from './catalog-review.mjs';
+import {reuseUnchangedJSON} from './content-fingerprint.mjs';
 import {packRoomState,unpackRoomState,roomStateWithinBudget} from './room-frame.mjs';
 import {CHAMPION_USAGE_VERSION,cleanSharedChampionUsage} from './room-champion-usage.mjs';
 export const ROOM_PROTOCOL=1;
@@ -141,16 +142,34 @@ export function decodeRoomInvitation(text){
 }
 
 // --- NDJSON framing -------------------------------------------------------
+export function utf8BytesExceed(text,limit){
+ const len=text.length;
+ if(len*3<=limit)return false;
+ if(len>limit)return true;
+ let bytes=0;
+ for(let i=0;i<len;i++){
+  const code=text.charCodeAt(i);
+  if(code<=0x7f)bytes+=1;
+  else if(code<=0x7ff)bytes+=2;
+  else if(code>=0xd800&&code<=0xdbff&&i+1<len){
+   const next=text.charCodeAt(i+1);
+   if(next>=0xdc00&&next<=0xdfff){bytes+=4;i++;}
+   else bytes+=3;
+  }else bytes+=3;
+  if(bytes>limit)return true;
+ }
+ return false;
+}
 export function encodeFrame(value){
  let line;
  try{
   line=JSON.stringify(value);if(typeof line!=='string')return null;
-  if(new TextEncoder().encode(line).length+1>MAX_FRAME){
+  if(utf8BytesExceed(line,MAX_FRAME-1)){
    if(!roomStateWithinBudget(line)||!sanitizeShare(value))return null;
    const packed=packRoomState(value);if(!packed)return null;line=JSON.stringify(packed);
   }
  }catch{return null;}
- if(new TextEncoder().encode(line).length+1>MAX_FRAME)return null;
+ if(utf8BytesExceed(line,MAX_FRAME-1))return null;
  return line+'\n';
 }
 // Split a stream buffer into complete lines plus the trailing partial line.
@@ -163,7 +182,7 @@ export function splitFrames(text){
 }
 export function decodeFrame(line){
  const text=String(line);
- if(new TextEncoder().encode(text).length>MAX_FRAME)return null;
+ if(utf8BytesExceed(text,MAX_FRAME))return null;
  try{
   const value=JSON.parse(text);
   if(value?.encoding!==undefined)return unpackRoomState(value);
@@ -186,24 +205,32 @@ export function validateWelcome(value){
  const room=String(value.room||'');
  if(!validRoomCode(room))return null;
  const rawMembers=Array.isArray(value.members)?value.members.slice(0,12):[];
- const members=rawMembers.map(m=>nick(m?.nick)).filter(Boolean);
- const packedMembers=rawMembers.filter(m=>m?.packedStates===PACKED_STATES_VERSION&&members.includes(nick(m.nick))).map(m=>nick(m.nick));
- const memberIds=Object.create(null);
+ const members=[],packedMembers=[],memberIds=Object.create(null);
+ let hasMemberIds=false;
  for(const m of rawMembers){
-  const n=nick(m?.nick),id=sanitizeMemberId(m?.memberId);
-  if(n&&id)memberIds[n]=id;
+  const n=nick(m?.nick);
+  if(!n)continue;
+  members.push(n);
+  if(m?.packedStates===PACKED_STATES_VERSION)packedMembers.push(n);
+  const id=sanitizeMemberId(m?.memberId);
+  if(id){memberIds[n]=id;hasMemberIds=true;}
  }
- return {kind:'welcome',v:ROOM_PROTOCOL,room,members,...(Object.keys(memberIds).length?{memberIds}:{}),...(value.ballots===1?{ballots:1}:{}),...(value.multiVotes===1?{multiVotes:1}:{}),...(value.adoptions===1?{adoptions:1}:{}),...(value.championUsage===CHAMPION_USAGE_VERSION?{championUsage:CHAMPION_USAGE_VERSION}:{}),...(value.packedStates===PACKED_STATES_VERSION?{packedStates:PACKED_STATES_VERSION,packedMembers}:{})};
+ return {kind:'welcome',v:ROOM_PROTOCOL,room,members,...(hasMemberIds?{memberIds}:{}),...(value.ballots===1?{ballots:1}:{}),...(value.multiVotes===1?{multiVotes:1}:{}),...(value.adoptions===1?{adoptions:1}:{}),...(value.championUsage===CHAMPION_USAGE_VERSION?{championUsage:CHAMPION_USAGE_VERSION}:{}),...(value.packedStates===PACKED_STATES_VERSION?{packedStates:PACKED_STATES_VERSION,packedMembers}:{})};
 }
 // Votes identify the full sanitized proposal, including each member's setup.
 // The same champions with another route must remain a different choice.
-export function proposalKey(value){
- const proposal=Array.isArray(value)?{lineup:value,mode:'rift'}:value;
+const proposalKeyCache=new WeakMap();
+function computeProposalKey(proposal){
  const clean=sanitizeRoomBallot({version:1,vote:null,proposal})?.proposal;
  if(!clean)return '';
  const ordered={...clean,lineup:ROLES.map(role=>({role,champion:clean.lineup.find(s=>s.role===role)?.champion||null})),
   ...(clean.configurations?{configurations:[...clean.configurations].sort((a,b)=>ROLES.indexOf(a.role)-ROLES.indexOf(b.role))}:{})};
  return fingerprint(ordered);
+}
+export function proposalKey(value){
+ if(Array.isArray(value))return computeProposalKey({lineup:value,mode:'rift'});
+ if(!value||typeof value!=='object')return '';
+ return reuseUnchangedJSON(proposalKeyCache,value,value,()=>computeProposalKey(value));
 }
 export function ballotVotes(value){return [...new Set(Array.isArray(value?.votes)?value.votes:value?.vote?[value.vote]:[])];}
 export function sanitizeRoomBallot(value){

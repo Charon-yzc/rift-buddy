@@ -181,12 +181,14 @@ export const COOPERATION_SKILLS={
 };
 
 const memberKey=m=>m.role+':'+m.champion;
+const ROLE_ORDER={jungle:0,top:1,mid:2,support:3,bottom:4};
+const rolePriority=role=>Object.hasOwn(ROLE_ORDER,role)?ROLE_ORDER[role]:-1;
 const source=id=>`https://ddragon.leagueoflegends.com/cdn/16.20.1/data/en_US/champion/${id}.json`;
 export function createSkillCooperation(byId,{isCurrent=()=>false,cacheLimit=Infinity}={}){
  const cache=new Map(),name=id=>byId.get(id).name;
  function edges(members){
   if(members.some(m=>!COOPERATION_SKILLS[m.champion]||!byId.has(m.champion)||!isCurrent(m.champion)))return null;
-  const compare=(a,b)=>Number(a.champion==='Lillia')-Number(b.champion==='Lillia')||['jungle','top','mid','support','bottom'].indexOf(a.role)-['jungle','top','mid','support','bottom'].indexOf(b.role)||memberKey(a).localeCompare(memberKey(b));
+  const compare=(a,b)=>Number(a.champion==='Lillia')-Number(b.champion==='Lillia')||rolePriority(a.role)-rolePriority(b.role)||memberKey(a).localeCompare(memberKey(b));
   let leader;for(const member of members)if(COOPERATION_SKILLS[member.champion][3]&&(!leader||compare(member,leader)<0))leader=member;
   if(!leader)return null;
   return members.filter(m=>m!==leader).map(ally=>{
@@ -201,8 +203,9 @@ export function createSkillCooperation(byId,{isCurrent=()=>false,cacheLimit=Infi
  }
  function coordination(members,edges){
   const leader=members.find(m=>m.champion===edges[0].a),ordered=[leader,...members.filter(m=>m!==leader)];
-  const jobs=ordered.map((m,i)=>({...m,job:i?`等${name(leader.champion)}实际控制成功，再${COOPERATION_SKILLS[m.champion][0]}`:`先确认所有人能跟到同一目标，${COOPERATION_SKILLS[m.champion][3]} ${COOPERATION_SKILLS[m.champion][2]}`}));
-  return {memberJobs:members.map(m=>jobs.find(j=>memberKey(j)===memberKey(m))),relaySteps:jobs.map(m=>name(m.champion)+'：'+m.job),
+  const jobByKey=new Map();
+  const jobs=ordered.map((m,i)=>{const row={...m,job:i?`等${name(leader.champion)}实际控制成功，再${COOPERATION_SKILLS[m.champion][0]}`:`先确认所有人能跟到同一目标，${COOPERATION_SKILLS[m.champion][3]} ${COOPERATION_SKILLS[m.champion][2]}`};jobByKey.set(memberKey(row),row);return row;});
+  return {memberJobs:members.map(m=>jobByKey.get(memberKey(m))),relaySteps:jobs.map(m=>name(m.champion)+'：'+m.job),
    opening:members.map(m=>`${name(m.champion)}${m.role==='jungle'?'先保安全营地，报告抓人路线；':m.role==='support'?'围绕搭档经验与安全补刀，游走前说明去向；':'先处理自己的兵线与回撤路线；'}`).join('')+'先约好同一目标与跟进距离，关键技能未学会、未就绪或成员赶不到就先发育。',
    economy:(members.some(m=>['top','mid','bottom'].includes(m.role))?members.filter(m=>['top','mid','bottom'].includes(m.role)).map(m=>name(m.champion)).join('、')+'保留各自兵线经济；':'')+(members.some(m=>m.role==='jungle')?'打野保留安全营地，不空等抓人。':'')+'转资源先报清线与到位时间，失败就各回兵线或营地，不为补损失连续追击。'};
  }

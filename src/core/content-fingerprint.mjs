@@ -17,7 +17,7 @@ function canonicalCopy(value) {
   return value;
 }
 
-function canonicalKeys(value) {
+export function canonicalKeys(value) {
   const keys = Object.keys(value).sort();
   // JSON.stringify enumerates the copy's array-index keys in numeric order.
   let indices;
@@ -42,8 +42,14 @@ function writeCanonical(value, write) {
   }
   const type = typeof value;
   if (type !== 'object') {
-    if (type === 'string') write(JSON.stringify(value));
-    else if (type === 'number') write(Number.isFinite(value) ? String(value) : 'null');
+    if (type === 'string') {
+      if (keyEscapes.test(value)) write(JSON.stringify(value));
+      else {
+        write('"');
+        write(value);
+        write('"');
+      }
+    } else if (type === 'number') write(Number.isFinite(value) ? String(value) : 'null');
     else if (type === 'boolean') write(value ? 'true' : 'false');
     else throw useLegacySerialization;
     return;
@@ -65,19 +71,22 @@ function writeCanonical(value, write) {
   }
   write('{');
   let hasProperty = false;
-  for (const key of canonicalKeys(value)) {
+  const keys = canonicalKeys(value);
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i];
     if (lookupGetter.call(value, key)) throw useLegacySerialization;
     const child = value[key];
     if (child === undefined || typeof child === 'symbol') continue;
     if (hasProperty) write(',');
     hasProperty = true;
-    if (keyEscapes.test(key)) write(JSON.stringify(key));
-    else {
+    if (keyEscapes.test(key)) {
+      write(JSON.stringify(key));
+      write(':');
+    } else {
       write('"');
       write(key);
-      write('"');
+      write('":');
     }
-    write(':');
     writeCanonical(child, write);
   }
   write('}');
@@ -104,13 +113,19 @@ export function canonicalJSON(value) {
 }
 
 export function fingerprint(value) {
-  const offsetHi = 0xcbf29ce4;
-  const offsetLo = 0x84222325;
+  const offsetHi = 0xcbf29ce4 | 0;
+  const offsetLo = 0x84222325 | 0;
   let hi = offsetHi;
   let lo = offsetLo;
+  const writeCode = code => {
+    const l = lo ^ code;
+    const carry = (((l >>> 16) * 0x1b3) + ((((l & 0xffff) * 0x1b3) >>> 16))) >>> 16;
+    hi = (Math.imul(hi, 0x1b3) + (l << 8) + carry) | 0;
+    lo = Math.imul(l, 0x1b3);
+  };
   const write = token => {
-    let high = hi | 0;
-    let low = lo | 0;
+    let high = hi;
+    let low = lo;
     // String tokens keep surrogate pairs together. Hash their first unit only.
     for (let i = 0; i < token.length; i++) {
       const code = token.charCodeAt(i);
@@ -119,19 +134,97 @@ export function fingerprint(value) {
         if (next >= 0xdc00 && next <= 0xdfff) i++;
       }
       low ^= code;
-      // Only the carry needs the unsigned full product. The limbs wrap at 32 bits.
-      const carry = (((low >>> 0) * 0x1b3) / 0x100000000) | 0;
+      // Pure 31-bit SMI carry of unsigned (low >>> 0) * 0x1b3 >> 32.
+      const carry = (((low >>> 16) * 0x1b3) + ((((low & 0xffff) * 0x1b3) >>> 16))) >>> 16;
       high = (Math.imul(high, 0x1b3) + (low << 8) + carry) | 0;
       low = Math.imul(low, 0x1b3);
     }
     hi = high;
     lo = low;
   };
+  const writeQuoted = (str, trailingColon) => {
+    const savedHi = hi;
+    const savedLo = lo;
+    let high = hi;
+    let low = lo ^ 34;
+    let carry = (((low >>> 16) * 0x1b3) + ((((low & 0xffff) * 0x1b3) >>> 16))) >>> 16;
+    high = (Math.imul(high, 0x1b3) + (low << 8) + carry) | 0;
+    low = Math.imul(low, 0x1b3);
+    for (let i = 0; i < str.length; i++) {
+      const code = str.charCodeAt(i);
+      if (code < 0x20 || code === 34 || code === 92 || (code >= 0xd800 && code <= 0xdfff)) {
+        hi = savedHi;
+        lo = savedLo;
+        write(JSON.stringify(str));
+        if (trailingColon) writeCode(58);
+        return;
+      }
+      low ^= code;
+      carry = (((low >>> 16) * 0x1b3) + ((((low & 0xffff) * 0x1b3) >>> 16))) >>> 16;
+      high = (Math.imul(high, 0x1b3) + (low << 8) + carry) | 0;
+      low = Math.imul(low, 0x1b3);
+    }
+    low ^= 34;
+    carry = (((low >>> 16) * 0x1b3) + ((((low & 0xffff) * 0x1b3) >>> 16))) >>> 16;
+    high = (Math.imul(high, 0x1b3) + (low << 8) + carry) | 0;
+    low = Math.imul(low, 0x1b3);
+    if (trailingColon) {
+      low ^= 58;
+      carry = (((low >>> 16) * 0x1b3) + ((((low & 0xffff) * 0x1b3) >>> 16))) >>> 16;
+      high = (Math.imul(high, 0x1b3) + (low << 8) + carry) | 0;
+      low = Math.imul(low, 0x1b3);
+    }
+    hi = high;
+    lo = low;
+  };
+  function streamHash(current) {
+    if (current === null) {
+      write('null');
+      return;
+    }
+    const type = typeof current;
+    if (type !== 'object') {
+      if (type === 'string') writeQuoted(current, false);
+      else if (type === 'number') write(Number.isFinite(current) ? String(current) : 'null');
+      else if (type === 'boolean') write(current ? 'true' : 'false');
+      else throw useLegacySerialization;
+      return;
+    }
+    if (Array.isArray(current)) {
+      if (Object.getPrototypeOf(current) !== Array.prototype || Object.hasOwn(current, 'map') ||
+          Object.hasOwn(current, 'constructor')) throw useLegacySerialization;
+      const length = current.length;
+      writeCode(91);
+      for (let i = 0; i < length; i++) {
+        if (lookupGetter.call(current, i)) throw useLegacySerialization;
+        if (i > 0) writeCode(44);
+        const item = current[i];
+        if (item === undefined || typeof item === 'symbol') write('null');
+        else streamHash(item);
+      }
+      writeCode(93);
+      return;
+    }
+    writeCode(123);
+    let hasProperty = false;
+    const keys = canonicalKeys(current);
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[i];
+      if (lookupGetter.call(current, key)) throw useLegacySerialization;
+      const child = current[key];
+      if (child === undefined || typeof child === 'symbol') continue;
+      if (hasProperty) writeCode(44);
+      hasProperty = true;
+      writeQuoted(key, true);
+      streamHash(child);
+    }
+    writeCode(125);
+  }
   const input = value ?? null;
   let streamed = false;
   if (canStreamCanonical() && typeof input !== 'symbol') {
     try {
-      writeCanonical(input, write);
+      streamHash(input);
       streamed = true;
     } catch (error) {
       if (error !== useLegacySerialization) throw error;

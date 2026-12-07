@@ -106,10 +106,13 @@ class PiniaLiteralReader {
   string() {
     const quote = this.script[this.offset++];
     const start = this.offset;
+    let hasEscape = false;
     while (this.offset < this.script.length) {
       const character = this.script[this.offset++];
       if (character === quote) {
-        return this.script.slice(start, this.offset - 1).replace(/\\(u\{[\da-fA-F]{1,6}\}|u[\da-fA-F]{4}|x[\da-fA-F]{2}|\r\n|[\s\S])/gu, (_, escape) => {
+        const raw = this.script.slice(start, this.offset - 1);
+        if (!hasEscape) return raw;
+        return raw.replace(/\\(u\{[\da-fA-F]{1,6}\}|u[\da-fA-F]{4}|x[\da-fA-F]{2}|\r\n|[\s\S])/gu, (_, escape) => {
           if (escape.length > 1 && /^[ux]/u.test(escape)) {
             const hex = escape[1] === '{' ? escape.slice(2, -1) : escape.slice(1);
             const code = Number.parseInt(hex, 16);
@@ -122,7 +125,10 @@ class PiniaLiteralReader {
         });
       }
       if (character === '\r' || character === '\n') break;
-      if (character === '\\') this.offset += this.script.startsWith('\r\n', this.offset) ? 2 : 1;
+      if (character === '\\') {
+        hasEscape = true;
+        this.offset += this.script.startsWith('\r\n', this.offset) ? 2 : 1;
+      }
     }
     throw new SyntaxError('Unterminated Pinia string');
   }
@@ -324,8 +330,14 @@ export function parseYouTubeSearchHtml(html, { now = Date.now() } = {}) {
   return [];
 }
 
+const XML_TAG_PATTERNS = new Map();
 function xmlContent(element, tag) {
-  return new RegExp(`<${tag}(?:\\s+[^<>]*)?>([\\s\\S]*?)</${tag}\\s*>`, 'u').exec(element)?.[1] ?? '';
+  let pattern = XML_TAG_PATTERNS.get(tag);
+  if (!pattern) {
+    pattern = new RegExp(`<${tag}(?:\\s+[^<>]*)?>([\\s\\S]*?)</${tag}\\s*>`, 'u');
+    XML_TAG_PATTERNS.set(tag, pattern);
+  }
+  return pattern.exec(element)?.[1] ?? '';
 }
 
 function xmlText(element, tag) {
@@ -367,8 +379,14 @@ function plainHtml(html) {
     .replace(/\s+/gu, ' ').trim();
 }
 
+const HTML_ATTR_PATTERNS = new Map();
 function htmlAttribute(tag, name) {
-  const match = new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'iu').exec(tag);
+  let pattern = HTML_ATTR_PATTERNS.get(name);
+  if (!pattern) {
+    pattern = new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'iu');
+    HTML_ATTR_PATTERNS.set(name, pattern);
+  }
+  const match = pattern.exec(tag);
   return match ? decodeEntities(match[1] ?? match[2] ?? match[3]) : '';
 }
 

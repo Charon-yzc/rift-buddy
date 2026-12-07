@@ -5,6 +5,15 @@ export function createOngoingGameController({request,analyze,teamAnalyze,infer,c
  const state={roster:null,players:{},settings:normalizeOngoingSettings(settings),loading:false,error:'',draft:false,notes:{},met:{},groups:[],teamAnalysis:{}};
  let generation=0,rosterTicket=0,timer=null,active=false,rosterPending=false,timelineBytes=0,loadingPlayers=0,ranksPending=0,backgroundRunning=0,pagesRunning=0,sharedEpoch=-1,observedSession='',observedName='',paintedLoading=false;const visited=new Map(),flights=new Map(),playerQueue=[],backgroundQueue=[],sharedTimelines=new Map();
  let gamesRevision=0,lastInferredRevision=-1,lastInferredScope='',lastInferredThreshold;
+ const teamAnalysisCache=new Map();
+ const estimateTimelineBytes=tl=>{
+  if(!tl||typeof tl!=='object')return 32;
+  const frames=Array.isArray(tl.frames)?tl.frames:[];
+  const events=Array.isArray(tl.events)?tl.events:[];
+  let playerEntries=0;
+  for(let i=0;i<frames.length;i++)if(Array.isArray(frames[i]?.players))playerEntries+=frames[i].players.length;
+  return 64+frames.length*72+playerEntries*320+events.length*280;
+ };
  const message=error=>String(error?.message||'读取未完成').replace(/^Error invoking remote method '[^']+':(?: Error:)?\s*/,'');
  // Everything a card shows from the roster itself; used to skip no-op repaints.
  // group drives the Arena subteam sections, role the position cells and level
@@ -41,7 +50,7 @@ export function createOngoingGameController({request,analyze,teamAnalyze,infer,c
   const id=game.historyKey||String(game.id),known=sharedTimelines.get(id);if(known){known.waiters.push(valid);return known.flight;}
   const epoch=generation,shared={waiters:[valid]};
   shared.flight=background(rank,()=>shared.waiters.some(test=>test()),async()=>{
-   const result=await request('timeline',{handle,id:game.id,compact:true,background:true}),timeline=compact(result.timeline),bytes=JSON.stringify(timeline).length*2;
+   const result=await request('timeline',{handle,id:game.id,compact:true,background:true}),timeline=compact(result.timeline),bytes=estimateTimelineBytes(timeline);
    // A single-player reload replaces that entry, but another player's waiter
    // may still need this in-flight sample. Only current waiters consume it.
    if(epoch!==sharedEpoch||!shared.waiters.some(test=>test()))return null;
@@ -55,19 +64,40 @@ export function createOngoingGameController({request,analyze,teamAnalyze,infer,c
  }
  function clearPersonal(){state.notes={};state.met={};visited.clear();}
  function resetPlayers(){
-  state.players={};state.groups=[];state.teamAnalysis={};gamesRevision++;lastInferredScope='';drainPlayers();
+  state.players={};state.groups=[];state.teamAnalysis={};teamAnalysisCache.clear();gamesRevision++;lastInferredScope='';drainPlayers();
  }
  function recalculate(){
   const roster=state.roster,threshold=state.settings.threshold;if(!roster)return;
   const teams=Object.entries(roster.teams);
+  const playerByKey=new Map();
+  for(const p of roster.players)playerByKey.set(p.key,p);
   const rosterScope=JSON.stringify([teams,roster.players.map(p=>[p.key,p.puuid||'',!!p.hidden])]);
   if(gamesRevision!==lastInferredRevision||rosterScope!==lastInferredScope||threshold!==lastInferredThreshold){
    const games=[];
    for(const entry of Object.values(state.players))if(entry.page?.games)games.push(...entry.page.games);
-   state.groups=infer?teams.flatMap(([,keys])=>{const visible=roster.players.filter(p=>keys.includes(p.key)&&p.puuid&&!p.hidden).map(p=>p.puuid);if(visible.length<=10)return infer(games,visible,threshold);return visible.flatMap((id,index)=>visible.slice(index+1).flatMap(other=>infer(games,[id,other],threshold)));}).map(group=>({...group,count:Number.isFinite(group.times)?group.times:group.count,inferred:true})):[];
+   state.groups=infer?teams.flatMap(([,keys])=>{
+    const visible=[];
+    for(const k of keys){const p=playerByKey.get(k);if(p?.puuid&&!p.hidden)visible.push(p.puuid);}
+    if(visible.length<=10)return infer(games,visible,threshold);
+    return visible.flatMap((id,index)=>visible.slice(index+1).flatMap(other=>infer(games,[id,other],threshold)));
+   }).map(group=>({...group,count:Number.isFinite(group.times)?group.times:group.count,inferred:true})):[];
    lastInferredRevision=gamesRevision;lastInferredScope=rosterScope;lastInferredThreshold=threshold;
   }
-  state.teamAnalysis=Object.fromEntries(teams.map(([team,keys])=>[team,teamAnalyze?teamAnalyze(keys.map(key=>state.players[key]?.analysis).filter(Boolean)):null]));
+  const nextTeamAnalysis={};
+  for(const [team,keys] of teams){
+   if(!teamAnalyze){nextTeamAnalysis[team]=null;continue;}
+   const inputs=[];
+   for(const key of keys){const a=state.players[key]?.analysis;if(a)inputs.push(a);}
+   const prev=teamAnalysisCache.get(team);
+   if(prev&&prev.inputs.length===inputs.length&&prev.inputs.every((ref,i)=>ref===inputs[i])){
+    nextTeamAnalysis[team]=prev.value;
+   }else{
+    const value=teamAnalyze(inputs);
+    teamAnalysisCache.set(team,{inputs,value});
+    nextTeamAnalysis[team]=value;
+   }
+  }
+  state.teamAnalysis=nextTeamAnalysis;
  }
  function remember(roster){
   if(roster.phase!=='in-game'||!roster.gameId)return;

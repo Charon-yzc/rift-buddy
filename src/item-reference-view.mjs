@@ -116,16 +116,61 @@ function relation(data,ids,mode,label,region){
  });
  return `<section class="item-reference-relation" data-item-region="${region}"><h3>${label}</h3><div>${rows.join('')}</div></section>`;
 }
-function referenceItems(data,{query='',mode='rift',scope='shop'}={}){
+const zhItemCollator=new Intl.Collator('zh-CN');
+const sortedItemIndexCache=new WeakMap();
+function getSortedItemEntries(itemsObj){
+ if(!itemsObj||typeof itemsObj!=='object')return [];
+ const keys=Object.keys(itemsObj);
+ const cached=sortedItemIndexCache.get(itemsObj);
+ if(cached&&cached.keyCount===keys.length&&cached.entries.every(row=>itemsObj[row.key]===row.item&&row.rawName===row.item.name)){
+  return cached.entries;
+ }
+ const entries=[];
+ for(const key of keys){
+  const item=itemsObj[key];
+  if(!validId(key)||!item||typeof item.name!=='string')continue;
+  const cleanName=itemName(item);
+  entries.push({key,numKey:Number(key),item,rawName:item.name,cleanName,haystack:`${cleanName} ${key}`.toLocaleLowerCase()});
+ }
+ entries.sort((a,b)=>zhItemCollator.compare(a.cleanName,b.cleanName)||a.numKey-b.numKey);
+ if(entries.length===keys.length){
+  sortedItemIndexCache.set(itemsObj,{keyCount:keys.length,entries});
+ }
+ return entries;
+}
+function filterSortedItems(data,{query='',mode='rift',scope='shop'}={}){
  const needle=String(query).trim().toLocaleLowerCase();
- return Object.entries(data.items||{}).filter(([key,item])=>validId(key)&&available(item,mode)&&typeof item.name==='string'&&(scope==='all'||item.inStore===true&&item.gold?.purchasable===true)&&(!needle||`${itemName(item)} ${key}`.toLocaleLowerCase().includes(needle))).sort((a,b)=>itemName(a[1]).localeCompare(itemName(b[1]),'zh-CN')||Number(a[0])-Number(b[0]));
+ const mapKey=mapFor(mode);
+ const shopOnly=scope!=='all';
+ const all=getSortedItemEntries(data.items);
+ const out=[];
+ for(let i=0;i<all.length;i++){
+  const row=all[i],item=row.item;
+  if(item?.maps?.[mapKey]!==true)continue;
+  if(shopOnly&&!(item.inStore===true&&item.gold?.purchasable===true))continue;
+  if(needle&&!row.haystack.includes(needle))continue;
+  out.push(row);
+ }
+ return out;
+}
+function renderFilteredTiles(rows,id=''){
+ const activeId=String(id);
+ if(!rows.length)return '<p class="empty-state">没有匹配的装备。</p>';
+ return rows.map(({key,cleanName})=>{
+  const active=activeId===key;
+  return `<button type="button" class="item-reference-tile ${active?'active':''}" data-action="reference-item" data-id="${e(key)}" aria-pressed="${active}">${asset('item',key,cleanName)}<span>${e(cleanName)}</span></button>`;
+ }).join('');
+}
+export function renderReferenceItemList(data,{query='',mode='rift',scope='shop',id=''}={}){
+ const rows=filterSortedItems(data,{query,mode,scope});
+ return {count:rows.length,html:renderFilteredTiles(rows,id)};
 }
 export function referenceItemTiles(data,{query='',mode='rift',scope='shop',id=''}={}){
- return referenceItems(data,{query,mode,scope}).map(([key,item])=>`<button type="button" class="item-reference-tile ${String(id)===key?'active':''}" data-action="reference-item" data-id="${e(key)}" aria-pressed="${String(id)===key}">${asset('item',key,itemName(item))}<span>${e(itemName(item))}</span></button>`).join('')||'<p class="empty-state">没有匹配的装备。</p>';
+ return renderFilteredTiles(filterSortedItems(data,{query,mode,scope}),id);
 }
 export function itemReferenceView(data,{query='',mode='rift',scope='shop',id=''}={}){
  mode=mode==='hex'?'hex':'rift';scope=scope==='all'?'all':'shop';
- const selected=itemFor(data,id),visible=available(selected,mode),count=referenceItems(data,{query,mode,scope}).length;
+ const selected=itemFor(data,id),visible=available(selected,mode),{count,html:tilesHtml}=renderReferenceItemList(data,{query,mode,scope,id});
  const collected=Number.isFinite(Date.parse(data.fetchedAt||''))?dateLabel(data.fetchedAt):'未知';
  let detail='<p class="item-reference-empty">选择装备查看详情。</p>';
  if(id&&!selected)detail='<p class="item-reference-empty">当前资料未收录这件装备，请重新选择。</p>';
@@ -149,5 +194,5 @@ export function itemReferenceView(data,{query='',mode='rift',scope='shop',id=''}
   }
   detail=`<div class="item-reference-summary" data-item-region="summary">${gameTooltipView(displayData,'item',String(id),{mode,hidePartialNote})}</div>${omnivampCopy?'<p class="bottom-note">基础全能吸血取自同版本官方简介，请以游戏内显示为准。</p>':''}${formulaCopy?'<p class="bottom-note">公式数值依据公开装备资料整理，请以游戏内显示为准。</p>':''}${durationNote}<p class="item-reference-availability">${e(availability(data,selected,mode))}</p>${stale}${relation(data,from,mode,'合成或转化来源','from')}${relation(data,selected.into,mode,'可合成','into')}${sources?`<details class="ui-disclosure item-reference-sources" data-item-region="sources" data-disclosure-key="item-reference-sources"><summary>资料来源</summary>${sources}</details>`:''}`;
  }
- return `<section class="reference-workspace item-reference" aria-label="装备图鉴" data-item-reference-mode="${mode}" data-item-reference-scope="${scope}" data-item-reference-id="${e(id)}"><div class="item-reference-toolbar"><label class="ranking-search">搜索装备<input type="search" id="item-reference-search" value="${e(query)}" placeholder="名称或 ID" autocomplete="off"></label><div class="segmented" aria-label="装备模式">${[['rift','峡谷'],['hex','海克斯']].map(([value,name])=>`<button type="button" class="segment ${mode===value?'active':''}" data-action="reference-item-mode" data-mode="${value}" aria-pressed="${mode===value}">${name}</button>`).join('')}</div><div class="segmented" aria-label="装备列表范围">${[['shop','商店'],['all','全部资料']].map(([value,name])=>`<button type="button" class="segment ${scope===value?'active':''}" data-action="reference-item-scope" data-scope="${value}" aria-pressed="${scope===value}" title="${value==='all'?'包括本模式转化、任务与英雄专属条目':'按商店资料筛选，特殊获取条件见详情'}">${name}</button>`).join('')}</div><span class="badge">资料 ${e(data.version||data.patch||'版本未知')} · 采集 ${e(collected)} · <span data-item-reference-count>${count}</span> 件</span></div><div class="item-reference-layout"><div class="item-reference-list" id="item-reference-grid" data-scroll-key="item-reference-${mode}" aria-label="装备列表">${referenceItemTiles(data,{query,mode,scope,id})}</div><article class="item-reference-detail" id="item-reference-detail" tabindex="-1" aria-label="装备详情">${detail}</article></div></section>`;
+ return `<section class="reference-workspace item-reference" aria-label="装备图鉴" data-item-reference-mode="${mode}" data-item-reference-scope="${scope}" data-item-reference-id="${e(id)}"><div class="item-reference-toolbar"><label class="ranking-search">搜索装备<input type="search" id="item-reference-search" value="${e(query)}" placeholder="名称或 ID" autocomplete="off"></label><div class="segmented" aria-label="装备模式">${[['rift','峡谷'],['hex','海克斯']].map(([value,name])=>`<button type="button" class="segment ${mode===value?'active':''}" data-action="reference-item-mode" data-mode="${value}" aria-pressed="${mode===value}">${name}</button>`).join('')}</div><div class="segmented" aria-label="装备列表范围">${[['shop','商店'],['all','全部资料']].map(([value,name])=>`<button type="button" class="segment ${scope===value?'active':''}" data-action="reference-item-scope" data-scope="${value}" aria-pressed="${scope===value}" title="${value==='all'?'包括本模式转化、任务与英雄专属条目':'按商店资料筛选，特殊获取条件见详情'}">${name}</button>`).join('')}</div><span class="badge">资料 ${e(data.version||data.patch||'版本未知')} · 采集 ${e(collected)} · <span data-item-reference-count>${count}</span> 件</span></div><div class="item-reference-layout"><div class="item-reference-list" id="item-reference-grid" data-scroll-key="item-reference-${mode}" aria-label="装备列表">${tilesHtml}</div><article class="item-reference-detail" id="item-reference-detail" tabindex="-1" aria-label="装备详情">${detail}</article></div></section>`;
 }

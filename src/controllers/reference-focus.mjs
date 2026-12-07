@@ -8,6 +8,21 @@ function sortedDataAttributes(node) {
     .sort(([a], [b]) => a.localeCompare(b));
 }
 
+function matchesDataAttributes(node, expected) {
+  if (!Array.isArray(expected)) return false;
+  for (let i = 0; i < expected.length; i++) {
+    const pair = expected[i];
+    if (!pair || node.getAttribute(pair[0]) !== pair[1]) return false;
+  }
+  const attrs = node.attributes;
+  if (!attrs) return expected.length === 0;
+  let dataCount = 0;
+  for (let i = 0; i < attrs.length; i++) {
+    if (attrs[i].name.startsWith('data-')) dataCount++;
+  }
+  return dataCount === expected.length;
+}
+
 export function createReferenceFocusController({app, getState}) {
   function captureItemReferenceFocus() {
     const {route, referenceKind} = getState();
@@ -105,12 +120,15 @@ export function createReferenceFocusController({app, getState}) {
                 : [...(detail?.querySelectorAll('[data-item-region]') || [])].find(
                     node => node.dataset.itemRegion === focus.region,
                   );
-      const targetAttributes = JSON.stringify(focus.attributes);
-      const matches = [...(region?.querySelectorAll('button[data-action]') || [])].filter(
-        node =>
-          node.textContent.trim() === focus.label &&
-          JSON.stringify(sortedDataAttributes(node)) === targetAttributes,
-      );
+      const candidates = region?.querySelectorAll('button[data-action]') || [];
+      const matches = [];
+      for (let i = 0; i < candidates.length; i++) {
+        const node = candidates[i];
+        if (matchesDataAttributes(node, focus.attributes) && node.textContent.trim() === focus.label) {
+          matches.push(node);
+          if (matches.length > 1) break;
+        }
+      }
       if (matches.length === 1) target = matches[0];
     }
     if (target?.disabled || target?.checkVisibility?.() === false) target = null;

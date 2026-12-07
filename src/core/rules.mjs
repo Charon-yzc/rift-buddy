@@ -87,31 +87,50 @@ const MAGES_DOT=new Set('Brand Cassiopeia Lillia Malzahar Mordekaiser Rumble Sin
 // Energy is also mana-free, but Presence of Mind can still restore it.
 const MANA_FREE=new Set('Aatrox Akali Ambessa Belveth Briar DrMundo Garen Gnar Katarina Kennen Kled LeeSin Mordekaiser RekSai Renekton Rengar Riven Rumble Sett Shen Shyvana Tryndamere Viego Vladimir Yasuo Yone Zac Zed'.split(' '));
 const ASSASSINS=new Set('Akali Diana Ekko Elise Evelynn Fizz Kassadin Katarina Leblanc Locke Naafiri Nidalee Shaco Sylas Talon Zed Qiyana Khazix Rengar Pyke'.split(' '));
+const MELEE_CRIT=new Set(['Yasuo','Yone','Tryndamere']);
+const MAGIC_EXTRA=new Set(['Alistar','Bard','Braum','Leona','Nautilus','Ornn','Rakan','Rammus','Rell','Renata','Thresh']);
+const MIXED_DAMAGE=new Set(['Kaisa','KogMaw','Varus','Jax','Yone','Udyr','Volibear','Shen','Yunara']);
+const WEIGHTS_MIXED=Object.freeze({ad:.55,ap:.45});
+const WEIGHTS_AP=Object.freeze({ad:0,ap:1});
+const WEIGHTS_AD=Object.freeze({ad:1,ap:0});
+const REVIEWED_ROLES_BY_ID=new Map();
+{
+ const allIds=new Set();
+ for(const r of ROLES)for(const id of groups[r.id])allIds.add(id);
+ for(const id of allIds){
+  const list=ROLES.filter(r=>groups[r.id].has(id)).map(r=>r.id);
+  const primary=PRIMARY_ROLES[id];
+  if(primary&&list.includes(primary))list.sort((a,b)=>Number(b===primary)-Number(a===primary));
+  REVIEWED_ROLES_BY_ID.set(id,list);
+ }
+}
 export function profile(c, role) {
- const roles=ROLES.filter(r=>groups[r.id].has(c.id)).map(r=>r.id);
- const reviewed=roles.length>0;
- if(!roles.length) roles.push(c.tags.includes('Marksman')?'bottom':c.tags.includes('Support')?'support':c.tags.includes('Mage')?'mid':'top');
- if(!reviewed)return {roles,reviewed:false,build:null,damage:null,damageWeights:{ad:0,ap:0},manaFree:null,difficulty:c.info?.difficulty??5,...Object.fromEntries(Object.keys(sets).filter(k=>k!=='ap').map(k=>[k,null]))};
- if(roles.includes(PRIMARY_ROLES[c.id]))roles.sort((a,b)=>Number(b===PRIMARY_ROLES[c.id])-Number(a===PRIMARY_ROLES[c.id]));
- let build=sets.ap.has(c.id)?'mage':'fighter';
- if(c.tags.includes('Marksman')&&!sets.ap.has(c.id)) build=ONHIT.has(c.id)?'onhit':'crit';
- if(MAGES_DOT.has(c.id)) build='burn';
- if(ASSASSINS.has(c.id)) build=sets.ap.has(c.id)?'apAssassin':'adAssassin';
- if(TANKS.has(c.id)) build='tank';
- if(ENCHANTERS.has(c.id)) build='enchanter';
- if(['Yasuo','Yone','Tryndamere'].includes(c.id)) build='meleeCrit';
- if(c.id==='Ezreal') build='ezreal';
- if(c.id==='Senna') build='senna';
- if(['Thresh','Rakan'].includes(c.id))build='tank';
- if(c.id==='Bard')build='enchanter';
- if(c.id==='Jhin') build='jhin';
- if(c.id==='Seraphine') build=role==='support'?'enchanter':'mage';
- if(role==='support'&&build==='tank') build='supportTank';
- if(role==='support'&&['Galio','Gragas','Rakan'].includes(c.id))build='supportTank';
- const magic=sets.ap.has(c.id)||['Alistar','Bard','Braum','Leona','Nautilus','Ornn','Rakan','Rammus','Rell','Renata','Thresh'].includes(c.id);
- const mixed=['Kaisa','KogMaw','Varus','Jax','Yone','Udyr','Volibear','Shen','Yunara'].includes(c.id);
- return {roles,reviewed,build,damage:magic?'ap':'ad',damageWeights:mixed?{ad:.55,ap:.45}:magic?{ad:0,ap:1}:{ad:1,ap:0},manaFree:MANA_FREE.has(c.id),
-  difficulty:c.info?.difficulty??5,window:championWindow(c.id),sustainCondition:SUSTAIN_CONDITIONS[c.id]||null,...Object.fromEntries(Object.entries(sets).filter(([k])=>k!=='ap').map(([k,v])=>[k,v.has(c.id)]))};
+ const id=c.id,preset=REVIEWED_ROLES_BY_ID.get(id);
+ if(!preset){
+  const fallbackRole=c.tags.includes('Marksman')?'bottom':c.tags.includes('Support')?'support':c.tags.includes('Mage')?'mid':'top';
+  return {roles:[fallbackRole],reviewed:false,build:null,damage:null,damageWeights:{ad:0,ap:0},manaFree:null,difficulty:c.info?.difficulty??5,frontline:null,engage:null,peel:null,poke:null,sustain:null,aoe:null};
+ }
+ const roles=preset.slice();
+ const isAp=sets.ap.has(id);
+ let build=isAp?'mage':'fighter';
+ if(c.tags.includes('Marksman')&&!isAp) build=ONHIT.has(id)?'onhit':'crit';
+ if(MAGES_DOT.has(id)) build='burn';
+ if(ASSASSINS.has(id)) build=isAp?'apAssassin':'adAssassin';
+ if(TANKS.has(id)) build='tank';
+ if(ENCHANTERS.has(id)) build='enchanter';
+ if(MELEE_CRIT.has(id)) build='meleeCrit';
+ if(id==='Ezreal') build='ezreal';
+ if(id==='Senna') build='senna';
+ if(id==='Thresh'||id==='Rakan')build='tank';
+ if(id==='Bard')build='enchanter';
+ if(id==='Jhin') build='jhin';
+ if(id==='Seraphine') build=role==='support'?'enchanter':'mage';
+ if(role==='support'&&(build==='tank'||id==='Galio'||id==='Gragas'||id==='Rakan'))build='supportTank';
+ const magic=isAp||MAGIC_EXTRA.has(id);
+ const mixed=MIXED_DAMAGE.has(id);
+ return {roles,reviewed:true,build,damage:magic?'ap':'ad',damageWeights:mixed?{...WEIGHTS_MIXED}:magic?{...WEIGHTS_AP}:{...WEIGHTS_AD},manaFree:MANA_FREE.has(id),
+  difficulty:c.info?.difficulty??5,window:championWindow(id),sustainCondition:SUSTAIN_CONDITIONS[id]||null,
+  frontline:sets.frontline.has(id),engage:sets.engage.has(id),peel:sets.peel.has(id),poke:sets.poke.has(id),sustain:sets.sustain.has(id),aoe:sets.aoe.has(id)};
 }
 
 export function createRuleContext(catalog = bundledCatalog) {
@@ -194,7 +213,16 @@ export const SEARCH_ALIASES={
  Galio:'加里奥 巨像 jla jialiao',Nocturne:'梦魇 my mengyan',Shen:'慎 shen',Ivern:'翠神 cs cuishen',
  Vladimir:'吸血鬼 xxg xixuegui',Singed:'炼金 lj lianjin',Udyr:'乌迪尔 兽灵行者 ude wudier',
 };
+const searchHaystackCache=new WeakMap();
 export function matchesSearch(champion, query) {
  const q=String(query??'').trim().toLowerCase();
- return !q || `${champion.id} ${champion.key} ${champion.name} ${champion.title} ${champion.keywords||''} ${SEARCH_ALIASES[champion.id]||''}`.toLowerCase().includes(q);
+ if(!q)return true;
+ const alias=SEARCH_ALIASES[champion.id]||'';
+ let cached=champion&&typeof champion==='object'?searchHaystackCache.get(champion):null;
+ if(!cached||cached.id!==champion.id||cached.key!==champion.key||cached.name!==champion.name||cached.title!==champion.title||cached.keywords!==champion.keywords||cached.alias!==alias){
+  const haystack=`${champion.id} ${champion.key} ${champion.name} ${champion.title} ${champion.keywords||''} ${alias}`.toLowerCase();
+  cached={id:champion.id,key:champion.key,name:champion.name,title:champion.title,keywords:champion.keywords,alias,haystack};
+  if(champion&&typeof champion==='object')searchHaystackCache.set(champion,cached);
+ }
+ return cached.haystack.includes(q);
 }

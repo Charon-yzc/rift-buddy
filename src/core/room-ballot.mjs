@@ -149,15 +149,19 @@ export function lineupFit(lineup,current,champions,options={}){
 }
 // A proposal cannot assign a public pick to another player, or replace a
 // confirmed pick. Offline plans and ignored hovers are not client evidence.
-function proposalAvailable(lineup,current,champions,{clientSession,includePreselected=false}={}){
- if(!Array.isArray(clientSession?.myTeam))return true;
+function prepareProposalAvailability(current,champions,{clientSession,includePreselected=false}={}){
+ if(!Array.isArray(clientSession?.myTeam))return ()=>true;
  const team=publicDraftTeam(clientSession),byKey=new Map(champions.map(c=>[Number(c.key),c.id]));
  const bans=Array.isArray(clientSession.bans)?clientSession.bans:[...(clientSession.bans?.myTeamBans||[]),...(clientSession.bans?.theirTeamBans||[])];
- const blocked=new Set([...bans,...(clientSession.actions||[]).flat().filter(a=>a?.type==='ban'&&a.completed===true).map(a=>a.championId)].map(id=>byKey.get(Number(id))).filter(Boolean));
+ const blocked=new Set();
+ for(const id of bans){const hero=byKey.get(Number(id));if(hero)blocked.add(hero);}
+ for(const group of clientSession.actions||[])if(Array.isArray(group))for(const a of group)if(a?.type==='ban'&&a.completed===true){const hero=byKey.get(Number(a.championId));if(hero)blocked.add(hero);}
  // Mirrored heroes are legal in blind pick. Only a session explicitly
  // disallowing duplicates turns an enemy lock into an unavailable hero.
  if(clientSession.allowDuplicatePicks===false)for(const enemy of publicDraftTeam(clientSession,'theirTeam'))if(enemy.pickState==='locked'&&Number.isInteger(enemy.cellId)&&enemy.cellId>=0&&enemy.cellId<30&&clientSession.theirTeam.filter(player=>player.cellId===enemy.cellId).length===1&&byKey.has(Number(enemy.championId)))blocked.add(byKey.get(Number(enemy.championId)));
- if(lineup.some(slot=>blocked.has(slot.champion)))return false;
+ const ownerByRole=new Map();
+ for(const s of current)if(s.role&&Number.isInteger(s.clientCellId))ownerByRole.set(s.role,s.clientCellId);
+ const constraints=[];
  for(const player of team){
   const confirmed=confirmedPlayerPick(player,clientSession);
   if(!confirmed&&!includePreselected)continue;
@@ -168,16 +172,24 @@ function proposalAvailable(lineup,current,champions,{clientSession,includePresel
   if(confirmed?locked.length!==1:locked.length||same.length!==1)continue;
   const bound=current.filter(s=>s.clientCellId===player.cellId);
   if(bound.length>1)continue;
-  const role=bound[0]?.role||CLIENT_POSITION_ROLES[String(player.assignedPosition||'').toUpperCase()],proposed=lineup.find(s=>s.champion===hero);
-  const owner=proposed&&current.find(s=>s.role===proposed.role)?.clientCellId;
-  if(proposed&&Number.isInteger(owner)&&owner!==player.cellId)return false;
-  if(role&&(proposed&&proposed.role!==role||lineup.some(s=>s.role===role&&s.champion&&s.champion!==hero)))return false;
+  const role=bound[0]?.role||CLIENT_POSITION_ROLES[String(player.assignedPosition||'').toUpperCase()];
+  constraints.push({cellId:player.cellId,hero,role});
  }
- return true;
+ return lineup=>{
+  if(blocked.size&&lineup.some(slot=>blocked.has(slot.champion)))return false;
+  for(const {cellId,hero,role} of constraints){
+   const proposed=lineup.find(s=>s.champion===hero);
+   const owner=proposed?ownerByRole.get(proposed.role):undefined;
+   if(proposed&&Number.isInteger(owner)&&owner!==cellId)return false;
+   if(role&&(proposed&&proposed.role!==role||lineup.some(s=>s.role===role&&s.champion&&s.champion!==hero)))return false;
+  }
+  return true;
+ };
 }
 export function roomBallotBoard(room,current,champions,options={}){
  const members=(room?.members||[]).filter(m=>m.online!==false),groups=new Map();
- for(const member of members){const proposal=member.share?.ballot?.proposal;if(!proposal||!proposalAvailable(proposal.lineup,current,champions,options))continue;const key=proposalKey(proposal);let row=groups.get(key);
+ const isAvailable=members.length?prepareProposalAvailability(current,champions,options):null;
+ for(const member of members){const proposal=member.share?.ballot?.proposal;if(!proposal||!isAvailable(proposal.lineup))continue;const key=proposalKey(proposal);let row=groups.get(key);
   if(!row){
    const ids=[proposal.strategy?.curated?.id,...(proposal.strategy?.shared?.routes||[]).map(route=>route.loadoutGroup?.id)].filter(Boolean);
    const combo=proposal.mode==='rift'&&(ids.length?ids.map(id=>selectedCatalogCombo(proposal.lineup,id,options.catalogStatus,options.patch)).find(Boolean):currentCombo(proposal.lineup,null,null,options.catalogStatus,null,null,{patch:options.patch}));

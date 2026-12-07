@@ -1,4 +1,5 @@
 import { hexCatalogDisabled } from './hex-catalog.mjs';
+import { reuseUnchangedData } from './content-fingerprint.mjs';
 import { SEARCH_ALIASES } from './rules.mjs';
 
 const CHAMPION_ALIASES = {
@@ -99,15 +100,32 @@ export function isTftOrNoise(text) {
   return NOISE.test(normalize(text));
 }
 
-export function extractPatchMention(text) {
-  const match = PATCH.exec(normalize(text));
+function extractNormalizedPatch(normalizedText) {
+  const match = PATCH.exec(normalizedText);
   if (!match) return null;
   const [, raw, major, minor] = match;
   const patchMajor = Number(major) >= 25 ? Number(major) - 10 : Number(major);
   return { raw, normalized: `${patchMajor}.${Number(minor)}` };
 }
 
-export function buildEntityIndex(data) {
+export function extractPatchMention(text) {
+  return extractNormalizedPatch(normalize(text));
+}
+
+const entityIndexCache = new WeakMap();
+function entityIndexSignature(data) {
+  const champs = (data.champions ?? []).map(c => [c?.id, c?.name, c?.title]);
+  const augs = (data.augments ?? []).map(a => [a?.id, a?.name, a?.key, hexCatalogDisabled(data, a)]);
+  const items = [];
+  for (const item of Object.values(data.items ?? {})) {
+    if (item?.maps?.['12'] && item.inStore && item.gold?.purchasable !== false) {
+      items.push([Number(item.id), item.name]);
+    }
+  }
+  return [champs, augs, items];
+}
+
+function compileEntityIndex(data) {
   const terms = new Map();
   function add(term, kind, id, exact) {
     term = normalize(term).trim().toLowerCase();
@@ -158,19 +176,25 @@ export function buildEntityIndex(data) {
   return { terms, pattern: patterns.length ? new RegExp(patterns.join('|'), 'gu') : null };
 }
 
+export function buildEntityIndex(data) {
+  if (!data || typeof data !== 'object') return compileEntityIndex(data ?? {});
+  return reuseUnchangedData(entityIndexCache, data, entityIndexSignature(data), () => compileEntityIndex(data));
+}
+
 export function extractCommunityEntities(post, index, data) {
   const tags = Array.isArray(post.tags) ? post.tags : [post.tags];
-  const fields = [post.title, post.description, ...tags].map(asText);
-  const combined = normalize(fields.join('\n'));
-  if (isTftOrNoise(combined)) return null;
+  const normalizedFields = [post.title, post.description, ...tags].map(v => normalize(asText(v)));
+  const combined = normalizedFields.join('\n');
+  if (NOISE.test(combined)) return null;
   index ??= buildEntityIndex(data);
 
   const heroes = new Set(), augments = new Set(), items = new Set(), matchedTerms = new Set();
   let patchMention = null;
-  for (const field of fields) {
-    patchMention ??= extractPatchMention(field);
+  for (const field of normalizedFields) {
+    if (!field) continue;
+    patchMention ??= extractNormalizedPatch(field);
     if (!index.pattern) continue;
-    for (const [term] of normalize(field).toLowerCase().matchAll(index.pattern)) {
+    for (const [term] of field.toLowerCase().matchAll(index.pattern)) {
       matchedTerms.add(term);
       const { hero, augment, item } = index.terms.get(term);
       for (const id of hero?.ids ?? []) heroes.add(id);

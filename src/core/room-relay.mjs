@@ -5,7 +5,7 @@
 // the relay, so the server cannot read it, and a 6-digit space is enumerable
 // anyway — the hash keeps out casual joiners, it is not a strong secret.
 
-import {ROOM_PROTOCOL,PACKED_STATES_VERSION,MAX_FRAME,validRoomCode,sanitizeNick,sanitizeMemberId,sanitizeShare} from './room.mjs';
+import {ROOM_PROTOCOL,PACKED_STATES_VERSION,MAX_FRAME,validRoomCode,sanitizeNick,sanitizeMemberId,sanitizeShare,utf8BytesExceed} from './room.mjs';
 import {CHAMPION_USAGE_VERSION} from './room-champion-usage.mjs';
 import {packRoomState,unpackRoomState,roomStateWithinBudget} from './room-frame.mjs';
 
@@ -155,16 +155,17 @@ export function sanitizeRelayStateFrame(frame,nick,memberId=null){
   return null;
  }
  try{
-  let line=JSON.stringify(share),size=new TextEncoder().encode(line).length+1;
+  let line=JSON.stringify(share);
   // Preserve the NDJSON byte budget, including its newline, when relaying
   // the same state to clients over WebSockets.
-  if(size>MAX_FRAME){
+  if(utf8BytesExceed(line,MAX_FRAME-1)){
    if(!roomStateWithinBudget(line))return null;
    share=packRoomState(share);
    if(!share)return null;
-   line=JSON.stringify(share);size=new TextEncoder().encode(line).length+1;
+   line=JSON.stringify(share);
+   if(utf8BytesExceed(line,MAX_FRAME-1))return null;
   }
-  return size<=MAX_FRAME?{line,large:share.encoding!==undefined}:null;
+  return {line,large:share.encoding!==undefined};
  }catch{return null;}
 }
 
@@ -177,4 +178,4 @@ export function sanitizeRelayState(message,nick,memberId=null){
 }
 
 // Text-only, bounded frames: anything else is a protocol violation.
-export function frameTooLarge(message){return typeof message!=='string'||new TextEncoder().encode(message).length>MAX_FRAME;}
+export function frameTooLarge(message){return typeof message!=='string'||utf8BytesExceed(message,MAX_FRAME);}

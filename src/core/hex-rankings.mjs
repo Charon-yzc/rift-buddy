@@ -1,4 +1,5 @@
 import {validHexAugmentStats} from './hex-pool-evidence.mjs';
+import {reuseUnchangedData} from './content-fingerprint.mjs';
 
 export const HEX_RANKINGS_RARITIES = Object.freeze(['Prismatic', 'Gold', 'Silver']);
 
@@ -7,6 +8,17 @@ const MAX_AUGMENT_ID = 100000;
 const MAX_ROW_GAMES = 1e9;
 const MAX_COMBOS = 60;
 const provider = 'Mayhem:Meta';
+const PAYLOAD_KEYS = ['schema', 'kind', 'provider', 'patch', 'publishedAt', 'sequence', 'coverage', 'champions', 'augments', 'combos'];
+const COVERAGE_KEYS = ['heroesWithStats', 'totalHeroes'];
+const COMBO_KEYS = ['a', 'b', 'winRate', 'delta', 'pickRate'];
+const GLOBAL_COMBO_KEYS = ['champion', ...COMBO_KEYS];
+const CHAMPION_ROW_KEYS = ['champion', 'sampleGames', 'winRate', 'confidence', 'tier', 'topAugments', 'topCombos'];
+const TOP_AUGMENT_KEYS = ['id', 'rarity', 'winRate', 'delta', 'pickRate', 'games'];
+const AUGMENT_ROW_KEYS = ['id', 'totalGames', 'heroCount', 'winRate', 'avgDelta', 'avgPickRate', 'confidence', 'topChampions'];
+const TOP_CHAMPION_KEYS = ['champion', 'winRate', 'delta', 'games'];
+const signedRankingCache = new WeakMap();
+const derivedRankingCache = new WeakMap();
+
 const round = value => Math.round(value * 100) / 100 || 0;
 const percent = value => round(Math.max(0, Math.min(100, value)));
 const byName = (a, b) => (a > b) - (a < b);
@@ -70,19 +82,24 @@ export function buildHexRankings({game, hexBuilds, publishedAt, sequence = 1}) {
   if (!heroesWithStats) return null;
 
   champions.sort(compareChampions);
-  const rankedCount = champions.filter(row => row.confidence !== 'low').length;
-  champions.slice(0, rankedCount).forEach((row, index) => { row.tier = tierFor(index, rankedCount); });
+  let rankedCount = 0;
+  for (let i = 0; i < champions.length; i++) if (champions[i].confidence !== 'low') rankedCount++;
+  for (let i = 0; i < rankedCount; i++) champions[i].tier = tierFor(i, rankedCount);
 
-  const augments = Object.fromEntries(HEX_RANKINGS_RARITIES.map(rarity => [rarity, []]));
+  const augments = {Prismatic: [], Gold: [], Silver: []};
   for (const [id, rows] of augmentRows) {
     let totalGames = 0, weightedWins = 0, weightedDelta = 0, pickRates = 0;
-    const topChampions = rows.map(({champion, games, winRate, delta, pickRate}) => {
+    const topChampions = new Array(rows.length);
+    for (let i = 0; i < rows.length; i++) {
+      const {champion, games, winRate, delta, pickRate} = rows[i];
       totalGames += games;
       weightedWins += games * winRate;
       weightedDelta += games * delta;
       pickRates += pickRate;
-      return {champion, winRate, delta: round(delta), games};
-    }).sort(topChampionOrder).slice(0, 5);
+      topChampions[i] = {champion, winRate, delta: round(delta), games};
+    }
+    topChampions.sort(topChampionOrder);
+    if (topChampions.length > 5) topChampions.length = 5;
     const rarity = catalogRarity(catalog.get(id));
     const group = HEX_RANKINGS_RARITIES.includes(rarity) ? rarity : rows[0].rarity;
     augments[group].push({id, totalGames, heroCount: rows.length, winRate: percent(weightedWins / totalGames),
@@ -95,8 +112,11 @@ export function buildHexRankings({game, hexBuilds, publishedAt, sequence = 1}) {
     combos: combos.sort(compareCombos).slice(0, MAX_COMBOS)};
 }
 
-const exact = (value, keys) => value && typeof value === 'object' && !Array.isArray(value) &&
-  Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
+function exact(value, keys) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  for (let i = 0; i < keys.length; i++) if (!Object.hasOwn(value, keys[i])) return false;
+  return Object.keys(value).length === keys.length;
+}
 const integer = (value, min, max) => Number.isSafeInteger(value) && value >= min && value <= max;
 const rate = (value, min = 0) => Number.isFinite(value) && value >= min && value <= 100;
 const validTimestamp = value => typeof value === 'string' &&
@@ -117,8 +137,7 @@ function checkList(rows, {max, valid, compare, key, seen = new Set(), field}) {
 }
 
 export function validateHexRankings(payload, game) {
-  if (!exact(payload, ['schema', 'kind', 'provider', 'patch', 'publishedAt', 'sequence', 'coverage',
-    'champions', 'augments', 'combos']) || payload.schema !== 1 || payload.kind !== 'hex-rankings' ||
+  if (!exact(payload, PAYLOAD_KEYS) || payload.schema !== 1 || payload.kind !== 'hex-rankings' ||
     payload.provider !== provider || typeof payload.patch !== 'string' || !/^[1-9]\d{0,2}\.[1-9]\d{0,2}$/.test(payload.patch) ||
     !validTimestamp(payload.publishedAt) || !integer(payload.sequence, 1, Number.MAX_SAFE_INTEGER)) {
     throw invalid('metadata');
@@ -126,7 +145,7 @@ export function validateHexRankings(payload, game) {
   if (game && payload.patch !== game.patch) throw invalid('patch mismatch');
 
   const {coverage, champions, augments, combos} = payload;
-  if (!exact(coverage, ['heroesWithStats', 'totalHeroes']) || !integer(coverage.totalHeroes, 1, MAX_HEROES) ||
+  if (!exact(coverage, COVERAGE_KEYS) || !integer(coverage.totalHeroes, 1, MAX_HEROES) ||
     !integer(coverage.heroesWithStats, 1, coverage.totalHeroes) ||
     (game && coverage.totalHeroes !== game.champions.length)) throw invalid('coverage');
 
@@ -134,25 +153,26 @@ export function validateHexRankings(payload, game) {
   const catalog = game && new Map(game.augments.map(augment => [augment.id, augment]));
   const validChampion = id => typeof id === 'string' && /^[A-Za-z][A-Za-z0-9]{0,49}$/.test(id) && (!roster || roster.has(id));
   const validAugment = id => integer(id, 1, MAX_AUGMENT_ID) && (!catalog || catalog.has(id));
-  const comboKeys = ['a', 'b', 'winRate', 'delta', 'pickRate'];
   const validCombo = row => validAugment(row.a) && validAugment(row.b) && row.a < row.b &&
     rate(row.winRate) && rate(row.delta, -100) && rate(row.pickRate);
   const comboKey = row => `${row.a}:${row.b}`;
   const rankedChampions = new Set();
   checkList(champions, {max: coverage.heroesWithStats, compare: compareChampions, key: row => row.champion,
     seen: rankedChampions, field: 'champions', valid: row =>
-      exact(row, ['champion', 'sampleGames', 'winRate', 'confidence', 'tier', 'topAugments', 'topCombos']) &&
+      exact(row, CHAMPION_ROW_KEYS) &&
       validChampion(row.champion) && integer(row.sampleGames, 1, 400 * MAX_ROW_GAMES) && rate(row.winRate) &&
       row.confidence === championConfidence(row.sampleGames)});
-  const rankedCount = champions.filter(row => row.confidence !== 'low').length;
-  for (const [index, row] of champions.entries()) {
+  let rankedCount = 0;
+  for (let i = 0; i < champions.length; i++) if (champions[i].confidence !== 'low') rankedCount++;
+  for (let index = 0; index < champions.length; index++) {
+    const row = champions[index];
     if (row.tier !== (index < rankedCount ? tierFor(index, rankedCount) : null)) throw invalid('champion tier');
     checkList(row.topAugments, {max: 3, compare: topAugmentOrder, key: item => item.id, field: 'top augments',
-      valid: item => exact(item, ['id', 'rarity', 'winRate', 'delta', 'pickRate', 'games']) &&
+      valid: item => exact(item, TOP_AUGMENT_KEYS) &&
         validAugment(item.id) && HEX_RANKINGS_RARITIES.includes(item.rarity) && rate(item.winRate) &&
         rate(item.delta, -100) && rate(item.pickRate) && integer(item.games, 1, Math.min(row.sampleGames, MAX_ROW_GAMES))});
     checkList(row.topCombos, {max: 2, compare: compareCombos, key: comboKey, field: 'champion combos',
-      valid: item => exact(item, comboKeys) && validCombo(item)});
+      valid: item => exact(item, COMBO_KEYS) && validCombo(item)});
   }
 
   if (!exact(augments, HEX_RANKINGS_RARITIES)) throw invalid('augment groups');
@@ -161,8 +181,7 @@ export function validateHexRankings(payload, game) {
     const rows = augments[rarity];
     checkList(rows, {max: catalog?.size ?? MAX_AUGMENT_ID, compare: compareAugments, key: row => row.id,
       seen: seenAugments, field: `${rarity} augments`, valid: row => {
-        if (!exact(row, ['id', 'totalGames', 'heroCount', 'winRate', 'avgDelta', 'avgPickRate', 'confidence',
-          'topChampions']) || !validAugment(row.id)) return false;
+        if (!exact(row, AUGMENT_ROW_KEYS) || !validAugment(row.id)) return false;
         const expectedRarity = catalog && catalogRarity(catalog.get(row.id));
         return (!HEX_RANKINGS_RARITIES.includes(expectedRarity) || rarity === expectedRarity) &&
           integer(row.heroCount, 1, champions.length) && integer(row.totalGames, row.heroCount, row.heroCount * MAX_ROW_GAMES) &&
@@ -171,7 +190,7 @@ export function validateHexRankings(payload, game) {
     for (const row of rows) {
       const count = Math.min(5, row.heroCount);
       checkList(row.topChampions, {max: count, compare: topChampionOrder, key: item => item.champion,
-        field: 'top champions', valid: item => exact(item, ['champion', 'winRate', 'delta', 'games']) &&
+        field: 'top champions', valid: item => exact(item, TOP_CHAMPION_KEYS) &&
           rankedChampions.has(item.champion) && rate(item.winRate) && rate(item.delta, -100) &&
           integer(item.games, 1, Math.min(row.totalGames, MAX_ROW_GAMES))});
       if (row.topChampions.length !== count) throw invalid('top champions size');
@@ -180,15 +199,93 @@ export function validateHexRankings(payload, game) {
 
   checkList(combos, {max: Math.min(MAX_COMBOS, coverage.heroesWithStats * 64), compare: compareCombos,
     key: row => `${row.champion}:${comboKey(row)}`, field: 'global combos',
-    valid: row => exact(row, ['champion', ...comboKeys]) && validChampion(row.champion) && validCombo(row)});
+    valid: row => exact(row, GLOBAL_COMBO_KEYS) && validChampion(row.champion) && validCombo(row)});
   return payload;
+}
+
+function sameCatalogMeta(entry, data) {
+  const champs = data.champions, augs = data.augments;
+  if (!Array.isArray(champs) || !Array.isArray(augs)) return false;
+  if (entry.champIds.length !== champs.length || entry.augIds.length !== augs.length) return false;
+  for (let i = 0; i < champs.length; i++) if (entry.champIds[i] !== champs[i]?.id) return false;
+  for (let i = 0; i < augs.length; i++) if (entry.augIds[i] !== augs[i]?.id || entry.augRarities[i] !== augs[i]?.rarity) return false;
+  return true;
 }
 
 export function deriveLocalHexRankings(data) {
   if (!data) return null;
-  if (data.hexRankings?.patch === data.patch) return validateHexRankings(data.hexRankings, data);
+  if (data.hexRankings?.patch === data.patch) {
+    const rankings = data.hexRankings;
+    const cached = signedRankingCache.get(rankings);
+    if (
+      cached &&
+      cached.patch === data.patch &&
+      cached.sequence === rankings.sequence &&
+      cached.publishedAt === rankings.publishedAt &&
+      cached.champions === rankings.champions &&
+      cached.champLen === rankings.champions?.length &&
+      cached.augments === rankings.augments &&
+      cached.combos === rankings.combos &&
+      cached.comboLen === rankings.combos?.length &&
+      sameCatalogMeta(cached, data)
+    ) {
+      return cached.result;
+    }
+    const result = validateHexRankings(rankings, data);
+    if (Array.isArray(data.champions) && Array.isArray(data.augments)) {
+      signedRankingCache.set(rankings, {
+        patch: data.patch,
+        sequence: rankings.sequence,
+        publishedAt: rankings.publishedAt,
+        champions: rankings.champions,
+        champLen: rankings.champions?.length,
+        augments: rankings.augments,
+        combos: rankings.combos,
+        comboLen: rankings.combos?.length,
+        champIds: data.champions.map(c => c?.id),
+        augIds: data.augments.map(a => a?.id),
+        augRarities: data.augments.map(a => a?.rarity),
+        result,
+      });
+    }
+    return result;
+  }
   const publishedAt = data.checkedAt || data.fetchedAt;
   if (!data.hexBuilds || !validTimestamp(publishedAt)) return null;
-  const payload = buildHexRankings({game: data, hexBuilds: data.hexBuilds, publishedAt});
-  return payload && {...validateHexRankings(payload, data), localDerived: true};
+  const hexBuilds = data.hexBuilds;
+  const cached = derivedRankingCache.get(hexBuilds);
+  if (
+    cached &&
+    cached.patch === data.patch &&
+    cached.publishedAt === publishedAt &&
+    sameCatalogMeta(cached, data) &&
+    cached.statsRefs.every((ref, i) => {
+      const heroId = cached.champIds[i];
+      const cur = hexBuilds[heroId]?.augmentStats ?? null;
+      return cur === ref && (cur === null || (cur.patch === cached.statsPatches[i] && cur.rows === cached.rowsRefs[i] && cur.rows?.length === cached.rowsLens[i] && cur.combos === cached.combosRefs[i] && (cur.combos?.length ?? 0) === cached.combosLens[i]));
+    })
+  ) {
+    return cached.result;
+  }
+  const payload = buildHexRankings({game: data, hexBuilds, publishedAt});
+  const result = payload && {...validateHexRankings(payload, data), localDerived: true};
+  if (Array.isArray(data.champions) && Array.isArray(data.augments)) {
+    const champIds = data.champions.map(c => c?.id);
+    const statsRefs = champIds.map(id => hexBuilds[id]?.augmentStats ?? null);
+    derivedRankingCache.set(hexBuilds, {
+      patch: data.patch,
+      publishedAt,
+      champIds,
+      augIds: data.augments.map(a => a?.id),
+      augRarities: data.augments.map(a => a?.rarity),
+      statsRefs,
+      statsPatches: statsRefs.map(s => s?.patch),
+      rowsRefs: statsRefs.map(s => s?.rows),
+      rowsLens: statsRefs.map(s => s?.rows?.length),
+      combosRefs: statsRefs.map(s => s?.combos),
+      combosLens: statsRefs.map(s => s?.combos?.length ?? 0),
+      result,
+    });
+  }
+  return result;
 }

@@ -1,12 +1,13 @@
 import {escape as e,portrait,asset,button} from './ui.mjs';
 import {ROLES} from './core/rules.mjs';
+import {heroRankingMatches} from './rankings-view.mjs';
 import {NATIONAL_TIERS,validNationalReference} from './core/national-reference.mjs';
 
 const percent=n=>(100*n).toFixed(2)+'%';
 export const rankingProviderControl=provider=>`<label>来源<select class="select" data-ranking-filter="provider" aria-label="排行榜来源"><option value="opgg" ${provider==='opgg'?'selected':''}>OP.GG</option><option value="tencent101" ${provider==='tencent101'?'selected':''}>腾讯国服</option></select></label>`;
 export function nationalRankingsView(data,{tier='emerald_plus',role='top',query='',sort='rank',state={},compact=false}={}){
  const ref=validNationalReference(state.reference,data)?state.reference:null,needle=query.trim().toLowerCase();
- const heroes=new Map(data.champions.map(h=>[h.id,h])),rows=(ref?.boards[role]||[]).filter(row=>{const h=heroes.get(row.champion);return !needle||[h.id,h.name,h.title,h.keywords].join(' ').toLowerCase().includes(needle);}).toSorted((a,b)=>sort==='winRate'?b.winRate-a.winRate||a.rank-b.rank:sort==='pickRate'?b.pickRate-a.pickRate||a.rank-b.rank:a.rank-b.rank);
+ const heroes=new Map(data.champions.map(h=>[h.id,h])),rows=(ref?.boards[role]||[]).filter(row=>heroRankingMatches(heroes.get(row.champion),needle)).toSorted((a,b)=>sort==='winRate'?b.winRate-a.winRate||a.rank-b.rank:sort==='pickRate'?b.pickRate-a.pickRate||a.rank-b.rank:a.rank-b.rank);
  const select=(field,label,options,value)=>`<label>${label}<select class="select" data-ranking-filter="${field}" aria-label="国服${label}">${options.map(o=>`<option value="${o.id}" ${o.id===value?'selected':''}>${e(o.name)}</option>`).join('')}</select></label>`;
  return `<section class="ranking-workspace ${compact?'ranking-compact':''}" data-ranking-provider="tencent101" aria-label="腾讯国服英雄排行">${compact?'<h3>各路排行</h3>':''}
  <nav class="ranking-roles" aria-label="排行榜位置">${ROLES.map(r=>`<button data-action="ranking-role" data-role="${r.id}" class="${r.id===role?'active':''}" aria-pressed="${r.id===role}">${compact?({top:'上',jungle:'野',mid:'中',bottom:'下',support:'辅'})[r.id]:r.name}</button>`).join('')}</nav>

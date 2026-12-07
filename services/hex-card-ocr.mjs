@@ -13,12 +13,30 @@ const inFlightBuilds=new Map();
 
 // Fast fixed-point ITU-R BT.601 BGRA -> 8-bit grayscale conversion (29 + 150 + 77 = 256).
 // Eliminates synchronous main-thread zlib PNG encoding and WIC PNG decoding on native frames.
+const IS_LITTLE_ENDIAN=new Uint8Array(new Uint16Array([1]).buffer)[0]===1;
 export function bgraToGray8(bgraBuffer,width,height){
  if(!Buffer.isBuffer(bgraBuffer)&&!(bgraBuffer instanceof Uint8Array))return null;
  if(!Number.isInteger(width)||!Number.isInteger(height)||width<=0||height<=0)return null;
  const pixels=width*height;
  if(pixels<=0||pixels>MAX_OCR_PIXELS||bgraBuffer.length!==pixels*4)return null;
  const gray=Buffer.allocUnsafe(pixels);
+ if(IS_LITTLE_ENDIAN&&(bgraBuffer.byteOffset&3)===0){
+  const u32=new Uint32Array(bgraBuffer.buffer,bgraBuffer.byteOffset,pixels);
+  const end4=pixels-3;
+  let i=0;
+  for(;i<end4;i+=4){
+   const p0=u32[i],p1=u32[i+1],p2=u32[i+2],p3=u32[i+3];
+   gray[i]=((p0&0xff)*29+((p0>>>8)&0xff)*150+((p0>>>16)&0xff)*77+128)>>>8;
+   gray[i+1]=((p1&0xff)*29+((p1>>>8)&0xff)*150+((p1>>>16)&0xff)*77+128)>>>8;
+   gray[i+2]=((p2&0xff)*29+((p2>>>8)&0xff)*150+((p2>>>16)&0xff)*77+128)>>>8;
+   gray[i+3]=((p3&0xff)*29+((p3>>>8)&0xff)*150+((p3>>>16)&0xff)*77+128)>>>8;
+  }
+  for(;i<pixels;i++){
+   const px=u32[i];
+   gray[i]=((px&0xff)*29+((px>>>8)&0xff)*150+((px>>>16)&0xff)*77+128)>>>8;
+  }
+  return gray;
+ }
  for(let i=0,p=0;i<pixels;i++,p+=4){
   gray[i]=(bgraBuffer[p]*29+bgraBuffer[p+1]*150+bgraBuffer[p+2]*77+128)>>8;
  }

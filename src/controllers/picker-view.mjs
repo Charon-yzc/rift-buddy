@@ -12,24 +12,23 @@ export function renderPickerTiles({data, picker, saved}) {
   const match = pickerMatches(data.champions, picker.query, picker.filter, matchesSearch, profile);
   if (picker.kind === 'preselection' && picker.filter !== 'all' && !picker.query.trim()) {
     const common = roleRepresentatives(picker.filter, data.champions, data);
-    const rank = id => {
-      const index = common.indexOf(id);
-      return index < 0 ? common.length : index;
-    };
-    match.champions = [...match.champions].sort((a, b) => rank(a.id) - rank(b.id));
+    const commonRank = new Map();
+    for (let i = 0; i < common.length; i++) if (!commonRank.has(common[i])) commonRank.set(common[i], i);
+    const fallbackRank = common.length;
+    match.champions = [...match.champions].sort((a, b) => (commonRank.get(a.id) ?? fallbackRank) - (commonRank.get(b.id) ?? fallbackRank));
   }
+  const preselectedChampion = picker.kind === 'preselection' ? saved.draft?.preselection?.champion : null;
+  const selectedSet =
+    picker.kind === 'excluded'
+      ? new Set(saved.excluded)
+      : picker.kind === 'pool'
+        ? new Set(saved.preferences.pool)
+        : picker.kind === 'rolepool'
+          ? new Set(saved.preferences.rolePools?.[picker.role]?.heroes || [])
+          : null;
   const tiles = match.champions
     .map(c => {
-      const selected =
-        picker.kind === 'preselection'
-          ? saved.draft?.preselection?.champion === c.id
-          : picker.kind === 'excluded'
-            ? saved.excluded.includes(c.id)
-            : picker.kind === 'pool'
-              ? saved.preferences.pool.includes(c.id)
-              : picker.kind === 'rolepool'
-                ? saved.preferences.rolePools[picker.role].heroes.includes(c.id)
-                : false;
+      const selected = picker.kind === 'preselection' ? preselectedChampion === c.id : selectedSet ? selectedSet.has(c.id) : false;
       return `<button type="button" class="champ-option ${selected ? 'selected' : ''}" data-action="pick-champion" data-id="${c.id}" aria-label="${e(c.name)}" aria-pressed="${selected}" title="${e(c.name)} · ${e(c.title)}">${portrait(c)}<span>${e(c.name)}</span></button>`;
     })
     .join('');

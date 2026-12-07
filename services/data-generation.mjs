@@ -1,4 +1,5 @@
-import {createPublicKey,verify} from 'node:crypto';
+import {createHash,createPublicKey,verify} from 'node:crypto';
+import {canonicalKeys,reuseUnchangedJSON} from '../src/core/content-fingerprint.mjs';
 import {gzipSync} from 'node:zlib';
 import {DATA_FEED_KEYS,DATA_FEED_NAMES,DATA_FEED_MAX_PACKED,DATA_FEED_MAX_RAW,feedHash,validFeedPatch,decodeFeedFile,validateFeedBundle} from './data-feed.mjs';
 import {readValidatedSnapshot,validSnapshot} from './data.mjs';
@@ -28,11 +29,106 @@ export async function readManualBase(root,{includeData=false}={}){
   return {token:feedHash(bytes),version:game.version,baseHash:generationBaseIdentity(game),...(includeData?{data:game}:{})};
  }catch{return null;}
 }
+const identityFields=[...baseFields].filter(key=>!['fetchedAt','checkedAt','contentCheckedAt','patchNotes'].includes(key)).sort();
+const identityStringEscapes=/[\u0000-\u001f"\\\ud800-\udfff]/;
+const baseIdentityCache=new WeakMap();
+
+function computeGenerationBaseIdentity(game){
+ const hash=createHash('sha256');
+ let buffer='';
+ const push=chunk=>{
+  buffer+=chunk;
+  if(buffer.length>=32768){hash.update(buffer,'utf8');buffer='';}
+ };
+ const pushQuoted=str=>{
+  if(identityStringEscapes.test(str))push(JSON.stringify(str));
+  else push('"'+str+'"');
+ };
+ function writeValue(value,omitObservedAt=false){
+  if(value===null){push('null');return;}
+  const type=typeof value;
+  if(type!=='object'){
+   if(type==='string')pushQuoted(value);
+   else if(type==='number')push(Number.isFinite(value)?String(value):'null');
+   else if(type==='boolean')push(value?'true':'false');
+   else push('null');
+   return;
+  }
+  if(Array.isArray(value)){
+   push('[');
+   for(let i=0;i<value.length;i++){
+    if(i>0)push(',');
+    const item=value[i];
+    if(item===undefined||typeof item==='function'||typeof item==='symbol')push('null');
+    else writeValue(item,false);
+   }
+   push(']');
+   return;
+  }
+  push('{');
+  let first=true;
+  const keys=canonicalKeys(value);
+  for(let i=0;i<keys.length;i++){
+   const key=keys[i];
+   if(omitObservedAt&&key==='observedAt')continue;
+   const child=value[key];
+   if(child===undefined||typeof child==='function'||typeof child==='symbol')continue;
+   if(!first)push(',');
+   first=false;
+   pushQuoted(key);
+   push(':');
+   writeValue(child,false);
+  }
+  push('}');
+ }
+ push('{');
+ let firstTop=true;
+ for(let i=0;i<identityFields.length;i++){
+  const key=identityFields[i];
+  if(!Object.hasOwn(game,key))continue;
+  const val=game[key];
+  if(val===undefined||typeof val==='function'||typeof val==='symbol')continue;
+  if(!firstTop)push(',');
+  firstTop=false;
+  push('"'+key+'":');
+  if(key==='champions'&&Array.isArray(val)){
+   push('[');
+   for(let cIdx=0;cIdx<val.length;cIdx++){
+    if(cIdx>0)push(',');
+    const champ=val[cIdx];
+    if(!champ||typeof champ!=='object'||Array.isArray(champ)){writeValue(champ,false);continue;}
+    push('{');
+    let firstChamp=true;
+    const cKeys=canonicalKeys(champ);
+    for(let kIdx=0;kIdx<cKeys.length;kIdx++){
+     const ck=cKeys[kIdx],cv=champ[ck];
+     if(cv===undefined||typeof cv==='function'||typeof cv==='symbol')continue;
+     if(!firstChamp)push(',');
+     firstChamp=false;
+     pushQuoted(ck);
+     push(':');
+     writeValue(cv,ck==='mechanicSource'&&!!cv&&typeof cv==='object'&&!Array.isArray(cv));
+    }
+    push('}');
+   }
+   push(']');
+  }else{
+   writeValue(val,false);
+  }
+ }
+ push('}');
+ if(buffer)hash.update(buffer,'utf8');
+ return hash.digest('hex');
+}
+
 export function generationBaseIdentity(game){
- const base=Object.fromEntries([...baseFields].filter(key=>Object.hasOwn(game,key)&&!['fetchedAt','checkedAt','contentCheckedAt','patchNotes'].includes(key)).map(key=>[key,game[key]]));
- base.champions=base.champions.map(champion=>{const value={...champion};if(value.mechanicSource){value.mechanicSource={...value.mechanicSource};delete value.mechanicSource.observedAt;}return value;});
- const stable=value=>Array.isArray(value)?value.map(stable):value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(key=>[key,stable(value[key])])):value;
- return feedHash(JSON.stringify(stable(base)));
+ if(!game||typeof game!=='object')return computeGenerationBaseIdentity(game);
+ const observed={};
+ for(let i=0;i<identityFields.length;i++){
+  const k=identityFields[i];
+  if(Object.hasOwn(game,k))observed[k]=game[k];
+ }
+ return reuseUnchangedJSON(baseIdentityCache,game,observed,()=>computeGenerationBaseIdentity(game));
 }
 const exact=(value,fields)=>!!value&&typeof value==='object'&&!Array.isArray(value)&&Object.keys(value).length===fields.length&&fields.every(key=>Object.hasOwn(value,key));
 const dated=value=>typeof value==='string'&&/(?:Z|[+-]\d{2}:\d{2})$/.test(value)&&Number.isFinite(Date.parse(value));

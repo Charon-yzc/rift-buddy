@@ -14,13 +14,14 @@ module.exports=function createClientCompanion({root,getWindow,showMain,getClient
  const limits=area=>({minWidth:Math.min(280,area.width),minHeight:Math.min(320,native?.height||320,area.height),maxWidth:area.width,maxHeight:area.height});
  const peek=require('./window-peek.cjs')({root,getWindow:()=>side,getArea:()=>areaFor(side?.getBounds()),title:'选人侧栏',onRestore:()=>sync(),getPresentation:()=>getPreferences().presentation});
  function layout(surface='main'){return surface==='companion'?{surface,docked:true,overlap,custom:!!(manualBounds||getPreferences().companionBounds)}:{surface:'main',docked:false,companionVisible:!!side&&!side.isDestroyed()&&side.isVisible()};}
- function publish(){for(const [surface,win] of [['main',getWindow()],['companion',side]]){if(!win||win.isDestroyed())continue;const value=layout(surface),key=JSON.stringify(value);if(published.get(win.webContents.id)!==key){published.set(win.webContents.id,key);win.webContents.send('window-layout',value);}}}
+ function layoutKey(surface){return surface==='companion'?`c:${overlap?1:0}:${manualBounds||getPreferences().companionBounds?1:0}`:`m:${side&&!side.isDestroyed()&&side.isVisible()?1:0}`;}
+ function publish(){for(const [surface,win] of [['main',getWindow()],['companion',side]]){if(!win||win.isDestroyed())continue;const key=layoutKey(surface);if(published.get(win.webContents.id)!==key){published.set(win.webContents.id,key);win.webContents.send('window-layout',layout(surface));}}}
  function bindPlacement(win,key){let moving=false,saveTimer=null,pendingBounds=null;const id=win.webContents.id;
   const begin=()=>{moving=true;if(key==='companionBounds')manual=true;clearTimeout(saveTimer);};
   const persist=async bounds=>{try{await savePlacement({[key]:bounds});publish();}catch(error){diagnostic('window placement not saved '+error.message);}};
   // Closing commits the last user move; a layout reset only cancels it.
   const cancel=(flush=false)=>{clearTimeout(saveTimer);saveTimer=null;moving=false;if(key==='companionBounds')manual=false;const bounds=pendingBounds;pendingBounds=null;if(flush&&bounds)return persist(bounds);};
-  const remember=()=>{if(!moving||win.isMinimized()||win.isMaximized())return;pendingBounds=win.getBounds();if(key==='companionBounds')manualBounds=pendingBounds;clearTimeout(saveTimer);saveTimer=setTimeout(()=>cancel(true),350);};
+  const remember=()=>{if(!moving||win.isMinimized()||win.isMaximized())return;pendingBounds=win.getBounds();if(key==='companionBounds')manualBounds=pendingBounds;clearTimeout(saveTimer);saveTimer=setTimeout(()=>cancel(true),350);saveTimer.unref?.();};
   win.on('will-move',begin);win.on('will-resize',begin);win.on('move',remember);win.on('resize',remember);
   win.on('closed',()=>{cancel(true);published.delete(id);});return cancel;
  }
@@ -43,7 +44,7 @@ module.exports=function createClientCompanion({root,getWindow,showMain,getClient
   const client=getClient(),next=client.connected?client.phase:'Offline',pregame=PREGAME_PHASES.includes(next),nextGame=next==='ChampSelect'?publicClientGameId(client):null;
   const keepDraft=next==='Offline'&&client.transportInterrupted===true&&phase==='ChampSelect'&&!!gameId&&!!native&&!!side&&!side.isDestroyed()&&getPreferences().clientCompanion!==false&&!dismissed;
   if(keepDraft){
-   if(draftReconnectTimer===null)draftReconnectTimer=setTimeout(()=>{phase='Offline';gameId=null;manualRequested=false;release();},DRAFT_RECONNECT_MS);
+   if(draftReconnectTimer===null){draftReconnectTimer=setTimeout(()=>{phase='Offline';gameId=null;manualRequested=false;release();},DRAFT_RECONNECT_MS);draftReconnectTimer.unref?.();}
   }else if(draftReconnectTimer!==null){
    if(nextGame!==gameId)release();else clearReconnect();
   }

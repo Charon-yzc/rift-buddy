@@ -56,10 +56,27 @@ function historicalSkillsView(detail,ref,data,skill,showNavigation=false){
  const ability=detail.abilities.find(entry=>entry.key===skill)||detail.abilities[1];
  return `<section class="reference-provenance" aria-label="技能详细参考"><h3>${label} · ${e(ref?.version||'版本未知')}</h3><p class="callout warning">详细参考采集于 ${e(dateLabel(ref?.fetchedAt))}，与当前游戏快照身份不同；文字和数值待对照当前文本及游戏内效果。</p><div${showNavigation?' class="reference-skill-layout"':''}>${showNavigation?`<nav class="reference-skills" aria-label="技能">${detail.abilities.map(entry=>`<button data-action="reference-skill" data-skill="${entry.key}" class="${entry===ability?'active':''}" aria-pressed="${entry===ability}"><span>${entry.key==='P'?'P · 被动':entry.key}</span><small>${e(entry.name)}</small></button>`).join('')}</nav>`:''}<article class="ability-card" data-reference-skill="${ability.key}"><header><h2>${e(ability.name)}</h2><span>${ability.key==='P'?'被动技能':ability.key+' 技能'}</span></header>${detail.mechanismNote?`<p class="ability-mechanism">${e(detail.mechanismNote)}</p>`:''}${metricsView(ability)}${notesView(ability)}<div class="ability-prose">${prose(ability.description)}</div>${ability.variants.map(variant=>`<section class="ability-variant"><h3>${e(variant.name)}</h3>${metricsView(variant)}<div class="ability-prose">${prose(variant.description)}</div>${notesView(variant)}</section>`).join('')}</article></div><details class="ui-disclosure"><summary>参考来源</summary><p>${e(detail.resource)} · 腾讯英雄详情</p>${button('link','查看原文','link','quiet small',`data-url="${e(detail.source.url)}"`)}</details></section>`;
 }
+const recentPatchMapCache=new WeakMap();
+function recentChangesByHero(patchNotes){
+ const patches=patchNotes?.patches;
+ if(!Array.isArray(patches)||!patches.length)return null;
+ let map=recentPatchMapCache.get(patches);
+ if(map)return map;
+ map=new Map();
+ for(const patch of patches){
+  if(!Array.isArray(patch?.champions))continue;
+  for(const row of patch.champions){
+   if(row?.champion&&!map.has(row.champion))map.set(row.champion,{patch:patch.patch,direction:row.direction});
+  }
+ }
+ recentPatchMapCache.set(patches,map);
+ return map;
+}
 export function referenceHeroTiles(data,{query='',role='all'}={}){
  const heroes=data.champions.filter(c=>matchesSearch(c,query)&&(role==='all'||profile(c).roles.includes(role)));
+ const recentMap=heroes.length?recentChangesByHero(data.patchNotes):null;
  return heroes.map(c=>{
-  const recent=championPatchNotes(data,c.id)[0];
+  const recent=recentMap?.get(c.id);
   return `<button class="hero-tile reference-hero" data-action="reference-hero" data-id="${e(c.id)}" title="${e(c.name)} · ${e(c.title)}">${portrait(c)}<b>${e(c.name)}</b>${recent?`<span class="reference-change ${recent.direction}">${e(recent.patch)} ${patchDirectionLabel(recent.direction)}</span>`:''}</button>`;
  }).join('')||'<p class="empty-state">没有匹配的英雄，试试简称或其他位置。</p>';
 }

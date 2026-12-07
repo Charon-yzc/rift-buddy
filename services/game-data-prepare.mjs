@@ -38,13 +38,15 @@ export async function readOptionalStatistics(localRoot,next,options){
 
 // All derived data and catalog issues are prepared without changing global
 // rules or current references. The owner performs the final phase/context gate.
+import {validAbilityReference} from '../src/core/abilities.mjs';
 export async function createGameDataPreparer({bundleRoot,localRoot,catalogSummary,buildSource=()=>undefined,progress=()=>{},images=imageCache}){
- const [bundled,spells]=await Promise.all([
+ const [bundled,spells,rawAbilities]=await Promise.all([
   fs.readFile(path.join(bundleRoot,'game.json'),'utf8').then(JSON.parse),
   fs.readFile(path.join(bundleRoot,'spells.json'),'utf8').then(JSON.parse).catch(()=>null),
+  fs.readFile(path.join(bundleRoot,'abilities.json'),'utf8').then(JSON.parse).catch(()=>null),
  ]);
  const bundledIdentity=generationBaseIdentity(bundled);
- const bundledAbilities=await loadAbilities(bundleRoot,bundled),bundledImages=new Map(images.imageEntries({...bundled,abilityReference:bundledAbilities}));
+ const bundledAbilities=rawAbilities&&validAbilityReference(rawAbilities,bundled,{allowOlder:true})?rawAbilities:null,bundledImages=new Map(images.imageEntries({...bundled,abilityReference:bundledAbilities}));
  const spellbook=spells&&spells.version===bundled.version?spells.champions||{}:{};
  return async function prepare(game,{current={},restore=false,bundle=null,manifest=null}={}){
   const next=pureGameSnapshot(game),heroes=new Map(next.champions.map(c=>[c.id,c]));if(!validSnapshot(next))throw Error('准备的基础资料不完整');
