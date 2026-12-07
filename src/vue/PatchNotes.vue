@@ -1,43 +1,39 @@
 <template>
- <section v-if="!patches.length" class="panel">
-  <div class="empty-state">
-   <h3>当前没有可显示的峡谷版本改动</h3>
-   <p>运行更新后会将已核对的补丁摘要写入本地资料。</p>
-  </div>
- </section>
- <section v-else class="patch-notes-page">
-  <div class="toolbar patch-toolbar">
-   <label class="patch-select-label">
-    <span>版本</span>
-    <select id="patch-notes-version" class="select" aria-label="选择补丁版本" :value="selected.patch">
-     <option v-for="p in patches" :key="p.patch" :value="p.patch">
-      {{ p.patch }}{{ p.officialPatch && p.officialPatch !== p.patch ? '（官方公告 ' + p.officialPatch + '）' : '' }}
-     </option>
-    </select>
-   </label>
-   <div class="search-wrap">
-    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="6"/><path d="m15 15 6 6"/></svg>
-    <input id="patch-notes-search" :value="query" placeholder="搜索英雄、装备或系统条目" aria-label="搜索版本改动" />
-   </div>
+ <p v-if="!selected" class="callout">本机暂缺已核对的版本改动资料。</p>
+ <section v-else class="patch-workspace" aria-label="版本改动">
+  <div class="patch-toolbar">
+   <label>版本<select class="select" id="patch-version" :value="selected.patch">
+    <option v-for="p in patches" :key="p.patch" :value="p.patch">{{ p.officialPatch }} · 资料{{ p.patch }}</option>
+   </select></label>
+   <label>搜索<input type="search" id="patch-search" :value="query" placeholder="英雄、装备或系统" autocomplete="off" /></label>
    <button type="button" class="btn small" data-action="link" :data-url="selected.sourceURL">
-    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m10 13 4-4m-6 7-2 2a4 4 0 0 1-6-6l4-4a4 4 0 0 1 6 0m4 0 2-2a4 4 0 0 1 6 6l-4 4a4 4 0 0 1-6 0" transform="translate(1 -1)"/></svg>官方版本说明
+    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m10 13 4-4m-6 7-2 2a4 4 0 0 1-6-6l4-4a4 4 0 0 1 6 0m4 0 2-2a4 4 0 0 1 6 6l-4 4a4 4 0 0 1-6 0" transform="translate(1 -1)"/></svg>官方完整说明
    </button>
   </div>
-  <p class="patch-meta">游戏资料版本 {{ selected.patch }} · 官方公告 {{ selected.officialPatch || selected.patch }} · 发布于 {{ formatDate(selected.publishedAt) }} · 共 {{ heroes.length }} 位英雄、{{ items.length }} 件装备、{{ systems.length }} 项系统记录</p>
+  <p class="ranking-meta">Riot {{ selected.officialPatch }} · {{ formatDate(selected.publishedAt) }} · 召唤师峡谷 · 已收录最近{{ patches.length }}版{{ selected.format === 'official-text' ? ' · 官方英文原文' : '' }}</p>
+  <p v-if="data?.patchNotes?.unavailable" class="callout warning">本轮官方改动检查未完成，保留上次已收录的真实记录。</p>
+  <p v-for="(note, idx) in (selected.regionalNotes || [])" :key="'rn-' + selected.patch + '-' + idx" class="callout">
+   国服官方补充：{{ note.text }}
+   <button type="button" class="btn small" data-action="link" :data-url="note.sourceURL">
+    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m10 13 4-4m-6 7-2 2a4 4 0 0 1-6-6l4-4a4 4 0 0 1 6 0m4 0 2-2a4 4 0 0 1 6 6l-4 4a4 4 0 0 1-6 0" transform="translate(1 -1)"/></svg>国服公告
+   </button>
+  </p>
+  <p v-if="patches[0] && patches[0].patch !== data?.patch" class="callout warning">当前游戏资料为{{ data?.patch }}，改动记录最近收录至{{ patches[0].patch }}；尚未收录后续版本。</p>
 
   <template v-if="heroes.length">
    <h2 class="patch-section-heading">英雄 · {{ heroes.length }}</h2>
    <details v-for="entry in heroes" :key="entry.key" class="patch-entry">
     <summary>
-     <img v-if="entry.portrait" class="portrait sm" :src="entry.portrait.src" :data-fallback="entry.portrait.fallback" :alt="entry.portrait.alt" decoding="async" loading="lazy" />
-     <div v-else class="empty-portrait">+</div>
-     <h3>{{ entry.name }}</h3>
+     <img v-if="entry.portrait" class="portrait" :src="entry.portrait.src" :data-fallback="entry.portrait.fallback || undefined" :alt="entry.portrait.alt" decoding="async" loading="lazy" />
+     <h3>
+      <button v-if="entry.heroId" type="button" class="patch-hero-link" data-action="reference-hero" :data-id="entry.heroId" data-tab="changes">{{ entry.name }}</button>
+      <template v-else>{{ entry.name }}</template>
+     </h3>
      <span :class="['patch-direction', entry.row.direction]">{{ directionLabel(entry.row.direction) }}</span>
      <span class="patch-count">{{ (entry.row.changes || []).length }} 项</span>
-     <button v-if="entry.heroId" type="button" class="btn quiet small" data-action="reference-hero" :data-id="entry.heroId">图鉴</button>
     </summary>
     <template v-if="entry.isOfficialText">
-     <p v-for="(note, idx) in (entry.row.regionalNotes || [])" :key="'rn-' + idx" class="callout">
+     <p v-for="(note, idx) in (entry.row.regionalNotes || [])" :key="'hrn-' + idx" class="callout">
       国服官方补充：{{ note.text }}
       <button type="button" class="btn small" data-action="link" :data-url="note.sourceURL">
        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m10 13 4-4m-6 7-2 2a4 4 0 0 1-6-6l4-4a4 4 0 0 1 6 0m4 0 2-2a4 4 0 0 1 6 6l-4 4a4 4 0 0 1-6 0" transform="translate(1 -1)"/></svg>国服公告
