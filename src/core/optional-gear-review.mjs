@@ -93,7 +93,7 @@ export function publicOptionalGearReviews(base,merged,personal={}){
  const hasPersonalRunes=!!(personalRunes&&Object.keys(personalRunes).length);
  const personalSkillScopes=personal.skillPlans?.length?new Set(personal.skillPlans.map(v=>`${v.champion}\0${v.role}\0${v.loadoutId}`)):null;
  const mergedById=new Map();
- for(const list of [merged.duos||[],merged.trios||[]])for(let i=0;i<list.length;i++)mergedById.set(list[i].id,list[i]);
+ for(const list of [merged.duos||[],merged.trios||[]])for(let i=0;i<list.length;i++)if(!mergedById.has(list[i].id))mergedById.set(list[i].id,list[i]);
  const baseIndex=createCatalogRevisionIndex(base),mergedIndex=merged===base?baseIndex:createCatalogRevisionIndex(merged);
  for(const list of [base.duos||[],base.trios||[]]){
   for(let i=0;i<list.length;i++){

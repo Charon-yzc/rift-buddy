@@ -1,5 +1,4 @@
 import {validHexAugmentStats} from './hex-pool-evidence.mjs';
-import {reuseUnchangedData} from './content-fingerprint.mjs';
 
 export const HEX_RANKINGS_RARITIES = Object.freeze(['Prismatic', 'Gold', 'Silver']);
 
@@ -16,8 +15,6 @@ const CHAMPION_ROW_KEYS = ['champion', 'sampleGames', 'winRate', 'confidence', '
 const TOP_AUGMENT_KEYS = ['id', 'rarity', 'winRate', 'delta', 'pickRate', 'games'];
 const AUGMENT_ROW_KEYS = ['id', 'totalGames', 'heroCount', 'winRate', 'avgDelta', 'avgPickRate', 'confidence', 'topChampions'];
 const TOP_CHAMPION_KEYS = ['champion', 'winRate', 'delta', 'games'];
-const signedRankingCache = new WeakMap();
-const derivedRankingCache = new WeakMap();
 
 const round = value => Math.round(value * 100) / 100 || 0;
 const percent = value => round(Math.max(0, Math.min(100, value)));
@@ -203,89 +200,12 @@ export function validateHexRankings(payload, game) {
   return payload;
 }
 
-function sameCatalogMeta(entry, data) {
-  const champs = data.champions, augs = data.augments;
-  if (!Array.isArray(champs) || !Array.isArray(augs)) return false;
-  if (entry.champIds.length !== champs.length || entry.augIds.length !== augs.length) return false;
-  for (let i = 0; i < champs.length; i++) if (entry.champIds[i] !== champs[i]?.id) return false;
-  for (let i = 0; i < augs.length; i++) if (entry.augIds[i] !== augs[i]?.id || entry.augRarities[i] !== augs[i]?.rarity) return false;
-  return true;
-}
-
 export function deriveLocalHexRankings(data) {
   if (!data) return null;
-  if (data.hexRankings?.patch === data.patch) {
-    const rankings = data.hexRankings;
-    const cached = signedRankingCache.get(rankings);
-    if (
-      cached &&
-      cached.patch === data.patch &&
-      cached.sequence === rankings.sequence &&
-      cached.publishedAt === rankings.publishedAt &&
-      cached.champions === rankings.champions &&
-      cached.champLen === rankings.champions?.length &&
-      cached.augments === rankings.augments &&
-      cached.combos === rankings.combos &&
-      cached.comboLen === rankings.combos?.length &&
-      sameCatalogMeta(cached, data)
-    ) {
-      return cached.result;
-    }
-    const result = validateHexRankings(rankings, data);
-    if (Array.isArray(data.champions) && Array.isArray(data.augments)) {
-      signedRankingCache.set(rankings, {
-        patch: data.patch,
-        sequence: rankings.sequence,
-        publishedAt: rankings.publishedAt,
-        champions: rankings.champions,
-        champLen: rankings.champions?.length,
-        augments: rankings.augments,
-        combos: rankings.combos,
-        comboLen: rankings.combos?.length,
-        champIds: data.champions.map(c => c?.id),
-        augIds: data.augments.map(a => a?.id),
-        augRarities: data.augments.map(a => a?.rarity),
-        result,
-      });
-    }
-    return result;
-  }
+  if (data.hexRankings?.patch === data.patch) return validateHexRankings(data.hexRankings, data);
   const publishedAt = data.checkedAt || data.fetchedAt;
-  if (!data.hexBuilds || !validTimestamp(publishedAt)) return null;
   const hexBuilds = data.hexBuilds;
-  const cached = derivedRankingCache.get(hexBuilds);
-  if (
-    cached &&
-    cached.patch === data.patch &&
-    cached.publishedAt === publishedAt &&
-    sameCatalogMeta(cached, data) &&
-    cached.statsRefs.every((ref, i) => {
-      const heroId = cached.champIds[i];
-      const cur = hexBuilds[heroId]?.augmentStats ?? null;
-      return cur === ref && (cur === null || (cur.patch === cached.statsPatches[i] && cur.rows === cached.rowsRefs[i] && cur.rows?.length === cached.rowsLens[i] && cur.combos === cached.combosRefs[i] && (cur.combos?.length ?? 0) === cached.combosLens[i]));
-    })
-  ) {
-    return cached.result;
-  }
+  if (!hexBuilds || typeof hexBuilds !== 'object' || !validTimestamp(publishedAt)) return null;
   const payload = buildHexRankings({game: data, hexBuilds, publishedAt});
-  const result = payload && {...validateHexRankings(payload, data), localDerived: true};
-  if (Array.isArray(data.champions) && Array.isArray(data.augments)) {
-    const champIds = data.champions.map(c => c?.id);
-    const statsRefs = champIds.map(id => hexBuilds[id]?.augmentStats ?? null);
-    derivedRankingCache.set(hexBuilds, {
-      patch: data.patch,
-      publishedAt,
-      champIds,
-      augIds: data.augments.map(a => a?.id),
-      augRarities: data.augments.map(a => a?.rarity),
-      statsRefs,
-      statsPatches: statsRefs.map(s => s?.patch),
-      rowsRefs: statsRefs.map(s => s?.rows),
-      rowsLens: statsRefs.map(s => s?.rows?.length),
-      combosRefs: statsRefs.map(s => s?.combos),
-      combosLens: statsRefs.map(s => s?.combos?.length ?? 0),
-      result,
-    });
-  }
-  return result;
+  return payload && {...validateHexRankings(payload, data), localDerived: true};
 }

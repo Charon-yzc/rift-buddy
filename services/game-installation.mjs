@@ -1,15 +1,22 @@
 import path from 'node:path';
 
-const shortSegmentPattern=/~[0-9A-Za-z]+(?:\.[^.\\/]+)?$/;
+function isShortSegment(segment){
+ const dot=segment.indexOf('.');
+ const stem=dot===-1?segment:segment.slice(0,dot);
+ const ext=dot===-1?'':segment.slice(dot+1);
+ if(stem.length<3||stem.length>8||ext.length>3||ext.includes('.'))return false;
+ return /^[^.\\/\s]{1,6}~[1-9]\d*$/.test(stem)&&(!ext||/^[^.\\/\s]{1,3}$/.test(ext));
+}
 
 export const samePath=(a,b,pathOps=path)=>pathOps.resolve(a).toLowerCase()===pathOps.resolve(b).toLowerCase();
 
+function nonZeroStatId(value){
+ return (typeof value==='number'&&Number.isFinite(value)&&value!==0)||(typeof value==='bigint'&&value!==0n);
+}
+
 function sameInode(a,b){
- const hasDev=typeof a?.dev==='number'&&typeof b?.dev==='number'&&(a.dev!==0||b.dev!==0);
- const hasIno=typeof a?.ino==='number'&&typeof b?.ino==='number'&&(a.ino!==0||b.ino!==0);
- if(hasDev&&a.dev!==b.dev)return false;
- if(hasIno&&a.ino!==b.ino)return false;
- return true;
+ if(!nonZeroStatId(a?.dev)||!nonZeroStatId(b?.dev)||!nonZeroStatId(a?.ino)||!nonZeroStatId(b?.ino))return false;
+ return a.dev===b.dev&&a.ino===b.ino;
 }
 
 // Windows 8.3 short names (e.g. RUNNER~1 or PROGRA~1) expand to
@@ -28,7 +35,7 @@ async function isSameLocalShortPath(absolute,real,io,pathOps){
   absCurrent=pathOps.join(absCurrent,absParts[i]);
   realCurrent=pathOps.join(realCurrent,realParts[i]);
   if(absParts[i].toLowerCase()===realParts[i].toLowerCase())continue;
-  if(!shortSegmentPattern.test(absParts[i]))return false;
+  if(!isShortSegment(absParts[i]))return false;
   sawShort=true;
   if(!samePath(await io.realpath(absCurrent),realCurrent,pathOps))return false;
   const absStat=await io.lstat(absCurrent);

@@ -68,10 +68,10 @@ export function createPublicResolver({lookup=dns.lookup,dohRequest=lookup===dns.
  const cache=new Map();let flights=0;
  return async(host,{timeout=15000,signal,deniedMessage='更新地址不能指向本机、内网或保留地址',timeoutMessage='解析更新地址超时'}={})=>{
   if(signal?.aborted)throw cancelled();
-  if(flights>=MAX_FLIGHTS)throw Error('正在解析其他更新地址，请稍后重试');
+  if(flights>=MAX_FLIGHTS)throw Object.assign(Error('正在解析其他更新地址，请稍后重试'),{transient:true});
   flights++;const controller=new AbortController(),onAbort=()=>controller.abort(cancelled());
   signal?.addEventListener('abort',onAbort,{once:true});
-  const timer=setTimeout(()=>controller.abort(Error(timeoutMessage)),Math.max(1,Math.min(timeout,15000)));timer.unref?.();
+  const timer=setTimeout(()=>controller.abort(Object.assign(Error(timeoutMessage),{transient:true,code:'ETIMEDOUT'})),Math.max(1,Math.min(timeout,15000)));timer.unref?.();
   let rejectAbort;const aborted=new Promise((_,reject)=>{rejectAbort=()=>reject(controller.signal.reason);controller.signal.addEventListener('abort',rejectAbort,{once:true});});
   try{
    const work=async()=>{
@@ -97,7 +97,9 @@ export function createPublicResolver({lookup=dns.lookup,dohRequest=lookup===dns.
       lastError=error;
      }
     }
-    throw Error('代理 DNS 未能解析有效公网更新地址，请稍后重试',{cause:invalidAnswer||lastError});
+    const dohError=Error('代理 DNS 未能解析有效公网更新地址，请稍后重试',{cause:invalidAnswer||lastError});
+    if(!invalidAnswer)dohError.transient=true;
+    throw dohError;
    };
    return await Promise.race([work(),aborted]);
   }finally{clearTimeout(timer);signal?.removeEventListener('abort',onAbort);controller.signal.removeEventListener('abort',rejectAbort);flights--;}

@@ -443,7 +443,7 @@ function createRoomCoordinator({
      throw Error('采用的候选或本人分路已变化，请重新选择');
     }
    }
-   const publicShare = roomPublicShare || snapshot.members.find(m => m.self)?.share || {lineup: [], pick: null, mode: 'rift'};
+   const {ballot: _b, championUsage: _u, ...publicShare} = roomPublicShare || snapshot.members.find(m => m.self)?.share || {lineup: [], pick: null, mode: 'rift'};
    const result = (getRoomUsagePublisher?.() || roomService).publish({...publicShare, ballot});
    roomBallot = ballot;
    return decorateRoom(result);

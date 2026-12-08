@@ -5,16 +5,51 @@ const treeIndexes=new WeakMap();
 function getTreeIndex(trees){
  if(!Array.isArray(trees))return null;
  let cached=treeIndexes.get(trees);
- if(cached&&cached.length===trees.length&&trees.every((t,i)=>t===cached.refs[i]))return cached.map;
+ if(cached&&cached.length===trees.length){
+  let same=true,runeCursor=0;
+  for(let i=0;i<trees.length&&same;i++){
+   const t=trees[i];
+   if(t!==cached.refs[i]||t?.id!==cached.treeIds[i]||t?.slots!==cached.slotRefs[i]){same=false;break;}
+   const slots=Array.isArray(t?.slots)?t.slots:[];
+   if(slots.length!==cached.slotLens[i]){same=false;break;}
+   for(let s=0;s<slots.length;s++){
+    const rawRunes=slots[s]?.runes;
+    const runes=Array.isArray(rawRunes)?rawRunes:[];
+    if(rawRunes!==cached.runeArrayRefs[cached.slotOffset[i]+s]||runes.length!==cached.runeArrayLens[cached.slotOffset[i]+s]){same=false;break;}
+    for(let r=0;r<runes.length;r++){
+     if(runes[r]?.id!==cached.runeIds[runeCursor]){same=false;break;}
+     runeCursor++;
+    }
+    if(!same)break;
+   }
+  }
+  if(same&&runeCursor===cached.runeIds.length)return cached.map;
+ }
  const map=new Map();
- for(const tree of trees){
-  if(!tree||!Array.isArray(tree.slots))continue;
-  const slotSets=tree.slots.map(s=>new Set(Array.isArray(s?.runes)?s.runes.map(r=>r?.id):[]));
+ const refs=[],treeIds=[],slotRefs=[],slotLens=[],slotOffset=[],runeArrayRefs=[],runeArrayLens=[],runeIds=[];
+ for(let i=0;i<trees.length;i++){
+  const tree=trees[i];
+  refs.push(tree);treeIds.push(tree?.id);slotRefs.push(tree?.slots);slotOffset.push(runeArrayRefs.length);
+  if(!tree||!Array.isArray(tree.slots)){slotLens.push(0);continue;}
+  slotLens.push(tree.slots.length);
+  const slotSets=[];
+  for(let s=0;s<tree.slots.length;s++){
+   const rawRunes=tree.slots[s]?.runes;
+   const runes=Array.isArray(rawRunes)?rawRunes:[];
+   runeArrayRefs.push(rawRunes);runeArrayLens.push(runes.length);
+   const set=new Set();
+   for(let r=0;r<runes.length;r++){
+    const id=runes[r]?.id;
+    runeIds.push(id);
+    set.add(id);
+   }
+   slotSets.push(set);
+  }
   const firstSlotOf=new Map();
-  for(let i=0;i<slotSets.length;i++)for(const id of slotSets[i])if(!firstSlotOf.has(id))firstSlotOf.set(id,i);
+  for(let s=0;s<slotSets.length;s++)for(const id of slotSets[s])if(!firstSlotOf.has(id))firstSlotOf.set(id,s);
   map.set(tree.id,{slotSets,firstSlotOf});
  }
- treeIndexes.set(trees,{length:trees.length,refs:trees.slice(),map});
+ treeIndexes.set(trees,{length:trees.length,refs,treeIds,slotRefs,slotLens,slotOffset,runeArrayRefs,runeArrayLens,runeIds,map});
  return map;
 }
 

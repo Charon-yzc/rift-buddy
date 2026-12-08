@@ -209,7 +209,9 @@ module.exports = function createPostgameWindow({root, onOpenHistory, onDismiss =
 
   guard('postgame-bootstrap', reportForRenderer);
   guard('postgame-reset', () => {
+    cancelLatePublish();
     currentReport = null;
+    projectedCache = null;
     return true;
   });
   guard('postgame-close', () => {

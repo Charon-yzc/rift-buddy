@@ -311,7 +311,7 @@ export function createGuideModel(data,value,live=null,current=null){
 export function currentPlayerSelection(session,champions,slots=[]){
  if(!session||!Number.isInteger(session.localPlayerCellId))return null;
  const player=session.myTeam?.find(p=>p.cellId===session.localPlayerCellId);
- const champion=championByKey(champions,player?.championId);if(!champion)return null;
+ const champion=champions.find(c=>c.key===player?.championId);if(!champion)return null;
  const assigned=CLIENT_POSITION_ROLES[String(player.assignedPosition||'').toUpperCase()];
  const manual=slots.find(s=>s.champion===champion.id&&(s.manualPosition||!s.automaticPosition&&!Number.isInteger(s.clientCellId)));
  const bound=slots.find(s=>s.champion===champion.id&&s.clientCellId===session.localPlayerCellId);

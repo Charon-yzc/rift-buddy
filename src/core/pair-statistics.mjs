@@ -179,8 +179,12 @@ export function createPairStatisticsIndex(snapshot,champions,{source=DEFAULT_BUI
  }
  let subCache=pairIndexCache.get(snapshot);
  if(!subCache){subCache=new Map();pairIndexCache.set(snapshot,subCache);}
- const bucketKey=`${source.region}:${source.tier}:${patch??''}`;
+ const patchTag=patch===undefined?'\0u':patch===null?'\0n':String(patch);
+ const bucketKey=`${source.region}:${source.tier}:${patchTag}`;
  let wm=subCache.get(bucketKey);
- if(!wm){wm=new WeakMap();subCache.set(bucketKey,wm);}
+ if(!wm){
+  if(subCache.size>=64)subCache.clear();
+  wm=new WeakMap();subCache.set(bucketKey,wm);
+ }
  return reuseUnchangedData(wm,snapshot,{snapshot,champKeys},()=>buildPairStatisticsIndexUncached(snapshot,champions,source,patch));
 }

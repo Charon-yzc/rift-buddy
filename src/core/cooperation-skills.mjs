@@ -204,7 +204,7 @@ export function createSkillCooperation(byId,{isCurrent=()=>false,cacheLimit=Infi
  function coordination(members,edges){
   const leader=members.find(m=>m.champion===edges[0].a),ordered=[leader,...members.filter(m=>m!==leader)];
   const jobByKey=new Map();
-  const jobs=ordered.map((m,i)=>{const row={...m,job:i?`等${name(leader.champion)}实际控制成功，再${COOPERATION_SKILLS[m.champion][0]}`:`先确认所有人能跟到同一目标，${COOPERATION_SKILLS[m.champion][3]} ${COOPERATION_SKILLS[m.champion][2]}`};jobByKey.set(memberKey(row),row);return row;});
+  const jobs=ordered.map((m,i)=>{const row={...m,job:i?`等${name(leader.champion)}实际控制成功，再${COOPERATION_SKILLS[m.champion][0]}`:`先确认所有人能跟到同一目标，${COOPERATION_SKILLS[m.champion][3]} ${COOPERATION_SKILLS[m.champion][2]}`};const mk=memberKey(row);if(!jobByKey.has(mk))jobByKey.set(mk,row);return row;});
   return {memberJobs:members.map(m=>jobByKey.get(memberKey(m))),relaySteps:jobs.map(m=>name(m.champion)+'：'+m.job),
    opening:members.map(m=>`${name(m.champion)}${m.role==='jungle'?'先保安全营地，报告抓人路线；':m.role==='support'?'围绕搭档经验与安全补刀，游走前说明去向；':'先处理自己的兵线与回撤路线；'}`).join('')+'先约好同一目标与跟进距离，关键技能未学会、未就绪或成员赶不到就先发育。',
    economy:(members.some(m=>['top','mid','bottom'].includes(m.role))?members.filter(m=>['top','mid','bottom'].includes(m.role)).map(m=>name(m.champion)).join('、')+'保留各自兵线经济；':'')+(members.some(m=>m.role==='jungle')?'打野保留安全营地，不空等抓人。':'')+'转资源先报清线与到位时间，失败就各回兵线或营地，不为补损失连续追击。'};

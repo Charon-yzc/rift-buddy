@@ -239,6 +239,7 @@ function buildCurrentPairMap(data, filterHeroes = null) {
   const statistics = data.pairStatistics;
   const snapshots = statistics?.snapshots ?? (Array.isArray(statistics) ? [{ entries: statistics }] : [statistics]);
   const matching = new Map();
+  let ordinal = 0;
 
   function collect(row, members, snapshot, entry = row) {
     const [left, right] = members;
@@ -255,12 +256,15 @@ function buildCurrentPairMap(data, filterHeroes = null) {
     const fetchedAt = entry.fetchedAt ?? null;
     const previous = matching.get(key);
     // Directional observations can overlap. Use a single current observation per champion pair.
-    if (previous && (previous.games > games || (previous.games === games && (previous.fetchedAt ?? '') >= (fetchedAt ?? '')))) return;
+    if (previous && (previous.row.games > games || (previous.row.games === games && (previous.row.fetchedAt ?? '') >= (fetchedAt ?? '')))) return;
     matching.set(key, {
-      members: pair, games, winRate, patch, current: true,
-      wins: Number.isSafeInteger(wins) && wins >= 0 && wins <= games ? wins : null,
-      source: snapshot.source ?? null, region: snapshot.region ?? null, tier: snapshot.tier ?? null,
-      sourceUrl: entry.sourceUrl ?? null, fetchedAt,
+      order: previous ? previous.order : ordinal++,
+      row: {
+        members: pair, games, winRate, patch, current: true,
+        wins: Number.isSafeInteger(wins) && wins >= 0 && wins <= games ? wins : null,
+        source: snapshot.source ?? null, region: snapshot.region ?? null, tier: snapshot.tier ?? null,
+        sourceUrl: entry.sourceUrl ?? null, fetchedAt,
+      },
     });
   }
 
@@ -281,22 +285,28 @@ function buildCurrentPairMap(data, filterHeroes = null) {
   return matching;
 }
 
+function clonePairStat(row) {
+  return { ...row, members: row.members.map(m => ({ ...m })) };
+}
+
 function currentPairStats(heroes, data, preindexed = null) {
   if (heroes.length < 2) return null;
   if (preindexed) {
-    const out = [];
+    const hits = [];
     for (let i = 0; i < heroes.length; i++) {
       for (let j = i + 1; j < heroes.length; j++) {
         const a = heroes[i], b = heroes[j];
         if (!a || !b || a === b) continue;
         const hit = preindexed.get(a < b ? `${a}:${b}` : `${b}:${a}`);
-        if (hit) out.push(hit);
+        if (hit) hits.push(hit);
       }
     }
-    return out.length ? out : null;
+    if (!hits.length) return null;
+    if (hits.length > 1) hits.sort((a, b) => a.order - b.order);
+    return hits.map(hit => clonePairStat(hit.row));
   }
   const matching = buildCurrentPairMap(data, new Set(heroes));
-  return matching.size ? [...matching.values()] : null;
+  return matching.size ? [...matching.values()].map(hit => hit.row) : null;
 }
 
 const pairWarning = stats => list(stats).some(pair => pair.games >= 100 && pair.winRate < 47);

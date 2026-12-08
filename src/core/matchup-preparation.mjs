@@ -104,18 +104,9 @@ function coreSelection(data,selection,core,index){
  return {selection:{...next,runeId:b.selectedRuneId,skillId:b.selectedSkillId||undefined},build:b};
 }
 
-const prepCaches=new WeakMap();
 export function matchupPreparation({data,selection,enemyIds=[],targetId='',publicContext='',build=null}={}){
  const enemy=publicMatchupOpponent(data,enemyIds,targetId),champion=championById(data?.champions,selection?.id);
  if(!enemy||!champion||selection.mode!=='rift')return null;
- let cache=Array.isArray(data?.champions)?prepCaches.get(data.champions):null;
- const deps=[data.version,data.patch,data.items,data.runes,data.builds,data.buildSources,JSON.stringify(normalizeBuildSource(data.buildSource))];
- if(!cache||deps.some((v,i)=>v!==cache.deps[i])){
-  cache={deps,entries:new Map()};
-  if(Array.isArray(data?.champions))prepCaches.set(data.champions,cache);
- }
- const cacheKey=build?JSON.stringify([selection,enemyIds,targetId,publicContext,build.selectedRuneId,build.selectedCoreId,build.loadoutId,build.items?.map(i=>i.id),build.runePage?.selectedPerkIds]):null;
- if(cacheKey&&cache.entries.has(cacheKey))return cache.entries.get(cacheKey);
  const b=build||getBuild(champion,selection.role,data,selection),tags=enemyPressures(enemy),mechanism=matchupPlan({data,champion,role:selection.role,enemyId:enemy.id});
  const candidate=selectedOpponentBuild(data,champion.id,selection.role,enemy.id),scoped=validReferenceForUse(candidate,champion,selection.role,data,{allowOlder:true,opponent:enemy.id})?candidate:null;
  const choiceSelection=scoped?{...selection,sourceOpponent:enemy.id,variant:'default',loadoutId:'default'}:{...selection};
@@ -141,7 +132,6 @@ export function matchupPreparation({data,selection,enemyIds=[],targetId='',publi
  const result={context,sourceScoped:!!scoped,sourceFilter:normalizeBuildSource(data.buildSource),sourcePatch:scoped?.patch,enemy:{id:enemy.id,name:enemy.name},champion:{id:champion.id,name:champion.name},role:selection.role,current:{page:b.runePage,runeName:b.selectedRune?.name,coreId:b.selectedCoreId,loadoutId:b.loadoutId,items:b.items.filter(item=>!item.tags?.includes("Boots")).slice(0,3),triggers:b.runePage?triggerNotes(b.runePage,data):[]},runes,cores,skills,
   patch:MATCHUP_PREPARATION_PATCH,reviewedAt:MATCHUP_PREPARATION_REVIEWED_AT,stale:data.patch!==MATCHUP_PREPARATION_PATCH,sourceUrl:base?.reference?.sourceUrl||null,
   sourceNote:scoped?`OP.GG 对 ${enemy.name} 的条件统计；每套完整符文、核心与加点各有自己的样本。用途和代价仍按机制整理，不代表统计最优、联合配置胜率或三人组合胜率，也不推断敌方实际分路。`:'取舍按英雄、装备和符文机制整理；完整页与核心取自当前英雄位置的数据。来源样本不是针对所选对手的样本，也不是符文与核心联合胜率。',sourceUrls:[`https://ddragon.leagueoflegends.com/cdn/${encodeURIComponent(data.version)}/data/zh_CN/champion/${enemy.id}.json`,`https://ddragon.leagueoflegends.com/cdn/${encodeURIComponent(data.version)}/data/zh_CN/runesReforged.json`,`https://ddragon.leagueoflegends.com/cdn/${encodeURIComponent(data.version)}/data/zh_CN/item.json`]};
- if(cacheKey){if(cache.entries.size>=16)cache.entries.delete(cache.entries.keys().next().value);cache.entries.set(cacheKey,result);}
  return result;
 }
 

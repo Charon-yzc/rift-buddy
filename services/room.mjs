@@ -160,10 +160,11 @@ export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>
   guests.clear();ownShare=null;ownMemberId=null;ballots=false;multiVotes=false;adoptions=false;packedStates=false;championUsage=false;warning='';room=null;pin=null;port=null;mode='idle';transport=null;relayUrl=null;relayLink='idle';relayPinHash=null;relayActiveNick=nick;relayRenamed=false;relayFailures=0;relayStopped=false;
  }
 
+ const isPackedEncoded=line=>typeof line==='string'&&line.startsWith('{"kind":"state","v":1,"encoding":');
  function broadcast(frame,except,encodedLine){
   const line=encodedLine??encodeFrame(frame);
   if(!line)return;
-  const packed=Buffer.byteLength(line)>MAX_FRAME;
+  const packed=isPackedEncoded(line);
   for(const [socket,guest] of guests)if(typeof socket!=='string'&&socket!==except&&(!packed||guest.packedStates))sendLine(socket,line);
  }
 
@@ -773,7 +774,7 @@ export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>
    }
    throw Error('当前中继或房主版本只支持单选投票，请更新后重新连接');
   }
-  const isPacked=Buffer.byteLength(encoded)>MAX_FRAME;
+  const isPacked=isPackedEncoded(encoded);
   if(!packedStates&&isPacked)throw Error('当前房间版本不支持完整五人方案，请更新中继或房主后重新连接');
   if(isPacked&&[...guests.values()].some(g=>!g.packedStates))throw Error('有队友版本较旧，完整多人方案需要队友更新助手后再同步');
   if(mode==='host')broadcast(clean,undefined,encoded);

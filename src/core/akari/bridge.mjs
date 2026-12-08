@@ -405,13 +405,11 @@ export function analyzeAkariHistory(games,{timelines={}}={}){
     for(const key of Object.keys(single.summary))if(row.metrics[key]===false)single.summary[key]=null;
     gateScore(single.akariScore,row.metrics);gateTimeline(single,row);
   }
-  const detailed=[];
   const timelineAvailabilities={};
   let missingEarlyDeaths=false;
   for(let i=0;i<rows.length;i++){
     const row=rows[i];
     if(!row.timeline)continue;
-    detailed.push(row);
     timelineAvailabilities[row.game.id]=row.timeline.availability;
     if(!row.timeline.availability.earlyDeaths)missingEarlyDeaths=true;
   }

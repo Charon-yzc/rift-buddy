@@ -48,6 +48,7 @@ export function selectedBuildReference(data,champion,role){
  const visit=source=>{
   if(!source)return;
   for(const k in source){
+   if(!Object.hasOwn(source,k))continue;
    const ref=source[k];
    if(!ref||ref.champion!==champion||ref.role!==role||ref.scope!==undefined||ref.opponent!==undefined||!sameBuildSource(ref,selected))continue;
    const order=patchOrder(ref.patch,data.patch);

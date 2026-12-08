@@ -114,7 +114,7 @@ function connectionQuality(members,graph,details){
    const idA=ids[i],mA=members[i];
    for(let j=i+1;j<n;j++){
     const idB=ids[j];
-    const pairKey=idA<16384&&idB<16384?((idA<<14)|idB):(idA*65536+idB);
+    const pairKey=idA<16384&&idB<16384?((idA<<14)|idB):`${idA}|${idB}`;
     const link=relationship(mA,members[j],graph,false,pairKey);
     const q=link.quality;
     matrix[i*n+j]=q;matrix[j*n+i]=q;

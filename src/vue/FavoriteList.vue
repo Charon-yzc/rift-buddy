@@ -81,12 +81,14 @@ function favoriteRowKeys(favorites){
 }
 function cachedFavoriteSummary(data,f,index){
  const cached=summaryCache.get(f);
- if(cached&&cached.version===data?.version&&cached.patch===data?.patch&&cached.champions===data?.champions&&cached.items===data?.items&&cached.runes===data?.runes&&cached.augments===data?.augments&&cached.builds===data?.builds&&cached.hexBuilds===data?.hexBuilds&&cached.catalog===data?.catalog&&cached.catalogStatus===data?.catalogInfo?.status&&cached.imageOverrides===data?.imageOverrides&&cached.index===index){
+ if(cached&&cached.version===data?.version&&cached.patch===data?.patch&&cached.champions===data?.champions&&cached.items===data?.items&&cached.runes===data?.runes&&cached.spells===data?.spells&&cached.augments===data?.augments&&cached.augmentError===data?.augmentError&&cached.augmentVersion===data?.augmentVersion&&cached.augmentDescriptions===data?.sources?.augmentDescriptions&&cached.builds===data?.builds&&cached.buildSource===data?.buildSource&&cached.buildSources===data?.buildSources&&cached.opponentBuildSources===data?.opponentBuildSources&&cached.hexBuilds===data?.hexBuilds&&cached.catalog===data?.catalog&&cached.catalogStatus===data?.catalogInfo?.status&&cached.loadoutStatus===data?.catalogInfo?.loadoutStatus&&cached.imageOverrides===data?.imageOverrides&&cached.index===index){
   return cached;
  }
  const entry={
-  version:data?.version,patch:data?.patch,champions:data?.champions,items:data?.items,runes:data?.runes,augments:data?.augments,
-  builds:data?.builds,hexBuilds:data?.hexBuilds,catalog:data?.catalog,catalogStatus:data?.catalogInfo?.status,imageOverrides:data?.imageOverrides,index,
+  version:data?.version,patch:data?.patch,champions:data?.champions,items:data?.items,runes:data?.runes,spells:data?.spells,augments:data?.augments,
+  augmentError:data?.augmentError,augmentVersion:data?.augmentVersion,augmentDescriptions:data?.sources?.augmentDescriptions,
+  builds:data?.builds,buildSource:data?.buildSource,buildSources:data?.buildSources,opponentBuildSources:data?.opponentBuildSources,hexBuilds:data?.hexBuilds,
+  catalog:data?.catalog,catalogStatus:data?.catalogInfo?.status,loadoutStatus:data?.catalogInfo?.loadoutStatus,imageOverrides:data?.imageOverrides,index,
   buildSummary:f.type==='build'?favoriteBuildSummary(data,f):'',
   teamSummary:f.type==='team'?favoriteTeamSummary(data,f,index,{includeConfigurations:false}):'',
  };

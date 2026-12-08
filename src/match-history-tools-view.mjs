@@ -79,7 +79,8 @@ function challengesView(value,streamer){
 // for advancedHistoryFilters in private mode; keep the normal private tab for
 // game/player buttons, whose data-puuid is still needed by explicit actions.
 export function privateHistoryFilterTab(tab){
- const safe=privateHistoryState({streamer:true,tabs:[tab]}).tabs[0];
+ const session=getHistoryPrivacySession({streamer:true,tabs:[tab]},{cacheSession:false});
+ const safe=cleanTabWithSession(tab,session,session.createRunCleaner());
  const game=value=>value?{...value,self:value.self?{...value.self,puuid:''}:null,participants:(value.participants||[]).map(player=>({...player,puuid:''}))}:value;
  return {...safe,privacyMasked:true,page:safe.page?{...safe.page,player:safe.page.player?{...safe.page.player,puuid:''}:null,games:(safe.page.games||[]).map(game)}:null};
 }
@@ -167,8 +168,8 @@ function verifySameSpine(state,prev){
  return pPos===pLen&&rPos===rLen;
 }
 
-function getHistoryPrivacySession(state){
- if(lastSession&&verifySameSpine(state,lastSession))return lastSession;
+function getHistoryPrivacySession(state,{cacheSession=true}={}){
+ if(cacheSession&&lastSession&&verifySameSpine(state,lastSession))return lastSession;
  const identities=new Map(),labels=new Map(),playerSnap=[],ruleSnap=[];let index=0;
  const identity=(id,name)=>{
   const label=identities.get(id)||identities.get(name)||'玩家 '+(++index);
@@ -374,7 +375,7 @@ function getHistoryPrivacySession(state){
    return reuseUnchangedData(session.subtreeCache,node,node,()=>createRunCleaner()(node));
   },
  };
- lastSession=session;
+ if(cacheSession)lastSession=session;
  return session;
 }
 
@@ -392,7 +393,7 @@ function cleanTabWithSession(tab,session,runClean){
 }
 
 function privateHistoryToolbarTab(tab){
- const session=getHistoryPrivacySession({streamer:true,tabs:[tab]});
+ const session=getHistoryPrivacySession({streamer:true,tabs:[tab]},{cacheSession:false});
  const runClean=session.createRunCleaner();
  const toolbarSlice={
   filter:tab.filter,
@@ -419,7 +420,7 @@ export function privateHistoryTab(state,tabId=state?.current??state?.activeId){
 }
 
 export function privateHistoryGame(state,id,tabId=state?.current??state?.activeId){
- const rawTab=state?.tabs?.find(t=>t.id===tabId)||state?.tabs?.[0];
+ const rawTab=tabId!==undefined&&tabId!==null?state?.tabs?.find(t=>t.id===tabId):state?.tabs?.[0];
  if(!rawTab)return undefined;
  const key=String(id??''),num=Number(id);
  const rawGame=rawTab.details?.[id]?.game??rawTab.details?.[key]?.game??rawTab.page?.games?.find(g=>g?.id===num||String(g?.id??'')===key);

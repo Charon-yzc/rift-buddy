@@ -28,7 +28,9 @@ export function createCatalogRevisionIndex(catalog){
  const loadoutsById=new Map();
  for(let i=0;i<catalog.loadouts.length;i++){
   const l=catalog.loadouts[i];
-  if(l&&!loadoutsById.has(l.id))loadoutsById.set(l.id,{loadout:l,pos:i});
+  if(!l)continue;
+  if(loadoutsById.has(l.id))loadoutsById.set(l.id,null);
+  else loadoutsById.set(l.id,{loadout:l,pos:i});
  }
  const skillPlansByScope=new Map(),plans=catalog.skillPlans||[];
  for(let i=0;i<plans.length;i++){

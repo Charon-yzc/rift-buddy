@@ -31,9 +31,9 @@ export function hexAugmentAcquisition(data,augment){
  if(!current)return UNKNOWN_ACQ;
  if(augment.id===3176&&augment.key==='GoH_PentakillAug_Generic')return PLACEHOLDER_ACQ;
  const slot=skills.get(augment.id);
- if(slot&&augment.key==='GoH_PentakillAug_'+slot)return {kind:'headliner-skill',displayable:true,ordinaryOption:false,slot,note:`Pentakill 主秀的${slot}技能增强记录，来自开局或18级的技能增强，不作为普通三选一；本局绑定技能以游戏为准。`,sourceUrl:update};
+ if(slot&&augment.key==='GoH_PentakillAug_'+slot)return Object.freeze({kind:'headliner-skill',displayable:true,ordinaryOption:false,slot,note:`Pentakill 主秀的${slot}技能增强记录，来自开局或18级的技能增强，不作为普通三选一；本局绑定技能以游戏为准。`,sourceUrl:update});
  const row=unlocks.get(augment.id);
- if(row&&augment.key===row[0])return {...ORDINARY_ACQ,unlock:{band:row[1],fame:row[2],milestone:row[3],completion:'unknown'},note:`${row[1]}乐队轨道第${row[3]}个里程碑解锁；轨道开启需${row[2]}声望。完成状态未知，以客户端为准；与本局主秀分别核对。`,sourceUrl:missions};
+ if(row&&augment.key===row[0])return Object.freeze({...ORDINARY_ACQ,unlock:Object.freeze({band:row[1],fame:row[2],milestone:row[3],completion:'unknown'}),note:`${row[1]}乐队轨道第${row[3]}个里程碑解锁；轨道开启需${row[2]}声望。完成状态未知，以客户端为准；与本局主秀分别核对。`,sourceUrl:missions});
  return ORDINARY_ACQ;
 }
 
@@ -42,26 +42,34 @@ function getCachedCatalogViews(data){
  const current=isCurrentHexData(data);
  const readable=current||isReadableHexData(data);
  if(!readable||!Array.isArray(augments))return null;
- const disabledRef=data.hexDisabledAugments??null;
+ const augmentDesc=data.sources?.augmentDescriptions??null;
  const cached=catalogViewsCache.get(augments);
  if(
   cached&&
   cached.patch===data.patch&&
+  cached.version===data.version&&
+  cached.augmentError===data.augmentError&&
+  cached.augmentVersion===data.augmentVersion&&
+  cached.augmentDesc===augmentDesc&&
   cached.current===current&&
-  cached.disabledRef===disabledRef&&
-  cached.len===augments.length&&
-  cached.first===augments[0]&&
-  cached.last===augments[augments.length-1]
+  cached.len===augments.length
  ){
-  return cached;
+  let same=true;
+  for(let i=0;i<augments.length;i++){
+   const a=augments[i];
+   if(a!==cached.refs[i]||a?.id!==cached.ids[i]||a?.key!==cached.keys[i]||a?.catalogEnabled!==cached.enabled[i]){same=false;break;}
+  }
+  if(same)return cached;
  }
  const handbookEntriesAll=[],handbookAll=[],handbookEnabled=[],ordinaryAll=[],ordinaryEnabled=[],manualAll=[],manualEnabled=[];
+ const refs=new Array(augments.length),ids=new Array(augments.length),keys=new Array(augments.length),enabled=new Array(augments.length);
  for(let i=0;i<augments.length;i++){
   const a=augments[i];
+  refs[i]=a;ids[i]=a?.id;keys[i]=a?.key;enabled[i]=a?.catalogEnabled;
   const acq=hexAugmentAcquisition(data,a);
   if(!acq.displayable)continue;
   const isDisabled=hexCatalogDisabled(data,a);
-  handbookEntriesAll.push({augment:a,acquisition:acq,disabled:isDisabled});
+  handbookEntriesAll.push(Object.freeze({augment:a,acquisition:acq,disabled:isDisabled}));
   handbookAll.push(a);
   if(!isDisabled)handbookEnabled.push(a);
   if(acq.ordinaryOption){
@@ -75,11 +83,13 @@ function getCachedCatalogViews(data){
  }
  const entry={
   patch:data.patch,
+  version:data.version,
+  augmentError:data.augmentError,
+  augmentVersion:data.augmentVersion,
+  augmentDesc,
   current,
-  disabledRef,
   len:augments.length,
-  first:augments[0],
-  last:augments[augments.length-1],
+  refs,ids,keys,enabled,
   handbookEntriesAll,
   handbookAll,
   handbookEnabled,
@@ -139,4 +149,4 @@ export function hexFavoriteIsCurrent(data,favorite){
  return Array.isArray(favorite.augments)&&favorite.augments.length>0&&hexCurrentAugmentIds(data,favorite.augments).length===favorite.augments.length;
 }
 
-export const hexHandbookAugmentEntries=data=>getCachedCatalogViews(data)?.handbookEntriesAll||[];
+export const hexHandbookAugmentEntries=data=>getCachedCatalogViews(data)?.handbookEntriesAll.slice()||[];

@@ -608,6 +608,6 @@ function reuseData(cache, owner, data, calculate, uncacheableResult, arrayCheck)
 export function reuseUnchangedData(cache, owner, data, calculate, uncacheableResult = calculate) {
   return reuseData(cache, owner, data, calculate, uncacheableResult, ordinaryDataArray);
 }
-export function reuseUnchangedJSON(cache, owner, data, calculate) {
-  return reuseData(cache, owner, data, calculate, calculate, jsonDataArray);
+export function reuseUnchangedJSON(cache, owner, data, calculate, uncacheableResult = calculate) {
+  return reuseData(cache, owner, data, calculate, uncacheableResult, jsonDataArray);
 }

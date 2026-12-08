@@ -41,16 +41,22 @@ export async function payloadManifest(directory,currentVersion){
  }}
  await walk(directory);
  entries.sort((a,b)=>a.name.localeCompare(b.name,'en'));
- const files=new Array(entries.length);let next=0;
+ const files=new Array(entries.length);let next=0,firstError=null;
  await Promise.all(Array.from({length:Math.min(4,entries.length)},async()=>{
-  while(next<entries.length){
+  while(!firstError&&next<entries.length){
    const idx=next++,{name,file}=entries[idx];
-   const hash=crypto.createHash('sha256'),handle=await fs.open(file,'r');let bytes=0;
-   try{for await(const chunk of handle.createReadStream({highWaterMark:1024*1024})){bytes+=chunk.length;hash.update(chunk);}}
-   finally{await handle.close();}
-   files[idx]={name,bytes,sha256:hash.digest('hex')};
+   let handle=null;
+   try{
+    const hash=crypto.createHash('sha256');handle=await fs.open(file,'r');let bytes=0;
+    for await(const chunk of handle.createReadStream({highWaterMark:1024*1024})){if(firstError)break;bytes+=chunk.length;hash.update(chunk);}
+    if(!firstError)files[idx]={name,bytes,sha256:hash.digest('hex')};
+   }catch(error){
+    firstError??=error;
+    break;
+   }finally{if(handle)await handle.close().catch(()=>{});}
   }
  }));
+ if(firstError)throw firstError;
  return validateInstallManifest({schema:1,appId:'rift-buddy',version:currentVersion,files});
 }
 const BASE_DIR_PATTERN=/^v(\d+\.\d+\.\d+)$/;

@@ -89,7 +89,7 @@ function jsonLengthUpperBound(value,depth){
  return total;
 }
 function evaluatePayload(payload){
- if('toJSON' in Array.prototype||jsonLengthUpperBound(payload,0)>262144){
+ if('toJSON' in Array.prototype||'toJSON' in Object.prototype||jsonLengthUpperBound(payload,0)>262144){
   const json=JSON.stringify(payload);
   if(!json||json.length>262144)return null;
  }
@@ -128,8 +128,8 @@ export function mechanicSourceContentMatches(champion,patch,anchor,legacyFingerp
 // Collection, cache restoration and statistics refresh never create anchors.
 export function captureMechanicSourceAnchor(champion,patch,legacyFingerprint,{kind='explicit-review'}={}){
  const input=mechanicSourceInput(champion,patch);
- if(!input||!/^[a-f0-9]{16}$/.test(legacyFingerprint)||!['migration-anchor','explicit-review'].includes(kind))throw Error('角色机制检测锚点不完整');
+ if(!input||!/^[a-f0-9]{16}$/.test(legacyFingerprint)||!['migration-anchor','explicit-review'].includes(kind))throw Error('角色源不完整，保留原复核记录');
  const anchor={schema:1,kind,reviewCoverage:'summary-v1',legacyFingerprint,observedAt:champion.mechanicSource.observedAt,input};
- if(!validMechanicSourceAnchor(anchor))throw Error('角色机制检测锚点无效');
- return anchor;
+ if(!validMechanicSourceAnchor(anchor))throw Error('角色源锚点格式无效');
+ return structuredClone(anchor);
 }

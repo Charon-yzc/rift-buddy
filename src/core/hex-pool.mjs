@@ -7,17 +7,12 @@ import {validHexPoolRecord} from './hex-pool-evidence.mjs';
 import {hexHandbookAugmentEntries} from './hex-acquisition.mjs';
 import {isCurrentHexData,isReadableHexData} from './hex-data-current.mjs';
 import {championIndex} from './client-dictionary.mjs';
+import {reuseUnchangedJSON} from './content-fingerprint.mjs';
 
 const poolRecordMemo=new WeakMap();
 function cachedValidPoolRecord(record,hero,patch){
  if(!record||typeof record!=='object')return null;
- const cached=poolRecordMemo.get(record);
- if(cached&&cached.hero===hero&&cached.patch===patch&&cached.fetchedAt===record.fetchedAt&&cached.sourceUrl===record.sourceUrl&&cached.rowsRef===record.rows&&cached.rowsLen===record.rows?.length){
-  return cached.result;
- }
- const result=validHexPoolRecord(record,hero,patch);
- poolRecordMemo.set(record,{hero,patch,fetchedAt:record.fetchedAt,sourceUrl:record.sourceUrl,rowsRef:record.rows,rowsLen:record.rows?.length,result});
- return result;
+ return reuseUnchangedJSON(poolRecordMemo,record,{hero,patch,record},()=>validHexPoolRecord(record,hero,patch));
 }
 
 // A reference table can be truncated; absence never proves exclusion.

@@ -1,7 +1,7 @@
 import review from './hex-draft-review.json' with {type:'json'};
 import {profile} from './rules.mjs';
 import {mechanicReview} from './mechanic-review.mjs';
-import {fingerprint} from './content-fingerprint.mjs';
+import {fingerprint,reuseUnchangedJSON} from './content-fingerprint.mjs';
 import {mechanicSourceContentMatches,olderPatch} from './mechanic-source.mjs';
 
 export const HEX_DRAFT_TRAITS=[['frontline','承伤手段',3],['engage','先手控制',2],['peel','保护',2],['sustain','持续输出',2],['poke','消耗',1]];
@@ -35,33 +35,19 @@ function computeHexDraftProfile(hero,patch){
 // Rift cooperation rules, augment affinity, rankings or build recommendations.
 export function hexDraftProfile(hero,patch){
  if(!hero||typeof hero!=='object')return null;
- const cached=heroProfileCache.get(hero);
- if(
-  cached&&
-  cached.patch===patch&&
-  cached.id===hero.id&&
-  cached.stats===hero.stats&&
-  cached.hp===hero.stats?.hp&&
-  cached.armor===hero.stats?.armor&&
-  cached.mechanics===hero.mechanics&&
-  cached.passive===hero.passive&&
-  cached.spells===hero.spells&&
-  cached.abilities===hero.abilities
- ){
-  return cached.result;
- }
- const result=computeHexDraftProfile(hero,patch);
- heroProfileCache.set(hero,{
-  patch,
-  id:hero.id,
-  stats:hero.stats,
-  hp:hero.stats?.hp,
-  armor:hero.stats?.armor,
-  mechanics:hero.mechanics,
-  passive:hero.passive,
-  spells:hero.spells,
-  abilities:hero.abilities,
-  result,
- });
- return result;
+ const result=reuseUnchangedJSON(
+  heroProfileCache,
+  hero,
+  {
+   patch:patch??null,
+   id:hero.id??null,
+   stats:hero.stats??null,
+   mechanics:hero.mechanics??null,
+   mechanicSource:hero.mechanicSource??null,
+   tags:hero.tags??null,
+   info:hero.info??null,
+  },
+  ()=>computeHexDraftProfile(hero,patch)
+ );
+ return result?{traits:{...result.traits},evidence:result.evidence}:null;
 }

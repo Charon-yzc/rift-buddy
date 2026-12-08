@@ -197,7 +197,7 @@ export function validateCatalog(value,data){
   assert(l.patch===undefined||PATCH_RE.test(l.patch),'配置复核版本');assert(l.reviewedAt===undefined||date(l.reviewedAt),'配置复核日期');
   assert(l.first===undefined||FIRST3_RE.test(l.first),'前三级技能');
   assert(l.skillOrder===undefined||l.champions.every(champion=>legalSkillOrder(l.skillOrder,champion)),'技能加点序列');assert(l.skillReason===undefined||str(l.skillReason),'技能加点用途');
-  assert(l.summoners===undefined||Array.isArray(l.summoners)&&l.summoners.length===2&&SUMMONER_RE.test(l.summoners[0])&&SUMMONER_RE.test(l.summoners[1])&&l.summoners[0]!==l.summoners[1],'召唤师技能');
+  assert(l.summoners===undefined||Array.isArray(l.summoners)&&l.summoners.length===2&&typeof l.summoners[0]==='string'&&typeof l.summoners[1]==='string'&&SUMMONER_RE.test(l.summoners[0])&&SUMMONER_RE.test(l.summoners[1])&&l.summoners[0]!==l.summoners[1],'召唤师技能');
   if(data&&l.summoners)assert(l.summoners.every(v=>data.spells[v]),'召唤师技能与资料不符');
   const mechIssues=loadoutMechanicIssues(l,c.runes);
   if(mechIssues.length)assert(false,l.name+'：'+mechIssues.join('；'));
@@ -261,7 +261,10 @@ export function mergePersonal(base,personal={duos:[],trios:[],loadouts:[],runes:
  if(!base||typeof base!=='object'||Array.isArray(base))return validateCatalog(base);
  const hasRunes=!!(personal.runes&&Object.keys(personal.runes).length);
  const hasArrays=!!(personal.duos?.length||personal.trios?.length||personal.loadouts?.length||personal.skillPlans?.length);
- if(!hasRunes&&!hasArrays)return validateCatalog(Array.isArray(base.skillPlans)?base:{...base,skillPlans:[]});
+ if(!hasRunes&&!hasArrays){
+  const hasAll=Array.isArray(base.duos)&&Array.isArray(base.trios)&&Array.isArray(base.loadouts)&&Array.isArray(base.skillPlans)&&base.runes&&typeof base.runes==='object'&&!Array.isArray(base.runes);
+  return validateCatalog(hasAll?base:{...base,duos:base.duos||[],trios:base.trios||[],loadouts:base.loadouts||[],skillPlans:base.skillPlans||[],runes:base.runes||{}});
+ }
  const result={...base};
  for(const key of ['duos','trios','loadouts','skillPlans']){
   const additions=personal[key]||[];

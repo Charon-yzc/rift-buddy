@@ -92,8 +92,8 @@ export async function createCatalogStore({root,getData,write=atomicJSON,download
  try{
   const rawText=await fs.readFile(filename,'utf8');
   const raw=JSON.parse(rawText);
-  // JSON.stringify(JSON.parse(rawText)).length never exceeds rawText.length; only re-measure near the ceiling.
-  if(!raw||raw.schema!==1||(rawText.length>CATALOG_LIMIT*3&&JSON.stringify(raw).length>CATALOG_LIMIT*3))throw Error('存储格式');
+  // Scientific notation (e.g. 1e20 -> 21 chars) can expand JSON by up to 5.25x on re-stringify.
+  if(!raw||raw.schema!==1||(rawText.length*6>CATALOG_LIMIT*3&&JSON.stringify(raw).length>CATALOG_LIMIT*3))throw Error('存储格式');
   if(raw.installed)validateCatalog(raw.installed);
   if(raw.previous)validateCatalog(raw.previous);
   const personal={...empty(),...raw.personal};

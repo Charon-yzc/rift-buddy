@@ -212,7 +212,7 @@ export class LoopbackWebSocket extends EventEmitter {
       }
 
       if (!fin && opcode !== 0) {
-        this.#fragment = {opcode, chunks: [], length: 0};
+        this.#fragment = {opcode, chunks: [], length: 0, frames: 0};
       }
       const payload = Buffer.allocUnsafe(size);
       this.#frame = {opcode, fin, payload, received: 0};
@@ -247,11 +247,17 @@ export class LoopbackWebSocket extends EventEmitter {
     }
     if (opcode === 0xa) return;
     if (this.#fragment) {
-      this.#fragment.chunks.push(payload);
-      this.#fragment.length += payload.length;
+      if (++this.#fragment.frames > 4096) {
+        this.#fail('Too many LCU WebSocket fragments');
+        return;
+      }
+      if (payload.length > 0) {
+        this.#fragment.chunks.push(payload);
+        this.#fragment.length += payload.length;
+      }
       if (!fin) return;
       opcode = this.#fragment.opcode;
-      payload = this.#fragment.chunks.length === 1 ? this.#fragment.chunks[0] : Buffer.concat(this.#fragment.chunks, this.#fragment.length);
+      payload = this.#fragment.chunks.length === 0 ? Buffer.alloc(0) : this.#fragment.chunks.length === 1 ? this.#fragment.chunks[0] : Buffer.concat(this.#fragment.chunks, this.#fragment.length);
       this.#fragment = null;
     }
     if (opcode === 2) {

@@ -116,7 +116,7 @@ export function createHistoryController({request,onChange=()=>{},analyze=null,se
      const freshBatch=result.games.filter(g=>!seenIds.has(g.id));
      const incoming=useFilters?filterMatches(freshBatch,selectedFilter):freshBatch;
      const cap=useFilters?expected:500,merged=tab.page.games.slice();
-     for(const g of incoming){if(merged.length>=cap)break;seenIds.add(g.id);merged.push(g);}
+     for(const g of incoming){if(seenIds.has(g.id))continue;if(merged.length>=cap)break;seenIds.add(g.id);merged.push(g);}
      const newlyAdded=merged.slice(tab.page.games.length);
      matchedCount+=useFilters?newlyAdded.length:filterMatches(newlyAdded,selectedFilter).length;
      tab.page={...result,games:merged};if(useFilters)tab.collectionResult={scanned,matched:merged.length,limit:500};recalculate(tab);start+=count;onChange();

@@ -19,11 +19,16 @@ function getManualOptionHtmlEntries(data){
  const manual=hexManualAugments(data);
  if(!Array.isArray(augments))return manual.map(a=>({id:a.id,html:`<option value="${e(a.name)} · #${a.id}"></option>`}));
  const cached=datalistCache.get(augments);
- if(cached&&cached.patch===data.patch&&cached.len===manual.length&&cached.disabledRef===(data.hexDisabledAugments??null)){
-  return cached.entries;
+ if(cached&&cached.patch===data.patch&&cached.len===manual.length){
+  let same=true;
+  for(let i=0;i<manual.length;i++){
+   if(cached.entries[i].id!==manual[i].id||cached.names[i]!==manual[i].name){same=false;break;}
+  }
+  if(same)return cached.entries;
  }
  const entries=manual.map(a=>({id:a.id,html:`<option value="${e(a.name)} · #${a.id}"></option>`}));
- datalistCache.set(augments,{patch:data.patch,len:manual.length,disabledRef:data.hexDisabledAugments??null,entries});
+ const names=manual.map(a=>a.name);
+ datalistCache.set(augments,{patch:data.patch,len:manual.length,names,entries});
  return entries;
 }
 

@@ -189,44 +189,10 @@ export function verifyCommunityCandidate(candidate, data, { maxAgeDays = 35, now
   return verifyCandidate(candidate, data, now - maxAgeDays * DAY_MS, championIds(data), enabledAugments(data));
 }
 
-const statisticalPlaysCache = new WeakMap();
-
-function cloneStatisticalPlays(plays) {
-  return plays.map(play => ({
-    ...play,
-    augmentIds: play.augmentIds.slice(),
-    itemIds: play.itemIds.slice(),
-    stats: { ...play.stats, ...(play.stats.augmentIds ? { augmentIds: play.stats.augmentIds.slice() } : {}) },
-  }));
-}
-
 export function generateStatisticalHexPlays(data, { hexItemStats = null, maxPerHero = 2, maxTotal = STATISTICAL_LIMIT, includeComboIds = false } = {}) {
   const hexBuilds = data?.hexBuilds;
   const itemStats = hexItemStats ?? data?.hexItemStats ?? null;
   const currentItemStats = !itemStats?.patch || itemStats.patch === data?.patch ? itemStats : null;
-  const canCache = hexBuilds && typeof hexBuilds === 'object' && Array.isArray(data?.champions) && Array.isArray(data?.augments) && maxPerHero === 2 && maxTotal === STATISTICAL_LIMIT;
-  if (canCache) {
-    const bucket = statisticalPlaysCache.get(hexBuilds);
-    const cached = bucket?.[includeComboIds ? 1 : 0];
-    if (
-      cached &&
-      cached.patch === data.patch &&
-      cached.itemsRef === data.items &&
-      cached.itemStatsRef === currentItemStats &&
-      cached.champLen === data.champions.length &&
-      cached.augLen === data.augments.length &&
-      data.augments.every((a, i) => a?.id === cached.augIds[i] && a?.name === cached.augNames[i] && (a?.catalogEnabled !== false) === cached.augEnabled[i]) &&
-      data.champions.every((c, i) => {
-        const id = c?.id;
-        if (id !== cached.champIds[i]) return false;
-        const b = hexBuilds[id] ?? null;
-        return b === cached.buildRefs[i] && (b?.augmentStats ?? null) === cached.statsRefs[i] && (b?.augmentStats?.combos ?? null) === cached.combosRefs[i] && (b?.augmentStats?.combos?.length ?? 0) === cached.combosLens[i];
-      })
-    ) {
-      return cloneStatisticalPlays(cached.result);
-    }
-  }
-
   const catalog = enabledAugments(data);
   const plays = [];
 
@@ -253,33 +219,7 @@ export function generateStatisticalHexPlays(data, { hexItemStats = null, maxPerH
     }
   }
 
-  const result = plays.sort((a, b) => compareStats(a.stats, b.stats)).slice(0, Math.max(0, maxTotal));
-  if (canCache) {
-    let bucket = statisticalPlaysCache.get(hexBuilds);
-    if (!bucket) {
-      bucket = [null, null];
-      statisticalPlaysCache.set(hexBuilds, bucket);
-    }
-    const champIds = data.champions.map(c => c?.id);
-    const buildRefs = champIds.map(id => hexBuilds[id] ?? null);
-    bucket[includeComboIds ? 1 : 0] = {
-      patch: data.patch,
-      itemsRef: data.items,
-      itemStatsRef: currentItemStats,
-      champLen: champIds.length,
-      champIds,
-      buildRefs,
-      statsRefs: buildRefs.map(b => b?.augmentStats ?? null),
-      combosRefs: buildRefs.map(b => b?.augmentStats?.combos ?? null),
-      combosLens: buildRefs.map(b => b?.augmentStats?.combos?.length ?? 0),
-      augLen: data.augments.length,
-      augIds: data.augments.map(a => a?.id),
-      augNames: data.augments.map(a => a?.name),
-      augEnabled: data.augments.map(a => a?.catalogEnabled !== false),
-      result,
-    };
-  }
-  return canCache ? cloneStatisticalPlays(result) : result;
+  return plays.sort((a, b) => compareStats(a.stats, b.stats)).slice(0, Math.max(0, maxTotal));
 }
 
 function countSources(plays) {

@@ -9,6 +9,8 @@ import {referenceRune} from '../rune-reference-view.mjs';
 import {referenceHeroTiles} from '../champion-reference-view.mjs';
 import {referenceItemTiles, renderReferenceItemList} from '../item-reference-view.mjs';
 
+const VALID_REFERENCE_ROLES = new Set(['all', ...ROLES.map(r => r.id)]);
+
 export function createReferenceActionHandler(ctx) {
   const resolveRankingReference = ctx.rankingReference || rankingReference;
   const resolveCurrentCombo = ctx.currentCombo || currentCombo;

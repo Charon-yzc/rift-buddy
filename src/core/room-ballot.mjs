@@ -155,12 +155,18 @@ function prepareProposalAvailability(current,champions,{clientSession,includePre
  const bans=Array.isArray(clientSession.bans)?clientSession.bans:[...(clientSession.bans?.myTeamBans||[]),...(clientSession.bans?.theirTeamBans||[])];
  const blocked=new Set();
  for(const id of bans){const hero=byKey.get(Number(id));if(hero)blocked.add(hero);}
- for(const group of clientSession.actions||[])if(Array.isArray(group))for(const a of group)if(a?.type==='ban'&&a.completed===true){const hero=byKey.get(Number(a.championId));if(hero)blocked.add(hero);}
+ for(const group of clientSession.actions||[]){
+  if(Array.isArray(group)){
+   for(const a of group)if(a?.type==='ban'&&a.completed===true){const hero=byKey.get(Number(a.championId));if(hero)blocked.add(hero);}
+  }else if(group?.type==='ban'&&group.completed===true){
+   const hero=byKey.get(Number(group.championId));if(hero)blocked.add(hero);
+  }
+ }
  // Mirrored heroes are legal in blind pick. Only a session explicitly
  // disallowing duplicates turns an enemy lock into an unavailable hero.
  if(clientSession.allowDuplicatePicks===false)for(const enemy of publicDraftTeam(clientSession,'theirTeam'))if(enemy.pickState==='locked'&&Number.isInteger(enemy.cellId)&&enemy.cellId>=0&&enemy.cellId<30&&clientSession.theirTeam.filter(player=>player.cellId===enemy.cellId).length===1&&byKey.has(Number(enemy.championId)))blocked.add(byKey.get(Number(enemy.championId)));
  const ownerByRole=new Map();
- for(const s of current)if(s.role&&Number.isInteger(s.clientCellId))ownerByRole.set(s.role,s.clientCellId);
+ for(const s of current)if(s.role&&!ownerByRole.has(s.role))ownerByRole.set(s.role,s.clientCellId);
  const constraints=[];
  for(const player of team){
   const confirmed=confirmedPlayerPick(player,clientSession);

@@ -1,5 +1,6 @@
 import {hexPartyDraft} from './core/hex-party-draft.mjs';
 import {hexAugmentStatistics} from './core/hex-augment-statistics.mjs';
+import {reuseUnchangedData} from './core/content-fingerprint.mjs';
 import {escape as e,portrait,button,asset} from './ui.mjs';
 
 const labels={self:'我',party:'我们',teammate:'队友'};
@@ -58,71 +59,34 @@ export function hexAugmentRankingView(data){
  const stats=hexAugmentStatistics(data);
  if(!stats)return '<section class="hex-augment-ranking"><header class="companion-section-head"><h3>强化胜率</h3></header><p class="hex-draft-empty">暂无当版统计</p></section>';
  const cacheOwner=Array.isArray(data?.augments)?data.augments:null;
- const rows=stats.rows;
- const first=rows[0],last=rows[rows.length-1];
- const coveredHeroCount=stats.coveredHeroCount??stats.heroCount;
- const refreshedRaw=stats.refreshedAt??stats.snapshotAt;
- const shareDenomRaw=stats.shareDenominator??stats.validPlayerAppearances;
- if(cacheOwner){
-  const cached=augmentRankingHtmlCache.get(cacheOwner);
-  if(
-   cached&&
-   cached.patch===stats.patch&&
-   cached.source===stats.source&&
-   cached.shareBasis===stats.shareBasis&&
-   cached.shareDenom===shareDenomRaw&&
-   cached.validMatches===stats.validMatches&&
-   cached.coveredHeroCount===coveredHeroCount&&
-   cached.refreshedRaw===refreshedRaw&&
-   cached.rowsLen===rows.length&&
-   cached.firstId===first?.id&&
-   cached.firstWinRate===first?.winRate&&
-   cached.firstName===first?.name&&
-   cached.lastId===last?.id&&
-   cached.overrides===data.imageOverrides
-  ){
-   return cached.html;
+ const renderHtml=()=>{
+  const rows=stats.rows;
+  const coveredHeroCount=stats.coveredHeroCount??stats.heroCount;
+  const refreshedRaw=stats.refreshedAt??stats.snapshotAt;
+  const shareDenomRaw=stats.shareDenominator??stats.validPlayerAppearances;
+  const pickShare=stats.shareBasis==='augment-pick-share';
+  const refreshedAt=refreshedRaw?.slice(0,10);
+  const coverage=[coveredHeroCount>0?`覆盖 ${coveredHeroCount} 位英雄`:'',refreshedAt?`更新于 ${refreshedAt}`:''].filter(Boolean).join(' · ');
+  const denominator=zhNumber.format(shareDenomRaw);
+  const shareLabel=stats.shareLabel||'对局结算持有占比';
+  const basis=pickShare
+   ?`选取份额以当前可见有效样本中的 ${denominator} 次选取为分母。该数据仅衡量已选样本。`
+   :`结算持有占比以 ${denominator} 次有效玩家出场为分母。`;
+  const historyWindow=stats.windowStart&&stats.windowEndExclusive
+   ?`；${stats.windowStart.slice(5,16).replace('T',' ')}至${stats.windowEndExclusive.slice(5,16).replace('T',' ')}`:'';
+  const windowDetails=pickShare?'':` · ${zhNumber.format(stats.validMatches)} 局${historyWindow}；结算时持有强化的玩家胜率，不是三选一选择率或可选资格。`;
+  const details=`${stats.regionScope} · ${stats.patch}${windowDetails}`;
+  const rateLabel=pickShare?'选取样本胜率':'结算持有胜率';
+  const rowParts=new Array(rows.length);
+  for(let i=0;i<rows.length;i++){
+   const row=rows[i];
+   const rate=(row.winRate*100).toFixed(1)+'%';
+   const brief=`${rateLabel} ${rate} · ${zhNumber.format(row.games)} 场 · ${shareLabel} ${(row.holdingShare*100).toFixed(2)}%；不代表出现概率或三选一选择率。`;
+   const escBrief=e(brief),escLabel=e(row.name+' · '+brief);
+   rowParts[i]=`<button type="button" class="hex-augment-ranking-entry" data-game-tooltip-kind="augment" data-game-tooltip-id="${row.id}" data-action="augment-detail" data-id="${row.id}" data-hex-brief="${escBrief}" data-game-tooltip-compact aria-label="${escLabel}" title="${escLabel}">${asset('augment',row.id,row.name)}<span>${rate}</span></button>`;
   }
- }
- const pickShare=stats.shareBasis==='augment-pick-share';
- const refreshedAt=refreshedRaw?.slice(0,10);
- const coverage=[coveredHeroCount>0?`覆盖 ${coveredHeroCount} 位英雄`:'',refreshedAt?`更新于 ${refreshedAt}`:''].filter(Boolean).join(' · ');
- const denominator=zhNumber.format(shareDenomRaw);
- const shareLabel=stats.shareLabel||'对局结算持有占比';
- const basis=pickShare
-  ?`选取份额以当前可见有效样本中的 ${denominator} 次选取为分母。该数据仅衡量已选样本。`
-  :`结算持有占比以 ${denominator} 次有效玩家出场为分母。`;
- const historyWindow=stats.windowStart&&stats.windowEndExclusive
-  ?`；${stats.windowStart.slice(5,16).replace('T',' ')}至${stats.windowEndExclusive.slice(5,16).replace('T',' ')}`:'';
- const windowDetails=pickShare?'':` · ${zhNumber.format(stats.validMatches)} 局${historyWindow}；结算时持有强化的玩家胜率，不是三选一选择率或可选资格。`;
- const details=`${stats.regionScope} · ${stats.patch}${windowDetails}`;
- const rateLabel=pickShare?'选取样本胜率':'结算持有胜率';
- const rowParts=new Array(rows.length);
- for(let i=0;i<rows.length;i++){
-  const row=rows[i];
-  const rate=(row.winRate*100).toFixed(1)+'%';
-  const brief=`${rateLabel} ${rate} · ${zhNumber.format(row.games)} 场 · ${shareLabel} ${(row.holdingShare*100).toFixed(2)}%；不代表出现概率或三选一选择率。`;
-  const escBrief=e(brief),escLabel=e(row.name+' · '+brief);
-  rowParts[i]=`<button type="button" class="hex-augment-ranking-entry" data-game-tooltip-kind="augment" data-game-tooltip-id="${row.id}" data-action="augment-detail" data-id="${row.id}" data-hex-brief="${escBrief}" data-game-tooltip-compact aria-label="${escLabel}" title="${escLabel}">${asset('augment',row.id,row.name)}<span>${rate}</span></button>`;
- }
- const html=`<section class="hex-augment-ranking" aria-label="全英雄强化胜率榜"><header class="companion-section-head"><h3>强化胜率</h3>${coverage?`<small>${e(coverage)}</small>`:''}<details class="hex-ranking-source"><summary aria-label="强化统计来源" title="统计口径与来源">ⓘ</summary><div>${e(details)}<br>${e(basis)}<br>${e(stats.attribution)} ${button('link','来源 ↗','','quiet small',`data-url="${e(stats.sourceUrl)}"`)}${stats.licenseUrl&&stats.licenseUrl!==stats.sourceUrl?' '+button('link','许可','','quiet small',`data-url="${e(stats.licenseUrl)}"`):''}</div></details></header><div class="hex-augment-ranking-grid">${rowParts.join('')}</div></section>`;
- if(cacheOwner){
-  augmentRankingHtmlCache.set(cacheOwner,{
-   patch:stats.patch,
-   source:stats.source,
-   shareBasis:stats.shareBasis,
-   shareDenom:shareDenomRaw,
-   validMatches:stats.validMatches,
-   coveredHeroCount,
-   refreshedRaw,
-   rowsLen:rows.length,
-   firstId:first?.id,
-   firstWinRate:first?.winRate,
-   firstName:first?.name,
-   lastId:last?.id,
-   overrides:data.imageOverrides,
-   html,
-  });
- }
- return html;
+  return `<section class="hex-augment-ranking" aria-label="全英雄强化胜率榜"><header class="companion-section-head"><h3>强化胜率</h3>${coverage?`<small>${e(coverage)}</small>`:''}<details class="hex-ranking-source"><summary aria-label="强化统计来源" title="统计口径与来源">ⓘ</summary><div>${e(details)}<br>${e(basis)}<br>${e(stats.attribution)} ${button('link','来源 ↗','','quiet small',`data-url="${e(stats.sourceUrl)}"`)}${stats.licenseUrl&&stats.licenseUrl!==stats.sourceUrl?' '+button('link','许可','','quiet small',`data-url="${e(stats.licenseUrl)}"`):''}</div></details></header><div class="hex-augment-ranking-grid">${rowParts.join('')}</div></section>`;
+ };
+ if(!cacheOwner)return renderHtml();
+ return reuseUnchangedData(augmentRankingHtmlCache,cacheOwner,{stats,overrides:data.imageOverrides??null},renderHtml);
 }

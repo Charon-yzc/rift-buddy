@@ -106,7 +106,7 @@ export function buildAugmentDescriptions(catalog,bin,entries){
   function named(name,factor=1){
    const seq=values.get(fieldIdentity(name));
    if(!seq?.length)return null;
-   if(seq.length===1)return formatNumber(seq[0]*factor);
+   if(seq.length===1)return Number.isFinite(seq[0])?formatNumber(seq[0]*factor):null;
    const formatted=new Array(seq.length);
    let first=null,last=null,varies=false;
    for(let i=0;i<seq.length;i++){
@@ -229,7 +229,7 @@ export function buildAugmentDescriptions(catalog,bin,entries){
     });
    }
    if(s.includes('<'))s=s.replace(BR_TAG_RE,'\n').replace(ANY_TAG_RE,'');
-   if(s.includes('%i:'))s=s.replace(GOLD_ICON_RE,'金币').replace(ANY_ICON_RE,'');
+   if(s.includes('%i:')||s.includes('%I:'))s=s.replace(GOLD_ICON_RE,'金币').replace(ANY_ICON_RE,'');
    if(s.includes('&'))s=s.replace(NBSP_RE,' ').replace(AMP_RE,'&');
    return s.replace(MULTI_NL_RE,'\n\n').trim();
   }

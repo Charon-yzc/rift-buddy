@@ -115,8 +115,41 @@ function createAppUpdaterCoordinator({
    !installFlight &&
    (!flight || flight === startupSweep);
   const service = canReadPaused() ? updater() : null;
-  const paused = service ? await service.partial().catch(() => null) : null;
-  if (paused && canReadPaused() && compareVersions(paused.release.version, app.getVersion()) > 0) {
+  const rawPaused = service ? await service.partial().catch(() => null) : null;
+  const paused =
+   rawPaused?.release?.version && compareVersions(rawPaused.release.version, app.getVersion()) > 0
+    ? rawPaused
+    : null;
+  let validKept = null;
+  if (canReadPaused() && typeof service?.pending === 'function') {
+   const kept = await service.pending().catch(() => null);
+   if (
+    kept &&
+    canReadPaused() &&
+    compareVersions(kept.version, app.getVersion()) > 0 &&
+    (!paused || compareVersions(kept.version, paused.release.version) >= 0) &&
+    (!service.verify || (await service.verify(kept, {cleanupOnFailure: false}).catch(() => false))) &&
+    canReadPaused()
+   ) {
+    validKept = kept;
+   }
+  }
+  if (validKept && canReadPaused()) {
+   status = {
+    phase: 'ready',
+    release: {version: validKept.version, tag: validKept.tag, url: releasePageUrl(validKept.tag), publishedAt: null},
+    record: {
+     version: validKept.version,
+     bytes: validKept.bytes,
+     sha256: validKept.sha256,
+     kind: validKept.kind,
+     via: validKept.via || 'direct',
+     fallback: validKept.fallback || false,
+    },
+   };
+   return status;
+  }
+  if (paused && canReadPaused()) {
    status = {
     phase: 'paused',
     release: paused.release,
@@ -126,29 +159,6 @@ function createAppUpdaterCoordinator({
     via: paused.via,
    };
    return status;
-  }
-  if (!paused && canReadPaused() && typeof service?.pending === 'function') {
-   const kept = await service.pending().catch(() => null);
-   if (
-    kept &&
-    canReadPaused() &&
-    compareVersions(kept.version, app.getVersion()) > 0 &&
-    (!service.verify || (await service.verify(kept).catch(() => false))) &&
-    canReadPaused()
-   ) {
-    status = {
-     phase: 'ready',
-     release: {version: kept.version, tag: kept.tag, url: releasePageUrl(kept.tag), publishedAt: null},
-     record: {
-      version: kept.version,
-      bytes: kept.bytes,
-      sha256: kept.sha256,
-      kind: kept.kind,
-      via: kept.via || 'direct',
-      fallback: kept.fallback || false,
-     },
-    };
-   }
   }
   return status;
  }
@@ -168,11 +178,14 @@ function createAppUpdaterCoordinator({
    const prev = status;
    const service = updater();
    flight = (async () => {
-    publish({phase: 'checking'});
+    if (!silent) publish({phase: 'checking'});
+    let checkedKept = false, validKept = false;
     try {
      const kept = await service.pending();
-     const validKept =
-      kept && compareVersions(kept.version, app.getVersion()) > 0 && (await service.verify(kept));
+     checkedKept = true;
+     validKept = Boolean(
+      kept && compareVersions(kept.version, app.getVersion()) > 0 && (await service.verify(kept))
+     );
      const rawPaused = await service.partial?.();
      const paused =
       rawPaused?.release?.version && compareVersions(rawPaused.release.version, app.getVersion()) > 0
@@ -229,7 +242,7 @@ function createAppUpdaterCoordinator({
      }
     } catch (error) {
      if (silent) {
-      publish(prev);
+      if (prev.phase === 'ready' && checkedKept && !validKept) publish({phase: 'idle'});
      } else {
       publish({phase: 'error', error: error.message});
       throw error;
@@ -303,7 +316,7 @@ function createAppUpdaterCoordinator({
        kind: forceFull ? 'full' : prev.kind,
        via: prev.phase === 'paused' && !forceFull ? prev.via || null : null,
       });
-      let lastPublishAt = 0, lastPublishBytes = -1, lastPublishVia = null, lastPublishPhase = '', lastPublishKind = '';
+      let lastPublishAt = 0, lastPublishBytes = -1, lastPublishTotal = undefined, lastPublishVia = null, lastPublishPhase = '', lastPublishKind = '';
       record = await service.download(release, {
        signal: abort.signal,
        forceFull: forceFull || prev.phase === 'paused' && prev.kind === 'full',
@@ -319,26 +332,28 @@ function createAppUpdaterCoordinator({
          total: p.total,
          via: p.via || null,
          kind: p.kind || 'full',
-         fallbackNotice: fellBack,
+         fallbackNotice: fellBack && (!p.via || p.via === 'direct'),
         };
-        const now = Date.now();
+        const currentAt = now();
         if (
          nextPhase === 'downloading' &&
          !p.note &&
          nextStatus.via === lastPublishVia &&
          nextStatus.kind === lastPublishKind &&
+         nextStatus.total === lastPublishTotal &&
          nextPhase === lastPublishPhase &&
          p.received !== p.total &&
          lastPublishBytes > 0 &&
          p.received > lastPublishBytes &&
-         now - lastPublishAt < 64 &&
+         currentAt - lastPublishAt < 64 &&
          p.received - lastPublishBytes < 262144
         ) {
          status = nextStatus;
          return;
         }
-        lastPublishAt = now;
+        lastPublishAt = currentAt;
         lastPublishBytes = p.received;
+        lastPublishTotal = nextStatus.total;
         lastPublishVia = nextStatus.via;
         lastPublishKind = nextStatus.kind;
         lastPublishPhase = nextPhase;
@@ -360,7 +375,7 @@ function createAppUpdaterCoordinator({
        sha256: record.sha256,
        kind: record.kind,
        via: record.via || 'direct',
-       fallback: Boolean(fellBack || record.fallback),
+       fallback: Boolean(record.fallback || (fellBack && (!record.via || record.via === 'direct'))),
       },
      });
      return status;
@@ -394,17 +409,18 @@ function createAppUpdaterCoordinator({
     return true;
    }
    if (flight || installFlight) return false;
-   const service = updater();
-   const hasPartial = status.phase === 'error' && Boolean(await service.partial?.().catch(() => null));
-   if (status.phase !== 'paused' && !hasPartial) return false;
-   const release = status.release;
    const prev = status;
+   const service = updater();
+   const paused = prev.phase === 'error' ? await service.partial?.().catch(() => null) : null;
+   if (isQuitting() || flight || abort || installFlight || status !== prev) return false;
+   if (prev.phase !== 'paused' && !paused) return false;
+   const release = prev.release || paused?.release || null;
    flight = Promise.resolve()
     .then(async () => {
      publish({...prev, phase: 'cancelling'});
      try {
       await service.cleanup();
-      publish({phase: 'available', release, cancelled: true});
+      publish(release ? {phase: 'available', release, cancelled: true} : {phase: 'idle'});
       return true;
      } catch (error) {
       publish({...prev, error: error.message});

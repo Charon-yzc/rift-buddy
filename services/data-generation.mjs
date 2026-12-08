@@ -1,4 +1,5 @@
 import {createHash,verify} from 'node:crypto';
+import {types as utilTypes} from 'node:util';
 import {canonicalKeys} from '../src/core/content-fingerprint.mjs';
 import {gzipSync} from 'node:zlib';
 import {DATA_FEED_KEYS,DATA_FEED_NAMES,DATA_FEED_MAX_PACKED,DATA_FEED_MAX_RAW,feedHash,resolveFeedPublicKey,validFeedPatch,decodeFeedFile,validateFeedBundle} from './data-feed.mjs';
@@ -21,19 +22,20 @@ const baseFieldList=[...baseFields];
 const lookupGetter=Object.prototype.__lookupGetter__;
 const cloneBail=Symbol();
 
-function clonePlainGameNode(node,depth){
+const CLONE_NODE_LIMIT=200000;
+function clonePlainGameNode(node,depth,budget){
  if(node===null||typeof node!=='object'){
   const t=typeof node;
   if(t==='function'||t==='symbol')throw cloneBail;
   return node;
  }
- if(depth>64)throw cloneBail;
+ if(depth>64||++budget.count>CLONE_NODE_LIMIT||utilTypes.isProxy(node))throw cloneBail;
  if(Array.isArray(node)){
-  if(Object.getPrototypeOf(node)!==Array.prototype||Object.getOwnPropertySymbols(node).length!==0)throw cloneBail;
+  if(Object.getPrototypeOf(node)!==Array.prototype||Object.getOwnPropertySymbols(node).length!==0||Object.keys(node).length!==node.length)throw cloneBail;
   const len=node.length,out=new Array(len);
   for(let i=0;i<len;i++){
    if(!Object.hasOwn(node,i)||lookupGetter.call(node,i))throw cloneBail;
-   out[i]=clonePlainGameNode(node[i],depth+1);
+   out[i]=clonePlainGameNode(node[i],depth+1,budget);
   }
   return out;
  }
@@ -42,7 +44,7 @@ function clonePlainGameNode(node,depth){
  for(let i=0;i<len;i++){
   const k=keys[i];
   if(lookupGetter.call(node,k))throw cloneBail;
-  const child=clonePlainGameNode(node[k],depth+1);
+  const child=clonePlainGameNode(node[k],depth+1,budget);
   if(k==='__proto__')Object.defineProperty(out,k,{value:child,configurable:true,enumerable:true,writable:true});
   else out[k]=child;
  }
@@ -55,7 +57,7 @@ export function pureGameSnapshot(game){
   const key=baseFieldList[i];
   if(Object.hasOwn(game,key))picked[key]=game[key];
  }
- try{return clonePlainGameNode(picked,0);}
+ try{return clonePlainGameNode(picked,0,{count:0});}
  catch(err){if(err!==cloneBail)throw err;return structuredClone(picked);}
 }
 // Source observations and transport checks do not order two different manual
@@ -102,6 +104,7 @@ function computeGenerationBaseIdentity(game){
    if(type==='string')pushQuoted(value);
    else if(type==='number')push(Number.isFinite(value)?String(value):'null');
    else if(type==='boolean')push(value?'true':'false');
+   else if(type==='bigint')throw new TypeError('Do not know how to serialize a BigInt');
    else push('null');
    return;
   }
@@ -181,13 +184,13 @@ export function generationBaseIdentity(game){
   const k=identityFields[i];
   if(Object.hasOwn(game,k))observed[k]=game[k];
  }
- let snapJson;
- try{snapJson=JSON.stringify(observed);}
+ let snapDigest;
+ try{snapDigest=feedHash(JSON.stringify(observed));}
  catch{return computeGenerationBaseIdentity(game);}
  const saved=baseIdentityCache.get(game);
- if(saved&&saved.snapJson===snapJson)return saved.result;
+ if(saved&&saved.snapDigest===snapDigest)return saved.result;
  const result=computeGenerationBaseIdentity(game);
- baseIdentityCache.set(game,{snapJson,result});
+ baseIdentityCache.set(game,{snapDigest,result});
  return result;
 }
 export function captureBaseIdentityChecker(game){
@@ -200,29 +203,26 @@ export function captureBaseIdentityChecker(game){
   const k=identityFields[i];
   if(Object.hasOwn(game,k))observed[k]=game[k];
  }
- const saved=baseIdentityCache.get(game);
- let snapJson;
- try{snapJson=JSON.stringify(observed);}
+ let snapDigest;
+ try{snapDigest=feedHash(JSON.stringify(observed));}
  catch{
   const base=generationBaseIdentity(game);
   return ()=>generationBaseIdentity(game)===base;
  }
- let eagerResult=saved&&saved.snapJson===snapJson?saved.result:null;
+ const saved=baseIdentityCache.get(game);
+ const baseResult=saved&&saved.snapDigest===snapDigest?saved.result:computeGenerationBaseIdentity(game);
+ if(!saved||saved.snapDigest!==snapDigest)baseIdentityCache.set(game,{snapDigest,result:baseResult});
  return ()=>{
   const curObserved={};
   for(let i=0;i<identityFields.length;i++){
    const k=identityFields[i];
    if(Object.hasOwn(game,k))curObserved[k]=game[k];
   }
-  let curJson;
-  try{curJson=JSON.stringify(curObserved);}
-  catch{
-   if(eagerResult===null)eagerResult=computeGenerationBaseIdentity(JSON.parse(snapJson));
-   return generationBaseIdentity(game)===eagerResult;
-  }
-  if(curJson===snapJson)return true;
-  if(eagerResult===null)eagerResult=computeGenerationBaseIdentity(JSON.parse(snapJson));
-  return generationBaseIdentity(game)===eagerResult;
+  let curDigest;
+  try{curDigest=feedHash(JSON.stringify(curObserved));}
+  catch{return generationBaseIdentity(game)===baseResult;}
+  if(curDigest===snapDigest)return true;
+  return generationBaseIdentity(game)===baseResult;
  };
 }
 const exact=(value,fields)=>!!value&&typeof value==='object'&&!Array.isArray(value)&&Object.keys(value).length===fields.length&&fields.every(key=>Object.hasOwn(value,key));

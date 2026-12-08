@@ -228,18 +228,21 @@ export function matchesRules(game,advanced={}){
  if(tree===null){
   const len=rules.length;
   if(len===0)return true;
+  if(!game||typeof game!=='object')return false;
   let allFlatSelf=true;
   for(let i=0;i<len;i++){
    const r=rules[i];
    if(r.type&&r.type!=='rule'||r.scope&&r.scope!=='self'){allFlatSelf=false;break;}
   }
   if(allFlatSelf){
-   if(mode==='all'){
-    for(let i=0;i<len;i++)if(!fastFlatRuleMatch(game,rules[i]))return false;
-    return true;
-   }
-   for(let i=0;i<len;i++)if(fastFlatRuleMatch(game,rules[i]))return true;
-   return false;
+   try{
+    if(mode==='all'){
+     for(let i=0;i<len;i++)if(!fastFlatRuleMatch(game,rules[i]))return false;
+     return true;
+    }
+    for(let i=0;i<len;i++)if(fastFlatRuleMatch(game,rules[i]))return true;
+    return false;
+   }catch{return false;}
   }
  }
  return evaluateHistoryFilter(game,compiled).matched;

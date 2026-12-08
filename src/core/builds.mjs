@@ -30,8 +30,10 @@ export function isFreshBuildReference(ref,patch,mode='rift',now=Date.now()){
 }
 const rune = (primary,secondary,ids,shards=[5008,5008,5001])=>({primaryStyleId:primary,subStyleId:secondary,selectedPerkIds:[...ids,...shards]});
 const ENERGY_USERS=new Set('Akali Ambessa Kennen LeeSin Shen Zed'.split(' '));
-const ALL_COMBOS=[...TRIOS,...DUOS];
-const DEFAULT_RUNE_PLAN_LIST=Object.values(RUNE_PLANS);
+let cachedTrios=null,cachedDuos=null,cachedAllCombos=null;
+const allCombos=()=>{if(cachedTrios!==TRIOS||cachedDuos!==DUOS){cachedTrios=TRIOS;cachedDuos=DUOS;cachedAllCombos=[...TRIOS,...DUOS];}return cachedAllCombos;};
+let cachedRunePlans=null,cachedDefaultRunePlanList=null;
+const defaultRunePlanList=()=>{if(cachedRunePlans!==RUNE_PLANS){cachedRunePlans=RUNE_PLANS;cachedDefaultRunePlanList=Object.values(RUNE_PLANS);}return cachedDefaultRunePlanList;};
 const cloneRunePage=page=>({...page,selectedPerkIds:[...page.selectedPerkIds]});
 const cloneTemplate=tmpl=>({...tmpl,items:[...tmpl.items],late:[...tmpl.late],start:[...tmpl.start],runes:cloneRunePage(tmpl.runes)});
 export const SHARDS={5008:'适应之力',5005:'攻击速度',5007:'技能急速',5001:'成长生命值',5010:'移动速度',5011:'生命值',5013:'韧性与减速抗性'};
@@ -235,42 +237,19 @@ export function validCurrentHexReference(ref,champion,data){
 // Position eligibility may come from an existing validated source, even when
 // the local mechanism profile has not yet declared that secondary position.
 // Keep evidence from other saved regions for eligibility, not for strength.
-const roleEvidenceCache=new WeakMap();
-const rankedRolesCache=new WeakMap();
 export function buildRoleEvidence(data){
- const buildsObj=data.builds||null,sourcesObj=data.buildSources||null;
- const buildsVals=buildsObj?Object.values(buildsObj):[],sourcesVals=sourcesObj?Object.values(sourcesObj):[];
- const cached=Array.isArray(data.champions)?roleEvidenceCache.get(data.champions):null;
- if(cached&&cached.patch===data.patch&&cached.items===data.items&&cached.runes===data.runes&&cached.spells===data.spells&&cached.buildsObj===buildsObj&&cached.sourcesObj===sourcesObj&&cached.buildsVals.length===buildsVals.length&&cached.sourcesVals.length===sourcesVals.length&&buildsVals.every((v,i)=>v===cached.buildsVals[i]&&v?.patch===cached.buildsPatches[i])&&sourcesVals.every((v,i)=>v===cached.sourcesVals[i]&&v?.patch===cached.sourcesPatches[i])){
-  return cached.result.map(entry=>({...entry}));
- }
  const champions=championIdMap(data.champions),seen=new Set(),result=[];
  for(const ref of Object.values(collectBuildSources(data))){
   const champion=champions.get(ref.champion),key=ref.champion+':'+ref.role;
   if(!champion||seen.has(key)||!validReferenceForUse(ref,champion,ref.role,data,{allowOlder:true}))continue;
   seen.add(key);result.push({champion:ref.champion,role:ref.role,patch:ref.patch,region:ref.region,tier:ref.tier});
  }
- if(Array.isArray(data.champions)){
-  roleEvidenceCache.set(data.champions,{
-   patch:data.patch,items:data.items,runes:data.runes,spells:data.spells,buildsObj,sourcesObj,
-   buildsVals,buildsPatches:buildsVals.map(v=>v?.patch),
-   sourcesVals,sourcesPatches:sourcesVals.map(v=>v?.patch),
-   result,
-  });
- }
- return result.map(entry=>({...entry}));
+ return result;
 }
 // Compare only positions from the currently selected, validated source. A
 // missing/old position is not a zero-sample position and remains a fallback.
 export function rankedClientRoles(data){
- const selected=normalizeBuildSource(data.buildSource),buildsObj=data.builds||null,vals=buildsObj?Object.values(buildsObj):[];
- const cached=Array.isArray(data.champions)?rankedRolesCache.get(data.champions):null;
- if(cached&&cached.patch===data.patch&&cached.region===selected.region&&cached.tier===selected.tier&&cached.items===data.items&&cached.runes===data.runes&&cached.spells===data.spells&&cached.buildsObj===buildsObj&&cached.vals.length===vals.length&&vals.every((v,i)=>v===cached.vals[i]&&v?.roleSamples===cached.samples[i]&&v?.patch===cached.patches[i])){
-  const clone={};
-  for(let i=0;i<cached.entries.length;i++){const [id,roles]=cached.entries[i];clone[id]=[...roles];}
-  return clone;
- }
- const champions=championIdMap(data.champions),byChampion=new Map();
+ const selected=normalizeBuildSource(data.buildSource),champions=championIdMap(data.champions),byChampion=new Map(),vals=data.builds?Object.values(data.builds):[];
  for(let i=0;i<vals.length;i++){
   const ref=vals[i];
   if(!ref||!Number.isSafeInteger(ref.roleSamples)||ref.roleSamples<=0||!sameBuildSource(ref,selected))continue;
@@ -280,20 +259,12 @@ export function rankedClientRoles(data){
   if(!rows){rows=[];byChampion.set(champion.id,rows);}
   rows.push(ref);
  }
- const result={},entries=[];
+ const result={};
  for(const champion of data.champions){
   const rows=byChampion.get(champion.id);
   if(rows?.length&&rows.every(ref=>ref.region===rows[0].region&&ref.tier===rows[0].tier)){
-   const sorted=rows.sort((a,b)=>b.roleSamples-a.roleSamples||a.role.localeCompare(b.role)).map(ref=>ref.role);
-   result[champion.id]=sorted;
-   entries.push([champion.id,[...sorted]]);
+   result[champion.id]=rows.sort((a,b)=>b.roleSamples-a.roleSamples||a.role.localeCompare(b.role)).map(ref=>ref.role);
   }
- }
- if(Array.isArray(data.champions)){
-  rankedRolesCache.set(data.champions,{
-   patch:data.patch,region:selected.region,tier:selected.tier,items:data.items,runes:data.runes,spells:data.spells,
-   buildsObj,vals,samples:vals.map(v=>v?.roleSamples),patches:vals.map(v=>v?.patch),entries,
-  });
  }
  return result;
 }
@@ -330,7 +301,7 @@ export function getBuild(champion,role,data,{mode='rift',variant='default',condi
  if(variant==='tank')key=role==='support'?'supportTank':'tank';
  const availableLoadoutItem=id=>{const i=data.items[id],base=data.items[i?.specialRecipe],purchase=i?.inStore&&i.gold?.purchasable!==false?i:base;return i?.maps?.['11']&&purchase?.maps?.['11']&&purchase.inStore&&purchase.gold?.purchasable!==false&&!i.requiredAlly&&!purchase.requiredAlly&&(!i.requiredChampion||i.requiredChampion===champion.id)&&(!purchase.requiredChampion||purchase.requiredChampion===champion.id);};
  const creative=mode==='rift'&&creativePlan?.id===comboId?creativeMemberCombo(creativePlan,champion.id,role):null;
- const duo=creative||(mode==='rift'&&comboId?ALL_COMBOS.find(d=>d.id===comboId&&comboLoadout(d,champion,role)!==null):null);
+ const duo=creative||(mode==='rift'&&comboId?allCombos().find(d=>d.id===comboId&&comboLoadout(d,champion,role)!==null):null);
  const play=creative?(creative.play||fallbackMemberPlay(creative,data,champion.id,role)):duoPlay(duo,data,{champion:champion.id,role});
  if(play){play.currentPatch=data.patch;play.stale=Object.values(play.stages).some(stage=>(stage.patch||play.patch)!==data.patch);}
  const preferred=comboLoadout(duo,champion,role);
@@ -480,7 +451,7 @@ export function getBuild(champion,role,data,{mode='rift',variant='default',condi
   if(!standardRef)return;
   const options=standardRef.runeOptions||[{id:`source-${standardRef.runePage.selectedPerkIds.join('-')}`,samples:standardRef.runeSamples||0,page:standardRef.runePage}];
   if(!options.length)return;
-  const rIdx=runeIndex(data.runes),plans=runePlans===RUNE_PLANS?DEFAULT_RUNE_PLAN_LIST:Object.values(runePlans);
+  const rIdx=runeIndex(data.runes),plans=runePlans===RUNE_PLANS?defaultRunePlanList():Object.values(runePlans);
   const descriptions=new Map(),label=referenceLabel(standardRef);
   for(const option of options){
    const id=option.page.selectedPerkIds[0];

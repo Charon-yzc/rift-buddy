@@ -30,7 +30,7 @@ import {
 } from './team-analysis.mjs';
 export {analyzeTeam,findTrio,automaticCreativePlan,currentCombo,comboContextKnown,selectedCatalogCombo};
 
-const ROLE_ORDER={top:0,jungle:1,mid:2,bottom:3,support:4};
+const ROLE_ORDER=Object.assign(Object.create(null),{top:0,jungle:1,mid:2,bottom:3,support:4});
 const ROLE_NAME_BY_ID=new Map(ROLES.map(r=>[r.id,r.name]));
 const lookupGetter=Object.prototype.__lookupGetter__;
 const arraySome=Array.prototype.some;
@@ -71,6 +71,7 @@ const SINGLE_ROLE_WEIGHTS={top:{frontline:4,sustain:4,engage:2,peel:1,poke:2,aoe
   mid:{frontline:1,sustain:3,engage:2,peel:1,poke:3,aoe:2},bottom:{frontline:0,sustain:5,engage:1,peel:1,poke:2,aoe:2},support:{frontline:3,sustain:0,engage:4,peel:5,poke:2,aoe:1}};
 // Keep detached public evidence and mechanism scores separate from drafts.
 const publicScoreSnapshots=new WeakMap();
+const publicScoreBaseHolders=new WeakMap();
 const publicScoreJsonSnapshots=new WeakMap();
 const compositionScoreTables=new WeakMap();
 function championProjection({id,key,name,tags,info,stats,combatStatsSource,mechanics,mechanicSource}){
@@ -130,9 +131,9 @@ function extractChampionScoreInputs(owner){
 function publicScoreSnapshot(owner,projection){
  const inputs=extractChampionScoreInputs(owner);
  if(!inputs)return reuseUnchangedData(publicScoreSnapshots,owner,owner,()=>newPublicScoreSnapshot(projection),()=>null);
- const baseHolder=reuseUnchangedData(publicScoreSnapshots,owner,inputs.shallow,()=>({}),()=>null);
+ const baseHolder=reuseUnchangedData(publicScoreBaseHolders,owner,inputs.shallow,()=>({}),()=>null);
  if(!baseHolder)return null;
- return reuseUnchangedJSON(publicScoreJsonSnapshots,baseHolder,inputs.jsonParts,()=>newPublicScoreSnapshot(projection));
+ return reuseUnchangedJSON(publicScoreJsonSnapshots,baseHolder,inputs.jsonParts,()=>newPublicScoreSnapshot(projection),()=>null);
 }
 function publicProfiles(champions,snapshot){
  return snapshot?reuseUnchangedData(snapshot.profileTables,champions,ROLES,()=>new Map()):new Map();
@@ -155,6 +156,7 @@ function scalarCompositionScore(analysis,context){
   const members=analysis.members;
   const n=members.length;
   if(memberIds){
+   if(memberIds.size+n>8192){memberIds.clear();scores.clear();scoreTable.memberEpoch++;scoreTable.nextMemberId=0;}
    let c0=0,c1=0,c2=0,c3=0,c4=0;
    for(let i=0;i<n;i++){
     const member=members[i];
@@ -167,7 +169,6 @@ function scalarCompositionScore(analysis,context){
      const rawKey=`${member.champion.length}:${member.champion}:${member.role.length}:${member.role}:${Object.is(ad,-0)?'-0':ad}:${Object.is(ap,-0)?'-0':ap}`;
      code=memberIds.get(rawKey);
      if(code===undefined){
-      if(memberIds.size>=8192){memberIds.clear();scores.clear();scoreTable.memberEpoch++;scoreTable.nextMemberId=0;}
       code=++scoreTable.nextMemberId;
       memberIds.set(rawKey,code);
      }
@@ -244,7 +245,7 @@ function formatRequestedKey(requestedIds){
  if(n===1)return requestedIds[0]||'';
  if(n===2){
   const a=requestedIds[0],b=requestedIds[1];
-  return a<=b?a+','+b:b+','+a;
+  if(typeof a==='string'&&typeof b==='string')return a<=b?a+','+b:b+','+a;
  }
  return [...requestedIds].sort().join(',');
 }
@@ -458,7 +459,7 @@ function createOrderedRecommendationStream({slots,champions,style='fun',excluded
  // has been withdrawn. Such text cannot return through recommendation hints.
  const currentPatch=patch||champions[0]?.combatStatsSource?.patch;
  const catalogLinks=linkReviewContext?.baseKind==='installed'&&currentPatch===RULES_PATCH?CROSS_SYNERGIES:reviewedCatalogLinks(RULE_CATALOG,{...linkReviewContext,patch:currentPatch});
- if(!deferred&&scoreSource.snapshot===undefined&&scoreSource.owner===champions&&(publicScoreSnapshots.has(champions)||champions.length>=30&&(!heroPool?.length||poolMode==='prefer'||heroPool.length>=16))&&draftTargets(slots,scope).length>=2){
+ if(!deferred&&scoreSource.snapshot===undefined&&scoreSource.owner===champions&&(publicScoreSnapshots.has(champions)||publicScoreBaseHolders.has(champions)||champions.length>=30&&(!heroPool?.length||poolMode==='prefer'||heroPool.length>=16))&&draftTargets(slots,scope).length>=2){
   scoreSource.snapshot=publicScoreSnapshot(champions,null);
  }
  const directVerified=Boolean(!deferred&&scoreSource.snapshot&&scoreSource.owner===champions);
@@ -922,7 +923,7 @@ export function createRecommendationSearch(input,resources=null){
    const managedScoreSource=workerScoreSources.get(resources);
    const ownedFactory=managedScoreSource&&resources.matches(input);
    const scoreSource=ownedFactory?managedScoreSource:{owner:input.champions};
-   if(!ownedFactory&&publicScoreSnapshots.has(input.champions)&&input.scope!=='solo'&&Array.isArray(input.slots)&&
+   if(!ownedFactory&&(publicScoreSnapshots.has(input.champions)||publicScoreBaseHolders.has(input.champions))&&input.scope!=='solo'&&Array.isArray(input.slots)&&
       input.slots.every(slot=>slot&&typeof slot==='object')&&draftTargets(input.slots,input.scope).length>=2){
     scoreSource.snapshot=publicScoreSnapshot(input.champions);
    }

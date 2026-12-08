@@ -19,6 +19,7 @@ const FEED_TIMEOUT=15000,FEED_BYTES_LIMIT=512*1024,TEXT_BYTES_LIMIT=65536,SETUP_
 const GITEE_HOSTS=['gitee.com','foruda.gitee.com'];
 const tagError=(error,extra)=>Object.assign(error,extra);
 const isTransientHttpStatus=status=>status===429||status>=500;
+const TRANSIENT_DNS_CODES=new Set(['ENOTFOUND','EAI_AGAIN','EAI_FAIL','ESERVFAIL','ETIMEDOUT','ECONNRESET','ECONNREFUSED','ENETUNREACH','EHOSTUNREACH']);
 function fetchOnce(url,{request,timeout,idleTimeout=timeout,byteLimit,signal,resolveHost,insecureHosts,extraHosts,onHeaders,onData,range=0}){
  return new Promise(async(resolve,reject)=>{
   let target=url;
@@ -28,15 +29,22 @@ function fetchOnce(url,{request,timeout,idleTimeout=timeout,byteLimit,signal,res
     const u=new URL(target);
     if(u.protocol!=='https:'&&!insecureHosts.includes(u.hostname))return reject(Error('更新地址必须使用 HTTPS'));
     if(!UPDATE_HOSTS.includes(u.hostname)&&!insecureHosts.includes(u.hostname)&&!(extraHosts||[]).includes(u.hostname))return reject(Error(`更新跳转不在白名单内：${u.hostname}；不跟随`));
-    const records=insecureHosts.includes(u.hostname)?null:await resolveHost(u.hostname,{timeout:resolveTimeout,signal});
+    let records=null;
+    if(!insecureHosts.includes(u.hostname)){
+     try{records=await resolveHost(u.hostname,{timeout:resolveTimeout,signal});}
+     catch(error){
+      if(!signal?.aborted&&error?.name!=='AbortError'&&!Object.hasOwn(error,'transient')&&TRANSIENT_DNS_CODES.has(error?.code))tagError(error,{transient:true});
+      throw error;
+     }
+    }
     const result=await new Promise((res,rej)=>{
-     let bytes=0,failed=null,settled=false,ended=false;const parts=[];let chain=Promise.resolve();
+     let bytes=0,failed=null,settled=false,ended=false,streaming=false;const parts=[];let chain=Promise.resolve();
      let req,response,timer;
      const headerTimeout=Math.min(timeout,idleTimeout);
      const armTimer=ms=>{
       clearTimeout(timer);
       if(failed||settled||ended)return;
-      timer=setTimeout(()=>fail(tagError(Error('更新下载超时，继续使用当前版本'),{transient:true,code:'ETIMEDOUT'})),ms);
+      timer=setTimeout(()=>fail(tagError(Error('更新下载超时，继续使用当前版本'),{transient:true,code:'ETIMEDOUT',...(streaming&&bytes>0?{streamInterrupted:true}:{})})),ms);
       if(timer.unref)timer.unref();
      };
      const onAbort=()=>fail(tagError(Error('下载已取消'),{name:'AbortError'}));
@@ -53,10 +61,11 @@ function fetchOnce(url,{request,timeout,idleTimeout=timeout,byteLimit,signal,res
      if(signal?.aborted){onAbort();return;}
      try{req=request(u,{method:'GET',headers:{'User-Agent':'rift-buddy-update','Accept':'*/*',...(range?{Range:`bytes=${range}-`}:{})},signal,lookup:records?(_h,o,cb)=>o?.all?cb(null,records):cb(null,records[0].address,records[0].family):undefined},r=>{
       response=r;
-      r.on('error',err=>{if(!failed&&!settled)fail(Object.hasOwn(err,'transient')?err:tagError(err,{transient:true}));});
+      r.on('error',err=>{if(!failed&&!settled)fail(tagError(err,{...(Object.hasOwn(err,'transient')?{}:{transient:true}),...(streaming?{streamInterrupted:true}:{})}));});
       r.on('aborted',()=>fail(tagError(Error('更新下载中断，请重试'),{transient:true,streamInterrupted:true,code:'ECONNRESET'})));
       if(r.statusCode>=300&&r.statusCode<400&&r.headers.location){settled=true;clear();r.destroy?.();req?.destroy();res({redirect:r.headers.location});return;}
       if(r.statusCode!==200&&!(range&&r.statusCode===206)){fail(tagError(Error(`更新服务未返回数据（HTTP ${r.statusCode}）；不跟随跳转`),{statusCode:r.statusCode,transient:isTransientHttpStatus(r.statusCode)}));return;}
+      streaming=true;
       try{chain=Promise.resolve(onHeaders?.(r.headers||{},r.statusCode)).catch(fail);}catch(e){fail(e);return;}
       armTimer(idleTimeout);
       r.on('data',c=>{
@@ -74,7 +83,7 @@ function fetchOnce(url,{request,timeout,idleTimeout=timeout,byteLimit,signal,res
      }catch(e){fail(e);return;}
      if(!req||typeof req.on!=='function'||typeof req.end!=='function'){fail(Error('更新请求创建失败'));return;}
      armTimer(headerTimeout);
-     req.on('error',err=>{if(!failed&&!settled)fail(Object.hasOwn(err,'transient')?err:tagError(err,{transient:err?.name!=='AbortError'}));});req.on('close',()=>clearTimeout(timer));
+     req.on('error',err=>{if(!failed&&!settled)fail(tagError(err,{...(Object.hasOwn(err,'transient')?{}:{transient:err?.name!=='AbortError'}),...(streaming&&err?.name!=='AbortError'?{streamInterrupted:true}:{})}));});req.on('close',()=>{if(settled||ended)clearTimeout(timer);});
      if(settled){clear();req.destroy();return;}
      if(failed){try{req.destroy(failed);response?.destroy?.();}catch{}return;}
      req.end();
@@ -130,11 +139,11 @@ export function createAppUpdateService({currentVersion,installDir='',tempDir=os.
  async function pending(){return readRecord();}
  async function cleanup({partials:clearPartial=true}={}){const raw=await readRecord();if(raw)await removeFile(raw.file);await removeFile(storeFile);if(clearPartial)await partials.clear();}
  async function partial(){return partials.read();}
- // 复验已落盘文件的哈希（复用/续装路径）；失败则清理并返回 false。
- async function verify(record){
+ // 复验已落盘文件的哈希（复用/续装路径）；失败则按需清理并返回 false。
+ async function verify(record,{cleanupOnFailure=true}={}){
   try{const hash=crypto.createHash('sha256'),handle=await fs.open(record.file,'r');
   try{for await(const chunk of handle.createReadStream({highWaterMark:HASH_STREAM_BUFFER}))hash.update(chunk);}finally{await handle.close();}
-  if(hash.digest('hex')!==record.sha256){await cleanup({partials:false});return false;}return true;}catch{await cleanup({partials:false}).catch(()=>{});return false;}
+  if(hash.digest('hex')!==record.sha256){if(cleanupOnFailure)await cleanup({partials:false});return false;}return true;}catch{if(cleanupOnFailure)await cleanup({partials:false}).catch(()=>{});return false;}
  }
  // Upgrade success is recognized by the running version. Keep retryable and
  // paused updates; discard only this updater's own direct-child artifacts.
@@ -171,8 +180,9 @@ export function createAppUpdateService({currentVersion,installDir='',tempDir=os.
   }
   const localFailure=e=>{e.localFailure=true;return e;};
   const removeLocal=async file=>{try{await removeFile(file);}catch(e){throw localFailure(e);}};
+  const channelKey=via==='mirror'?'mirror:'+crypto.createHash('sha256').update(mirror).digest('hex').slice(0,16):via;
   let opened;
-  try{opened=await partials.open({release,key:[release.version,setup,delta?.sha256||manifest?.sha256||'full'].join(':'),total:delta?.bytes||manifest?.bytes||null,kind:delta?'incremental':'full',via});}catch(e){throw localFailure(e);}
+  try{opened=await partials.open({release,key:[release.version,setup,delta?.sha256||manifest?.sha256||'full',channelKey].join(':'),total:delta?.bytes||manifest?.bytes||null,kind:delta?'incremental':'full',via});}catch(e){throw localFailure(e);}
   const {handle,raw}=opened,target=raw.file;
   let received=raw.received,total=raw.total;
   const savePartial=async()=>{raw.total=total;raw.via=via;raw.received=received;await partials.save(raw);};
@@ -194,24 +204,29 @@ export function createAppUpdateService({currentVersion,installDir='',tempDir=os.
      assetStart+=assetBytes;continue;
     }
     for(let attempt=0;attempt<=2;attempt++){
-     const range=partBytes;let attemptBytes=0;
+     const range=partBytes,assetCap=asset.bytes||SETUP_BYTES_LIMIT;let attemptBytes=0,responseLimit=assetCap;
      try{
-      await fetchOnce(gitee?giteeDownloadUrl(release.tag,asset.name):mirrorAssetUrl(mirror,releaseDownloadUrl(release.tag,setup)),{request,timeout:FILE_TIMEOUT,idleTimeout:STREAM_STALL_TIMEOUT,byteLimit:asset.bytes||SETUP_BYTES_LIMIT,signal,resolveHost,insecureHosts,extraHosts:gitee?GITEE_HOSTS:extraHosts,
+      await fetchOnce(gitee?giteeDownloadUrl(release.tag,asset.name):mirrorAssetUrl(mirror,releaseDownloadUrl(release.tag,setup)),{request,timeout:FILE_TIMEOUT,idleTimeout:STREAM_STALL_TIMEOUT,byteLimit:assetCap,signal,resolveHost,insecureHosts,extraHosts:gitee?GITEE_HOSTS:extraHosts,
       range,onHeaders:async(h,status)=>{
        const length=h['content-length']==null?null:Number(h['content-length']);
        if(status===206){
         const match=/^bytes (\d+)-(\d+)\/(\d+)$/.exec(h['content-range']||'');
-        if(!match||Number(match[1])!==range||Number(match[2])+1!==Number(match[3])||Number(match[3])>(asset.bytes||SETUP_BYTES_LIMIT)||asset.bytes&&Number(match[3])!==asset.bytes||length!=null&&length!==Number(match[2])-range+1)throw Error('续传范围不一致，请重新下载');
-        if(!manifest)total=Number(match[3]);
+        const rangeEnd=match?Number(match[2]):-1,rangeTotal=match?Number(match[3]):-1;
+        if(!match||Number(match[1])!==range||rangeEnd+1!==rangeTotal||rangeTotal>assetCap||asset.bytes&&rangeTotal!==asset.bytes||(!manifest&&total!=null&&rangeTotal!==total)||length!=null&&length!==rangeEnd-range+1)throw Error('续传范围不一致，请重新下载');
+        responseLimit=rangeEnd-range+1;
+        if(!manifest)total=rangeTotal;
        }else{
         if(range){received=assetStart;partBytes=0;if(partHash)partHash=crypto.createHash('sha256');await handle.truncate(assetStart);}
-        if(length!=null&&(!Number.isInteger(length)||length<0||length>(asset.bytes||SETUP_BYTES_LIMIT)))throw Error('安装包超过大小限制，已停止下载');
-        if(!manifest)total=length;
+        if(length!=null&&(!Number.isInteger(length)||length<0||length>assetCap))throw Error('安装包超过大小限制，已停止下载');
+        if(asset.bytes&&length!=null&&length!==asset.bytes)throw Error('下载文件与发布校验不一致，已删除；请稍后重试');
+        responseLimit=asset.bytes??length??SETUP_BYTES_LIMIT;
+        if(!manifest)total=asset.bytes??length;
        }
        try{await savePartial();}catch(e){throw localFailure(e);}
        progress('downloading');
       },
       onData:async chunk=>{
+       if(attemptBytes+chunk.length>responseLimit||partBytes+chunk.length>assetCap)throw Error('更新数据超过大小限制');
        let offset=0;
        while(offset<chunk.length){
         if(signal?.aborted)throw Error('下载已取消');
@@ -304,10 +319,19 @@ export function createAppUpdateService({currentVersion,installDir='',tempDir=os.
    return kept;
   }
   await cleanup({partials:false});
+  const savedPartial=await partials.read().catch(()=>null);
+  let checkedIncremental=false;
   try{
    const candidate=forceFull?null:await incrementalPackage(release,{signal});
+   checkedIncremental=!forceFull&&Boolean(installDir);
    if(candidate){
-    const channels=candidate.gitee
+    const resumeIncDirect=Boolean(savedPartial&&savedPartial.release?.version===release.version&&savedPartial.kind==='incremental'&&savedPartial.via==='direct'&&savedPartial.received>0&&release.githubAvailable!==false);
+    const resumeIncGitee=Boolean(savedPartial&&savedPartial.release?.version===release.version&&savedPartial.kind==='incremental'&&savedPartial.via==='gitee'&&savedPartial.received>0&&release.giteeAvailable!==false);
+    const channels=resumeIncGitee
+     ?[{gitee:true},...(release.githubAvailable===false?[]:[{mirror:'',mirrorFallback:true}])]
+     :resumeIncDirect
+     ?[{mirror:''},...(release.giteeAvailable?[{gitee:true}]:[])]
+     :candidate.gitee
      ?[{gitee:true},...(release.githubAvailable===false?[]:[{mirror:'',mirrorFallback:true}])]
      :[...(mirror?[{mirror}]:[]),{mirror:'',mirrorFallback:Boolean(mirror)},...(release.giteeAvailable?[{gitee:true}]:[])];
     let lastError;
@@ -317,7 +341,7 @@ export function createAppUpdateService({currentVersion,installDir='',tempDir=os.
       await partials.clear().catch(()=>{});
       if(channel.mirrorFallback)onProgress?.({received:0,total:null,stage:'downloading',via:'direct',note:'mirror-fallback',kind:'incremental'});
      }
-     try{return await downloadVia(release,{signal,onProgress,...channel,delta:candidate.delta,fallback:Boolean(channel.mirrorFallback||index>0)});}
+     try{return await downloadVia(release,{signal,onProgress,...channel,delta:candidate.delta,fallback:Boolean(channel.mirrorFallback)});}
      catch(error){if(signal?.aborted||error.localFailure)throw error;lastError=error;}
     }
     // A transport failure must never silently turn a small delta into a full installer.
@@ -326,21 +350,24 @@ export function createAppUpdateService({currentVersion,installDir='',tempDir=os.
   }catch(error){
    if(signal?.aborted||error.localFailure||error.incremental)throw error;
   }
-  if(!forceFull)onProgress?.({received:0,total:null,stage:'downloading',via:preferGitee?'gitee':mirror?'mirror':'direct',note:'incremental-fallback',kind:'full'});
-  const existingPartial=forceFull?null:await partials.read().catch(()=>null);
-  const resumeGitee=Boolean(existingPartial&&existingPartial.release?.version===release.version&&existingPartial.kind==='full'&&existingPartial.via==='gitee'&&existingPartial.received>0&&release.giteeAvailable!==false);
+  const existingPartial=savedPartial&&savedPartial.release?.version===release.version&&savedPartial.kind==='full'&&savedPartial.received>0?savedPartial:null;
+  const resumeGitee=Boolean(existingPartial&&existingPartial.via==='gitee'&&release.giteeAvailable!==false);
+  const resumeDirect=Boolean(existingPartial&&existingPartial.via==='direct'&&release.githubAvailable!==false);
+  if(checkedIncremental&&!existingPartial)onProgress?.({received:0,total:null,stage:'downloading',via:preferGitee?'gitee':mirror?'mirror':'direct',note:'incremental-fallback',kind:'full'});
   let giteeFailed=false;
-  if((release.source==='gitee'&&release.githubAvailable!==true)||preferGitee&&release.giteeAvailable!==false||resumeGitee){
+  if(!resumeDirect&&((release.source==='gitee'&&release.githubAvailable!==true)||preferGitee&&release.giteeAvailable!==false||resumeGitee)){
    try{return await downloadVia(release,{signal,onProgress,mirror:'',gitee:true});}
    catch(error){
     if(signal?.aborted||error.localFailure||error.releaseSignature||release.githubAvailable===false)throw error;
     giteeFailed=true;
     await partials.clear().catch(()=>{});
-    onProgress?.({received:0,total:null,stage:'downloading',via:mirror?'mirror':'direct',note:'mirror-fallback',kind:'full'});
+    onProgress?.({received:0,total:null,stage:'downloading',via:mirror?'mirror':'direct',...(mirror?{}:{note:'mirror-fallback'}),kind:'full'});
    }
   }
   // 镜像失败（挂掉/404/内容不对）改走直连重试一次并明示；用户取消、校验阶段失败不重试。
-  const channels=[...(mirror?[{mirror}]:[]),{mirror:'',mirrorFallback:Boolean(mirror)},...(release.giteeAvailable&&!giteeFailed&&!resumeGitee?[{gitee:true}]:[])];
+  const channels=resumeDirect
+   ?[{mirror:''},...(release.giteeAvailable&&!giteeFailed?[{gitee:true}]:[])]
+   :[...(mirror?[{mirror}]:[]),{mirror:'',mirrorFallback:Boolean(mirror)},...(release.giteeAvailable&&!giteeFailed&&!resumeGitee?[{gitee:true}]:[])];
   let attemptError=null;
   for(const [index,channel] of channels.entries()){
    if(index>0){
@@ -348,7 +375,7 @@ export function createAppUpdateService({currentVersion,installDir='',tempDir=os.
     await partials.clear().catch(()=>{});
     if(channel.mirrorFallback)onProgress?.({received:0,total:null,stage:'downloading',via:'direct',note:'mirror-fallback',kind:'full'});
    }
-   try{return await downloadVia(release,{signal,onProgress,...channel,fallback:Boolean(giteeFailed||channel.mirrorFallback||index>0)});}
+   try{return await downloadVia(release,{signal,onProgress,...channel,fallback:Boolean(channel.mirrorFallback||(giteeFailed&&!channel.mirror&&!channel.gitee))});}
    catch(e){
     if(signal?.aborted||e.localFailure||(e.checksumStage&&(!e.transient||!release.giteeAvailable||giteeFailed||resumeGitee||channel.gitee)))throw e;
     attemptError=e;

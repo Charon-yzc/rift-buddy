@@ -90,7 +90,7 @@ function updateHover(point,allowRetry=true){
   const width=Math.min(r.right,viewport?.right??innerWidth,innerWidth)-x,height=Math.min(r.bottom,viewport?.bottom??innerHeight,innerHeight)-y;
   input=input&&width>=1&&height>=1?{...input,context:state.context,rect:{x,y,width,height}}:null;
  }
- if(!input&&point&&state?.active&&allowRetry){
+ if(!target&&point&&state?.active&&allowRetry){
   requestAnimationFrame(()=>{
    if(pointer===point&&document.elementFromPoint(pointer.x,pointer.y)?.closest(HOVER_SELECTOR)){hoverKey='';updateHover(pointer,false);}
   });
