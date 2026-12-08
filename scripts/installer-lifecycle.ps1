@@ -2,7 +2,7 @@ param([Parameter(Mandatory=$true)][string]$InstallDir,[string]$PreviousInstallDi
 $ErrorActionPreference='Stop'
 # Use Windows PowerShell's own modules even when launched from pwsh/Node.
 $env:PSModulePath=Join-Path $PSHOME 'Modules'
-function FileSha([string]$File){$Stream=[IO.File]::OpenRead($File);$Hash=[Security.Cryptography.SHA256]::Create();try{return [BitConverter]::ToString($Hash.ComputeHash($Stream)).Replace('-','').ToLowerInvariant()}finally{$Hash.Dispose();$Stream.Dispose()}}
+function FileSha([string]$File){$Stream=[IO.FileStream]::new($File,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read,262144);$Hash=[Security.Cryptography.SHA256]::Create();try{return [BitConverter]::ToString($Hash.ComputeHash($Stream)).Replace('-','').ToLowerInvariant()}finally{$Hash.Dispose();$Stream.Dispose()}}
 function CheckedRoot([string]$Value) {
  $Resolved=[IO.Path]::GetFullPath($Value).TrimEnd('\')
  $Forbidden=@([IO.Path]::GetPathRoot($Resolved).TrimEnd('\'),$env:USERPROFILE,$env:WINDIR,$env:APPDATA,$env:LOCALAPPDATA,$env:ProgramFiles,${env:ProgramFiles(x86)},[Environment]::GetFolderPath('Desktop'))
@@ -24,7 +24,8 @@ function ReadManifest([string]$File){
  return $Value
 }
 function VerifyFile([string]$File,$Row){
- if(!(Test-Path -LiteralPath $File -PathType Leaf) -or (Get-Item -LiteralPath $File).Length -ne $Row.bytes -or (FileSha $File) -ine $Row.sha256){throw 'Payload integrity check failed'}
+ $Info=[IO.FileInfo]::new($File)
+ if(!$Info.Exists -or ($Info.Attributes -band [IO.FileAttributes]::Directory) -or $Info.Length -ne $Row.bytes -or (FileSha $File) -ine $Row.sha256){throw 'Payload integrity check failed'}
 }
 function CopyExact([string]$From,[string]$To){$Parent=Split-Path -Parent $To;if(!(Test-Path -LiteralPath $Parent)){New-Item -ItemType Directory -Path $Parent -Force|Out-Null};Copy-Item -LiteralPath $From -Destination $To -Force}
 function RestoreBlocks([string]$Descriptor,$Base,$Next,[string]$OriginalRoot,[string]$StageRoot){
@@ -43,20 +44,20 @@ function RestoreBlocks([string]$Descriptor,$Base,$Next,[string]$OriginalRoot,[st
   VerifyFile $Original $Before
   if($Entry.operations -isnot [array] -or $Entry.operations.Count -lt 1 -or $Entry.operations.Count -gt 100000){throw 'Invalid block patch operations'}
   $Parent=Split-Path -Parent $Destination;if(!(Test-Path -LiteralPath $Parent)){New-Item -ItemType Directory -Path $Parent -Force|Out-Null}
-  $InputStream=[IO.File]::OpenRead($Original);$OutputStream=$null
+  $InputStream=[IO.FileStream]::new($Original,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read,262144);$OutputStream=$null
   try {
-   $OutputStream=[IO.File]::Open($Destination,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
-   $Buffer=New-Object byte[] 65536;$Written=0L
+   $OutputStream=[IO.FileStream]::new($Destination,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None,262144)
+   $Buffer=New-Object byte[] 262144;$Written=0L
    foreach($Operation in $Entry.operations){
     $Count=[long]$Operation.bytes
     if($Count -le 0 -or $Count -ne $Operation.bytes -or $Count -gt $After.bytes-$Written){throw 'Invalid block patch length'}
-    $Copy=$Operation.PSObject.Properties.Name -contains 'copy';$Literal=$Operation.PSObject.Properties.Name -contains 'data'
+    $Copy=$null -ne $Operation.PSObject.Properties['copy'];$Literal=$null -ne $Operation.PSObject.Properties['data']
     if($Copy -eq $Literal){throw 'Ambiguous block patch operation'}
     if($Copy){
      $Offset=[long]$Operation.copy
      if($Offset -lt 0 -or $Offset -ne $Operation.copy -or $Offset -gt $Before.bytes -or $Count -gt $Before.bytes-$Offset){throw 'Invalid block patch source range'}
      $null=$InputStream.Seek($Offset,[IO.SeekOrigin]::Begin);$Remaining=$Count
-     while($Remaining -gt 0){$Read=$InputStream.Read($Buffer,0,[int][Math]::Min(65536,$Remaining));if($Read -le 0){throw 'Block patch source ended early'};$OutputStream.Write($Buffer,0,$Read);$Remaining-=$Read}
+     while($Remaining -gt 0){$Read=$InputStream.Read($Buffer,0,[int][Math]::Min(262144,$Remaining));if($Read -le 0){throw 'Block patch source ended early'};$OutputStream.Write($Buffer,0,$Read);$Remaining-=$Read}
     }else{
      if($Operation.data -isnot [string] -or $Count -gt 65536 -or $Operation.data.Length -gt 87384){throw 'Invalid block patch literal'}
      $Bytes=[Convert]::FromBase64String($Operation.data);if($Bytes.Length -ne $Count){throw 'Block patch literal length differs'};$OutputStream.Write($Bytes,0,$Bytes.Length)
@@ -69,10 +70,18 @@ function RestoreBlocks([string]$Descriptor,$Base,$Next,[string]$OriginalRoot,[st
  }
 }
 function StopInstalled([string]$Root){
- $Allowed=@('开黑搭子.exe','resources/window-observer.exe','resources/hex-ocr-worker.exe','resources/connection/node.exe','resources/connection/connection-launcher.exe')|ForEach-Object {ChildPath $Root $_}
- $Processes=@(Get-CimInstance Win32_Process|Where-Object {$_.ExecutablePath -and $Allowed -contains $_.ExecutablePath})
+ $Allowed=@('开黑搭子.exe','resources/window-observer.exe','resources/hex-ocr-worker.exe','resources/connection/node.exe','resources/connection/connection-launcher.exe')|ForEach-Object {[IO.Path]::GetFullPath((ChildPath $Root $_))}
+ $Processes=@(Get-CimInstance Win32_Process|Where-Object {$_.ExecutablePath -and $_.ExecutablePath -match '^[A-Za-z]:\\' -and $Allowed -contains [IO.Path]::GetFullPath($_.ExecutablePath)})
  foreach($Entry in $Processes){$Proc=Get-Process -Id $Entry.ProcessId -ErrorAction SilentlyContinue;if($Proc -and $Proc.MainWindowHandle -ne 0){$null=$Proc.CloseMainWindow();$null=$Proc.WaitForExit(2000)}}
- foreach($Entry in $Processes){$Current=Get-CimInstance Win32_Process -Filter ('ProcessId='+$Entry.ProcessId);if($Current -and $Current.ExecutablePath -eq $Entry.ExecutablePath){Stop-Process -Id $Entry.ProcessId -Force}}
+ for($Round=0;$Round -lt 10;$Round++){
+  $Remaining=@(Get-CimInstance Win32_Process|Where-Object {$_.ExecutablePath -and $_.ExecutablePath -match '^[A-Za-z]:\\' -and $Allowed -contains [IO.Path]::GetFullPath($_.ExecutablePath)})
+  if(!$Remaining.Count){break}
+  foreach($Entry in $Remaining){
+   $Proc=Get-Process -Id $Entry.ProcessId -ErrorAction SilentlyContinue
+   if($Proc -and !$Proc.HasExited){Stop-Process -Id $Entry.ProcessId -Force -ErrorAction SilentlyContinue;$null=$Proc.WaitForExit(3000)}
+  }
+  Start-Sleep -Milliseconds 100
+ }
 }
 function ClearBackup([string]$Root){
  if(!(Test-Path -LiteralPath $Root)){return}

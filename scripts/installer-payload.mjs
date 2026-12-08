@@ -34,12 +34,24 @@ export async function pruneDeltaFiles(directory,manifest){
  return removed;
 }
 export async function payloadManifest(directory,currentVersion){
- const files=[];
+ const entries=[];
  async function walk(root){for(const entry of await fs.readdir(root,{withFileTypes:true})){
   if(entry.isSymbolicLink())throw Error('安装文件不能是符号链接');const file=path.join(root,entry.name);
-  if(entry.isDirectory())await walk(file);else{const name=path.relative(directory,file).split(path.sep).join('/');if(name===INSTALL_MANIFEST||name==='卸载开黑搭子.exe')continue;const bytes=await fs.readFile(file);files.push({name:payloadPath(name),bytes:bytes.length,sha256:crypto.createHash('sha256').update(bytes).digest('hex')});}
+  if(entry.isDirectory())await walk(file);else{const name=path.relative(directory,file).split(path.sep).join('/');if(name===INSTALL_MANIFEST||name==='卸载开黑搭子.exe')continue;entries.push({name:payloadPath(name),file});}
  }}
- await walk(directory);return validateInstallManifest({schema:1,appId:'rift-buddy',version:currentVersion,files:files.sort((a,b)=>a.name.localeCompare(b.name,'en'))});
+ await walk(directory);
+ entries.sort((a,b)=>a.name.localeCompare(b.name,'en'));
+ const files=new Array(entries.length);let next=0;
+ await Promise.all(Array.from({length:Math.min(4,entries.length)},async()=>{
+  while(next<entries.length){
+   const idx=next++,{name,file}=entries[idx];
+   const hash=crypto.createHash('sha256'),handle=await fs.open(file,'r');let bytes=0;
+   try{for await(const chunk of handle.createReadStream({highWaterMark:1024*1024})){bytes+=chunk.length;hash.update(chunk);}}
+   finally{await handle.close();}
+   files[idx]={name,bytes,sha256:hash.digest('hex')};
+  }
+ }));
+ return validateInstallManifest({schema:1,appId:'rift-buddy',version:currentVersion,files});
 }
 const BASE_DIR_PATTERN=/^v(\d+\.\d+\.\d+)$/;
 export async function listRecentBaseVersions(basesRoot,targetVersion,{maxBases=MAX_DELTA_PACKAGES}={}){

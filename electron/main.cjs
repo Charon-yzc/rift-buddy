@@ -281,9 +281,11 @@ async function boot(){
  const refreshBuild=refreshReference(buildCache,['builds','buildSources','hexBuilds']);
  const liveService=await import('../services/live-client.mjs');
  const {createAppUpdateService}=await import('../services/app-update.mjs');
+ const {createPublicResolver}=await import('../services/public-host.mjs');
  const {compareVersions:compareAppVersion,releasePageUrl,isReleaseNotesUrl}=await import('../src/core/app-update.mjs');
  const appUpdateBase=buildAppUpdateBase({app,storeRoot});
- const updater=()=>createAppUpdateService({...appUpdateBase,mirrorBase:state.preferences.updateMirror});
+ const appUpdateResolver=createPublicResolver();
+ const updater=()=>createAppUpdateService({...appUpdateBase,mirrorBase:state.preferences.updateMirror,resolveHost:appUpdateResolver});
  const appUpdate=createAppUpdaterCoordinator({
   guard,shell,app,updater,compareVersions:compareAppVersion,releasePageUrl,
   getState:()=>state,isQuitting:()=>quitting,markQuitting:()=>{quitting=true;},

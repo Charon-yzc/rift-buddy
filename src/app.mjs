@@ -2253,16 +2253,18 @@ async function applyPreparedRunes(page,ticket,notice=null){
  return confirmed;
 }
 async function checkAppUpdate(silent=false){
- if(['checking','downloading','verifying','installing'].includes(appUpdate.phase))return;
- appUpdate={phase:'checking',release:null,received:0,total:null,error:'',via:null};if(!silent)render();
+ if(checkAppUpdate.busy||['checking','downloading','verifying','installing','pausing','cancelling'].includes(appUpdate.phase))return;
+ checkAppUpdate.busy=true;
+ const prev=appUpdate;
+ if(!silent){appUpdate={phase:'checking',release:null,received:0,total:null,error:'',via:null};render();}
  const cleanError=message=>String(message||'请稍后重试').replace(/^Error invoking remote method '[^']+':(?: Error:)?\s*/,'');
  try{
   const snapshot=await api.checkAppUpdate(silent);
-  if(appUpdate.phase==='checking')appUpdate={incrementalFailed:Boolean(snapshot.incrementalFailed),phase:snapshot.phase,release:snapshot.release||null,received:snapshot.received||0,total:snapshot.total??null,kind:snapshot.kind||snapshot.record?.kind||'full',via:snapshot.via||null,error:snapshot.error||'',...(snapshot.record?{record:snapshot.record}:{}),...(snapshot.dismissed?{dismissed:true}:{})};
+  if(appUpdate.phase==='checking'||(silent&&appUpdate===prev))appUpdate={incrementalFailed:Boolean(snapshot.incrementalFailed),phase:snapshot.phase,release:snapshot.release||null,received:snapshot.received||0,total:snapshot.total??null,kind:snapshot.kind||snapshot.record?.kind||'full',via:snapshot.via||null,fallbackNotice:Boolean(snapshot.fallbackNotice),error:snapshot.error||'',...(snapshot.record?{record:snapshot.record}:{}),...(snapshot.dismissed?{dismissed:true}:{})};
   if(['available','current','ready','paused'].includes(snapshot.phase)){saved.preferences.lastAppUpdateCheck=new Date().toISOString();persist();}
   if(!silent){if(snapshot.phase==='available')toast(`发现新版 v${snapshot.release.version}，可下载安装`);else if(snapshot.phase==='ready')toast(snapshot.record?.kind==='incremental'?'增量更新已就绪，可安装更新':'新版安装包已就绪，可退出并安装');else if(snapshot.phase==='paused')toast('已找到上次下载，可继续下载');else if(snapshot.phase==='current')toast('软件已是最新版本');else toast('软件更新检查未完成：'+cleanError(snapshot.error),true);}
- }catch(err){appUpdate={phase:'error',release:null,received:0,total:null,error:cleanError(err.message),via:null};if(!silent)toast('软件更新检查未完成：'+appUpdate.error,true);}
- finally{if(route==='settings'||!silent)render();}
+ }catch(err){if(!silent){appUpdate={phase:'error',release:null,received:0,total:null,error:cleanError(err.message),via:null};toast('软件更新检查未完成：'+appUpdate.error,true);}else if(appUpdate.phase==='checking')appUpdate=prev;}
+ finally{checkAppUpdate.busy=false;if(route==='settings'||!silent)render();}
 }
 let updateMirrorSave=null,updateMirrorError=null,appUpdateStart=null;
 function saveUpdateMirror(value){
@@ -2273,7 +2275,8 @@ function saveUpdateMirror(value){
 }
 async function downloadAppUpdate(options = {}){
  if(appUpdateStart)return;
- const request={previous:{...appUpdate},waitingSource:true};appUpdateStart=request;appUpdate={...appUpdate,phase:'downloading',incrementalFailed:false,error:''};render();
+ const keepPaused=appUpdate.phase==='paused'&&!options?.forceFull;
+ const request={previous:{...appUpdate},waitingSource:true};appUpdateStart=request;appUpdate={...appUpdate,phase:'downloading',incrementalFailed:false,fallbackNotice:false,error:'',...(keepPaused?{}:{received:0,total:null,via:null}),kind:options?.forceFull?'full':appUpdate.kind};render();
  try{
   while(updateMirrorSave){await updateMirrorSave;if(appUpdateStart!==request)return;}
   if(appUpdateStart!==request)return;
@@ -2289,7 +2292,7 @@ async function downloadAppUpdate(options = {}){
 }
 async function stopAppUpdateDownload(pause=false){
  const request=appUpdateStart?.waitingSource?appUpdateStart:null;
- if(request){appUpdateStart=null;appUpdate={...request.previous,phase:pause?'paused':'cancelling',error:''};render();if(pause)return;}
+ if(request){appUpdateStart=null;appUpdate={...request.previous,phase:pause?(request.previous.phase==='paused'?'paused':'available'):'cancelling',error:''};render();if(pause)return;}
  try{
   await (pause?api.pauseAppUpdate():api.cancelAppUpdate());
   if(request&&!appUpdateStart&&appUpdate.phase==='cancelling'){appUpdate={...request.previous,phase:'available',error:''};render();}
@@ -2771,7 +2774,7 @@ document.addEventListener('click',async event=>{
  else if(action==='app-update-pause')await stopAppUpdateDownload(true);
  else if(action==='app-update-install')await installAppUpdate();
  else if(action==='app-update-open-folder'){if(!api.openAppUpdateFolder)throw Error('请在桌面版打开更新文件夹');try{await api.openAppUpdateFolder();}catch(error){toast(String(error.message||'无法打开更新文件夹').replace(/^Error invoking remote method '[^']+':(?: Error:)?\s*/,''),true);}}
- else if(action==='app-update-delete'){try{await api.deleteAppUpdate();appUpdate={phase:'idle',release:null,received:0,total:null,error:'',via:null};render();}catch(err){toast(err.message,true);}}
+ else if(action==='app-update-delete'){try{await api.deleteAppUpdate();appUpdate={phase:'idle',release:null,received:0,total:null,error:'',via:null,kind:'full',fallbackNotice:false,incrementalFailed:false};render();}catch(err){toast(String(err.message||'清理未完成').replace(/^Error invoking remote method '[^']+':(?: Error:)?\s*/,''),true);}}
  else if(action==='app-update-dismiss'){saved.preferences.dismissedAppVersion=appUpdate.release?.tag;await persist();appUpdate={phase:'current',dismissed:true,release:appUpdate.release,received:0,total:null,error:'',via:null};render();}
 else if(action==='app-update-mirror-preset'){await saveUpdateMirror(String(el.dataset.url||''));render();}
 else if(action==='app-update-mirror-clear'){await saveUpdateMirror('');render();}

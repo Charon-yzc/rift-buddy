@@ -37,25 +37,36 @@ export function filePatch(name,base,target){
   else if(typeof hit==='number'){if(hit!==offset)index.set(key,new Set([hit,offset]));}
   else hit.add(offset);
  });
- const operations=[];let reusedBytes=0;
+ const operations=[];let reusedBytes=0,literalChunks=[],literalBytes=0;
+ const flushLiteral=()=>{
+  if(!literalBytes)return;
+  const combined=literalChunks.length===1?literalChunks[0]:Buffer.concat(literalChunks,literalBytes);
+  operations.push({data:combined.toString('base64'),bytes:literalBytes});
+  literalChunks=[];literalBytes=0;
+ };
  forEachChunk(target,(offset,length)=>{
   const bytes=target.subarray(offset,offset+length),matches=index.get(length+':'+sha(bytes));
-  const previous=operations.length?operations[operations.length-1]:undefined;
   if(matches!==undefined){
+   flushLiteral();
+   const previous=operations.length?operations[operations.length-1]:undefined;
    const contiguous=previous?.copy!==undefined?previous.copy+previous.bytes:-1;
    const copy=typeof matches==='number'?matches:matches.has(contiguous)?contiguous:matches.has(offset)?offset:matches.values().next().value;
    if(previous?.copy!==undefined&&contiguous===copy)previous.bytes+=length;
    else operations.push({copy,bytes:length});
    reusedBytes+=length;
-  }else operations.push({data:bytes.toString('base64'),bytes:length});
+  }else{
+   if(literalBytes&&literalBytes+length>maxChunk)flushLiteral();
+   literalChunks.push(bytes);literalBytes+=length;
+  }
  });
+ flushLiteral();
  return {name,baseBytes:base.length,baseSha256:sha(base),targetBytes:target.length,targetSha256:sha(target),operations,reusedBytes};
 }
 
 async function readPayload(root,row){
  const filename=path.join(root,payloadPath(row.name)),stat=await fs.lstat(filename);
  if(!stat.isFile()||stat.isSymbolicLink()||stat.size!==row.bytes)throw Error('Binary patch source file differs from its manifest');
- const absolute=path.resolve(root),real=await fs.realpath(filename);if(!real.toLowerCase().startsWith(absolute.toLowerCase()+path.sep))throw Error('Binary patch source escaped its directory');
+ const absolute=await fs.realpath(root),real=await fs.realpath(filename);if(!real.toLowerCase().startsWith(absolute.toLowerCase()+path.sep))throw Error('Binary patch source escaped its directory');
  const bytes=await fs.readFile(filename);if(sha(bytes)!==row.sha256)throw Error('Binary patch source checksum differs');return bytes;
 }
 
@@ -73,7 +84,9 @@ export async function binaryPatches(baseDirectory,targetDirectory,base,target,ch
   // Repetitive JSON literals can be large before compression but much smaller
   // than re-downloading app.asar. Require a clear compressed saving in that case.
   if(patchByteLength>=row.bytes*.5&&gzipSync(Buffer.from(patchJson)).length>=gzipSync(targetBytes).length*.5)continue;
-  totalJsonBytes+=patchByteLength+(files.length?1:0);
+  const addedBytes=patchByteLength+(files.length?1:0);
+  if(files.length>=200||totalJsonBytes+addedBytes>maxDescriptorBytes)continue;
+  totalJsonBytes+=addedBytes;
   reusedBytes+=patch.reusedBytes;files.push(patch);
  }
  const descriptor={schema:1,files};
