@@ -46,35 +46,41 @@ test('streaming inactivity timer resets on flowing data and fails over a hung pr
  const bin=crypto.randomBytes(32768),binSha=sha(bin);
  t.mock.timers.enable({apis:['setTimeout']});
  let activeReq,hungHits=0,directHits=0;
+ const mirrorReady=Promise.withResolvers(),directReady=Promise.withResolvers();
+ let waitNextProgress=null;
+ const nextProgress=()=>new Promise(resolve=>{waitNextProgress=resolve;});
  const request=(url,options,cb)=>{
   const u=new URL(url.href||url);
   const req=new EventEmitter();req.destroy=()=>{req.destroyed=true;};
   if(u.hostname==='mirror.smoke'){
    hungHits++;
-   req.end=()=>queueMicrotask(()=>{const res=new EventEmitter();res.resume=()=>{};res.destroy=()=>{req.destroyed=true;};res.statusCode=200;res.headers={'content-length':String(bin.length)};cb(res);});
+   req.end=()=>queueMicrotask(()=>{const res=new EventEmitter();res.resume=()=>{};res.destroy=()=>{req.destroyed=true;};res.statusCode=200;res.headers={'content-length':String(bin.length)};cb(res);mirrorReady.resolve();});
    return req;
   }
   req.end=()=>queueMicrotask(()=>{
    const res=new EventEmitter();res.resume=()=>{};res.destroy=()=>{};res.statusCode=200;
    if(u.pathname.endsWith('.txt')){res.headers={};cb(res);res.emit('data',Buffer.from(`${binSha}  ${setupFileName('99.0.0')}\n`));res.emit('end');req.emit('close');return;}
-   directHits++;activeReq=res;res.headers={'content-length':String(bin.length)};cb(res);
+   directHits++;activeReq=res;res.headers={'content-length':String(bin.length)};cb(res);directReady.resolve();
   });
   return req;
  };
  const s=createAppUpdateService({currentVersion:'1.0.0',tempDir:dir,storeFile:path.join(dir,'app-update.json'),mirrorBase:'https://mirror.smoke',lookup:async()=>[{address:'8.8.8.8',family:4}],request});
  const events=[];
- const promise=s.download({version:'99.0.0',tag:'v99.0.0'},{onProgress:e=>events.push(e)});
- const waitUntil=async cond=>{for(let i=0;i<100&&!cond();i++)await new Promise(r=>setImmediate(r));};
- await waitUntil(()=>events.some(e=>e.via==='mirror'&&e.total===bin.length));
+ const promise=s.download({version:'99.0.0',tag:'v99.0.0'},{onProgress:e=>{events.push(e);if(e.stage==='downloading'&&e.via==='direct'&&e.received>0){const fn=waitNextProgress;waitNextProgress=null;fn?.();}}});
+ await mirrorReady.promise;
+ await Promise.resolve();
  assert.equal(hungHits,1);
  // Mirror hangs for 31s -> fails over in ~30s instead of waiting 600s!
  t.mock.timers.tick(30001);
- await waitUntil(()=>directHits===1&&events.some(e=>e.via==='direct'&&e.total===bin.length));
+ await directReady.promise;
+ await Promise.resolve();
  assert.equal(directHits,1);
  assert.ok(events.some(e=>e.note==='mirror-fallback'));
  // Direct drips slowly every 20s past 40s (>30s single timer) and completes cleanly!
- t.mock.timers.tick(20000);activeReq.emit('data',bin.subarray(0,16384));await new Promise(r=>setImmediate(r));
- t.mock.timers.tick(20000);activeReq.emit('data',bin.subarray(16384));await new Promise(r=>setImmediate(r));
+ const p1=nextProgress();
+ t.mock.timers.tick(20000);activeReq.emit('data',bin.subarray(0,16384));await p1;
+ const p2=nextProgress();
+ t.mock.timers.tick(20000);activeReq.emit('data',bin.subarray(16384));await p2;
  activeReq.emit('end');
  const record=await promise;t.mock.timers.reset();
  assert.equal(record.sha256,binSha);assert.equal(record.fallback,true);
