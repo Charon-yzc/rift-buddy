@@ -64,14 +64,14 @@ test('jungle HUD shows the next full camp name, marks only manual progress and p
  assert.doesNotMatch(view.html(),/data-value="(?:start|half|step):/);
 });
 
-test('the jungle window accepts only valid stage controls from its own renderer and persists the route plan',async()=>{
+test('the jungle window accepts only valid stage controls from its own renderer and persists the route plan',async t=>{
  const nativeRequire=createRequire(import.meta.url),handlers={},area={x:0,y:0,width:1920,height:1080},windows=[];
  let state={jungleNotes:{start:'red',half:'red',lane:'mid',at:100,pushed:true}};
  class Window extends EventEmitter{
   constructor(options){super();this.bounds=options;this.sent=[];this.webContents=new EventEmitter();this.webContents.mainFrame={};this.webContents.send=(...args)=>this.sent.push(args);this.webContents.setWindowOpenHandler=()=>{};windows.push(this);}
   getBounds(){return this.bounds;}setBounds(value){this.bounds=value;}isDestroyed(){return false;}isVisible(){return true;}showInactive(){}hide(){}setOpacity(){}setAlwaysOnTop(){}loadFile(){}destroy(){}
  }
- const module={exports:{}},peek={unfold(){},fold(){},active:()=>false,visible:()=>false,destroy(){},sync(){}},resize={active:()=>false,cancel(){},control(){}};
+ const module={exports:{}},peekTransitions=[],peek={folded:false,unfold(){this.folded=false;},fold(){this.folded=true;},active(){return this.folded;},visible:()=>false,destroy(){},sync(visible){peekTransitions.push(visible);}},resize={active:()=>false,cancel(){},control(){}};
  vm.runInNewContext(fs.readFileSync(new URL('../electron/jungle-window.cjs',import.meta.url),'utf8'),{module,setTimeout,clearTimeout,require:name=>name==='electron'?{BrowserWindow:Window,ipcMain:{handle:(name,fn)=>{handlers[name]=fn;}}}:name==='./window-peek.cjs'?()=>peek:name==='./window-resize.cjs'?()=>resize:nativeRequire(name)});
  const payload=()=>({phase:'InProgress',referenceRevision:7,model:{champion:{id:'Elise'},selection:{id:'Elise',role:'jungle',mode:'rift'},mode:'rift',matchId:'9',source:'OP.GG',jungle:make('Elise',state.jungleNotes),live}});
  const jungleWindow=module.exports({root:fileURLToPath(new URL('..',import.meta.url)),getState:()=>state,setState:async next=>{state=next;},getPayload:payload,getArea:()=>area,getGameBounds:()=>null,getScale:()=>1,isQuitting:()=>false,onChange:()=>{},showDetails:()=>{},diagnostic:()=>{}});
@@ -84,5 +84,12 @@ test('the jungle window accepts only valid stage controls from its own renderer 
  await assert.rejects(control(event,'note','stage:done'),/标记不正确/);
  await assert.rejects(control(event,'note','start:other'),/标记不正确/);
  assert.throws(()=>control({sender:{},senderFrame:{}},'note','stage:opening'),/不允许/);
+ await t.test('a folded jungle tab receives one visibility decision per publication',async()=>{
+  await control(event,'fold');
+  jungleWindow.publish();assert.deepEqual(peekTransitions.splice(0),[true]);
+  jungleWindow.publish({...payload(),model:{}});assert.deepEqual(peekTransitions.splice(0),[false]);
+  state={...state,jungleWidget:{enabled:false}};
+  jungleWindow.publish();assert.deepEqual(peekTransitions.splice(0),[false]);
+ });
  jungleWindow.destroy();
 });

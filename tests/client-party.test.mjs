@@ -1,7 +1,26 @@
 import test from 'node:test';import assert from 'node:assert/strict';
-import {publicPlayerIdentity,normalizePartyIds,sanitizeLobbyParty,lobbyPartyMembers,resolveClientParty,clientRenderIdentity} from '../src/core/client-party.mjs';
+import {publicPlayerIdentity,publicPlayerName,normalizePartyIds,sanitizeLobbyParty,lobbyPartyMembers,resolveClientParty,clientRenderIdentity} from '../src/core/client-party.mjs';
 const self={puuid:'public-own-identity-0001',summonerId:10,gameName:'本人',tagLine:'CN'},friend={puuid:'public-friend-identity-002',summonerId:11,gameName:'队友',tagLine:'CN'};
 const session={localPlayerCellId:0,myTeam:[{...self,cellId:0},{...friend,cellId:1},{cellId:2,summonerId:12}]};
+
+test('public display names and Riot ID aliases work without exposing hidden or internal names',()=>{
+ const player={puuid:friend.puuid,riotIdGameName:'别名',riotIdTagline:'CN1',summonerName:'旧名'};
+ assert.equal(publicPlayerName(player),'别名');
+ assert.equal(publicPlayerIdentity(player).riotId,'别名#CN1');
+ assert.equal(publicPlayerName({displayName:'公开姓名'}),'公开姓名');
+ assert.deepEqual(publicPlayerIdentity({displayName:'公开姓名'}),{summonerName:'公开姓名'});
+ assert.equal(publicPlayerIdentity({displayName:'公开姓名#CN1'}).riotId,'公开姓名#CN1');
+ const internal={internalName:'内部姓名',summonerInternalName:'内部账号'};
+ assert.equal(publicPlayerName(internal),'');
+ assert.deepEqual(publicPlayerIdentity(internal),{});
+ for(const nameVisibilityType of ['HIDDEN','anonymous','OBFUSCATED']){
+  const hidden={...player,displayName:'不可见',nameVisibilityType};
+  assert.equal(publicPlayerName(hidden),'');
+  assert.deepEqual(publicPlayerIdentity(hidden),{});
+  const draft={...session,myTeam:[session.myTeam[0],{...hidden,cellId:1,identity:publicPlayerIdentity(player)}]};
+  assert.deepEqual(resolveClientParty(draft,null,['别名#CN1'],101).members.map(member=>member.cellId),[0]);
+ }
+});
 
 test('only existing public complete Riot IDs provide exact room identity evidence, never hidden or guessed tags',()=>{
  const lobby=sanitizeLobbyParty({localMember:self,members:[self,friend]},100);assert.equal(lobbyPartyMembers(lobby).find(m=>!m.local).publicRiotId,'队友#CN');

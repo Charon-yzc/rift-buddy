@@ -36,6 +36,8 @@ export function createRoomActionHandler(ctx) {
   const resolveLocalPickEligibility = ctx.localPickEligibility || localPickEligibility;
   const doc = () => ctx.document || document;
 
+  const roomViewContext = () => ({room: ctx.state.room, client: ctx.state.client, streamer: !!ctx.history.state.streamer});
+
   const ballotRows = () => {
     const s = ctx.state;
     const eligibility = resolveLocalPickEligibility(s.client, s.slots, s.data.champions, {
@@ -273,7 +275,7 @@ export function createRoomActionHandler(ctx) {
         row,
         champ: ctx.champ,
         roleName: ctx.roleName,
-        streamer: !!ctx.history.state.streamer,
+        ...roomViewContext(),
       });
       return true;
     }
@@ -298,7 +300,7 @@ export function createRoomActionHandler(ctx) {
         };
         overlay.innerHTML = roomConfigurationDialog(s.roomConfigurationView.config, s.data, row.from, s.roomConfigurationView.strategy, {
           localStrategy: s.roomConfigurationView.localStrategy,
-          streamer: !!ctx.history.state.streamer,
+          ...roomViewContext(),
         });
       } else {
         overlay.innerHTML = roomMissingConfigurationDialog({
@@ -307,7 +309,7 @@ export function createRoomActionHandler(ctx) {
           mode: 'rift',
           nick: row.from,
           champ: ctx.champ,
-          streamer: !!ctx.history.state.streamer,
+          ...roomViewContext(),
         });
       }
       return true;
@@ -565,7 +567,7 @@ export function createRoomActionHandler(ctx) {
         };
         overlay.innerHTML = roomConfigurationDialog(s.roomConfigurationView.config, s.data, member.nick, s.roomConfigurationView.strategy, {
           localStrategy: s.roomConfigurationView.localStrategy,
-          streamer: !!ctx.history.state.streamer,
+          ...roomViewContext(),
         });
       } else {
         overlay.innerHTML = roomMissingConfigurationDialog({
@@ -574,7 +576,7 @@ export function createRoomActionHandler(ctx) {
           mode: el.dataset.mode || null,
           nick: member?.nick || el.dataset.member || '队友',
           champ: ctx.champ,
-          streamer: !!ctx.history.state.streamer,
+          ...roomViewContext(),
         });
       }
       return true;

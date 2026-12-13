@@ -45,12 +45,15 @@ export function autoRoomNick({fillRandom}={}){
  return `队友-${makeMemberId(fillRandom)}`;
 }
 
-// The room service knows nothing about parties: main adds the auto marker,
-// the derived pin and the last failure to the snapshots it publishes.
-export function decorateAutoRoom(snapshot,{auto=false,pin=null,error='',retryAt=null}={}){
+const IDLE_REASONS=new Set(['no-key','waiting-party','blocked','retrying','room-busy','disabled','connecting']);
+
+// The coordinator decorates local snapshots after the room service has
+// built them. Expose only fixed state labels for the automatic decision.
+export function decorateAutoRoom(snapshot,{auto=false,pin=null,error='',retryAt=null,reason}={}){
  if(!snapshot)return snapshot;
  if(snapshot.mode!=='idle')return auto?{...snapshot,auto:true,...(pin?{pin}:{})}:snapshot;
  const next={...snapshot};
+ if(IDLE_REASONS.has(reason))next.autoReason=reason;
  if(error)next.autoError=error;
  if(Number.isFinite(retryAt))next.autoRetryAt=retryAt;
  return next;
@@ -59,7 +62,7 @@ export function decorateAutoRoom(snapshot,{auto=false,pin=null,error='',retryAt=
 // Rules are evaluated in this order; only `hold` is a no-op. `partyGoneForMs`
 // and `offlineForMs` are stopwatches owned by the caller: a transient read
 // failure must not drop a healthy room.
-export function autoRoomDecision({enabled,connected,phase,lobbyKey,lobbyCount,activeAutoKey,manualRoomActive,blockedKey,failedKey,failedRetryAt,partyGoneForMs,offlineForMs,now}={}){
+export function autoRoomDecision({enabled,connected,phase,lobbyKey,lobbyCount,activeAutoKey,activeAutoLink,manualRoomActive,blockedKey,failedKey,failedRetryAt,partyGoneForMs,offlineForMs,now}={}){
  const key=sanitizePartyKey(lobbyKey);
  if(!enabled)return activeAutoKey?{action:'leave',key:activeAutoKey,reason:'disabled'}:{action:'hold',reason:'disabled'};
  if(!connected||!AUTO_ROOM_PHASES.includes(phase)){
@@ -82,7 +85,9 @@ export function autoRoomDecision({enabled,connected,phase,lobbyKey,lobbyCount,ac
  // A caller that cannot say what time it is must not skip a backoff it may
  // still be inside: treat an unknown clock as "not yet expired".
  if(failedKey===key&&Number.isFinite(failedRetryAt)&&(!Number.isFinite(now)||now<failedRetryAt))return stale?{action:'leave',key:activeAutoKey,reason:'party-changed'}:{action:'hold',key,reason:'retrying'};
- if(activeAutoKey===key)return {action:'hold',key,reason:'connected'};
+ // The relay owns the retry budget. Holding a failed room preserves its
+ // target and lets the player retry explicitly without restarting that loop.
+ if(activeAutoKey===key)return {action:'hold',key,reason:['connected','reconnecting','failed'].includes(activeAutoLink)?activeAutoLink:'connecting'};
  if(activeAutoKey)return {action:'switch',key,reason:'switch'};
  return {action:'join',key,reason:'join'};
 }

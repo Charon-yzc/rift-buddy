@@ -3,13 +3,19 @@ const {pathToFileURL}=require('node:url');
 const tabs=new Map();let registered=false;
 const TAB_WIDTH=28,TAB_HEIGHT=64,TAB_GAP=8;
 module.exports=function createWindowPeek({root,getWindow,getArea,title,onRestore,getPresentation=()=>undefined,level='floating'}){
- const {BrowserWindow,ipcMain}=require('electron');let tab=null,folded=false,shown=false,side='right',releaseTimer=null,shapeKey='';
+ const {BrowserWindow,ipcMain}=require('electron');let tab=null,folded=false,shown=false,side='right',releaseTimer=null,shapeKey='',payloadKey='';
  if(!registered){registered=true;ipcMain.handle('peek-control',(event,action)=>{const item=tabs.get(event.sender.id);if(!item||event.senderFrame!==event.sender.mainFrame)throw Error('不允许此操作');if(action==='bootstrap')return item.payload();if(action==='restore')return item.restore();throw Error('收起按钮操作不正确');});}
  function payload(){
   const presentation=getPresentation();
   return presentation?{title,side,presentation:{theme:presentation.theme,textScale:presentation.textScale}}:{title,side};
  }
- function refreshPresentation(){if(tab&&!tab.isDestroyed())tab.webContents.send('peek-update',payload());}
+ function refreshPresentation(){
+  if(!tab||tab.isDestroyed())return;
+  const value=payload(),key=JSON.stringify(value);
+  if(key===payloadKey)return;
+  payloadKey=key;
+  tab.webContents.send('peek-update',value);
+ }
  function place(){if(!tab||tab.isDestroyed())return;const area=getArea(),b=getWindow()?.getBounds()||area;side=b.x+b.width/2<area.x+area.width/2?'left':'right';
   // Windows can enforce a native minimum wider than the requested 28 DIP.
   // Position the actual window, so its restore button stays inside the screen.
@@ -22,7 +28,7 @@ module.exports=function createWindowPeek({root,getWindow,getArea,title,onRestore
   const y=candidates.filter(top=>top>=area.y&&top+height<=area.y+area.height)
    .sort((a,b)=>Math.abs(a-preferredY)-Math.abs(b-preferredY)||b-a)
    .find(top=>occupied.every(other=>top>=other.y+other.height+TAB_GAP||top+height+TAB_GAP<=other.y))??preferredY;
-  const next={x,y,width,height};if(['x','y','width','height'].some(k=>measured[k]!==next[k]))tab.setBounds(next);
+  const next={x,y,width,height};if(['x','y','width','height'].some(k=>Math.abs(measured[k]-next[k])>2))tab.setBounds(next);
   const actual=tab.getBounds(),wingWidth=Math.min(TAB_WIDTH,actual.width);
   const left=side==='left'?0:actual.width-wingWidth,key=[left,wingWidth,actual.height].join('/');
   if(tab.setShape&&key!==shapeKey){
@@ -31,7 +37,7 @@ module.exports=function createWindowPeek({root,getWindow,getArea,title,onRestore
   }
   refreshPresentation();
  }
- function create(){const created=new BrowserWindow({width:TAB_WIDTH,height:TAB_HEIGHT,frame:false,transparent:true,resizable:false,focusable:false,show:false,skipTaskbar:true,alwaysOnTop:true,title:'开黑搭子 · 展开'+title,backgroundColor:'#00000000',webPreferences:{preload:path.join(root,'electron/peek-preload.cjs'),contextIsolation:true,nodeIntegration:false,sandbox:true}});tab=created;shapeKey='';
+ function create(){const created=new BrowserWindow({width:TAB_WIDTH,height:TAB_HEIGHT,frame:false,transparent:true,resizable:false,focusable:false,show:false,skipTaskbar:true,alwaysOnTop:true,title:'开黑搭子 · 展开'+title,backgroundColor:'#00000000',webPreferences:{preload:path.join(root,'electron/peek-preload.cjs'),contextIsolation:true,nodeIntegration:false,sandbox:true}});tab=created;shapeKey='';payloadKey='';
   created.setAlwaysOnTop(true,level);tabs.set(created.webContents.id,{tab:created,payload,restore});created.webContents.setWindowOpenHandler(()=>({action:'deny'}));created.webContents.on('will-navigate',(event,url)=>{if(url!==pathToFileURL(path.join(root,'src/peek.html')).href)event.preventDefault();});
   created.once('ready-to-show',()=>{if(tab!==created||created.isDestroyed())return;place();if(folded&&shown)created.showInactive();});const id=created.webContents.id;created.on('closed',()=>{tabs.delete(id);if(tab===created)tab=null;});created.loadFile(path.join(root,'src/peek.html'));
  }

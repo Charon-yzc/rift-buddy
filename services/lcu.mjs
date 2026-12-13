@@ -9,7 +9,7 @@ import {sanitizeGame,identifyMode} from '../src/core/game-mode.mjs';
 import {confirmedDraftBans,publicChampionKey,publicDraftTeam,validPublicCellId} from '../src/core/ranked-draft.mjs';
 import {RUNE_PHASES,runeWriteContext,validateRuneWriteContext,sameRuneWriteContext} from '../src/core/rune-context.mjs';
 import {normalizeChampionIds,pickEligibilityContext} from '../src/core/pick-eligibility.mjs';
-import {publicPlayerIdentity,publicPlayerName,sameIdentity,lobbyPartyMembers,sanitizeLobbyParty,freshDraftLobby,resolveClientParty,normalizePartyIds} from '../src/core/client-party.mjs';
+import {hasPublicIdentity,publicPlayerIdentity,publicPlayerName,sameIdentity,lobbyPartyMembers,sanitizeLobbyParty,freshDraftLobby,resolveClientParty,normalizePartyIds} from '../src/core/client-party.mjs';
 import {LOBBY_PHASES,LOBBY_AUTO_FRESH_MS} from '../src/core/room-auto.mjs';
 import {allowedHistoryRoute} from './match-history-routes.mjs';
 import {sgpServerId} from './match-history-sgp.mjs';
@@ -40,9 +40,17 @@ function verifiedDraftParty(session,lobby){
  }
  return matched.size===lobby.members.length;
 }
-// A display name read back from the client: trimmed, bounded, no control
-// characters. Anything else is treated as no name, never guessed.
-const cleanDisplayName=value=>{const text=typeof value==='string'?value.trim().normalize('NFKC'):'';return /^[^\r\n\0]{1,64}$/.test(text)?text:'';};
+function draftGameId(session,game){
+ if(!session)return null;
+ const flowId=/^[1-9]\d{0,19}$/.test(game.gameId)?game.gameId:null;
+ return session.gameId&&flowId&&session.gameId!==flowId?null:session.gameId||flowId;
+}
+function draftPartyIdentities(session,raw){
+ return {...session,myTeam:session.myTeam.map(p=>{
+  const player=raw.myTeam?.find(m=>Number(m.cellId)===p.cellId);
+  return {...p,identity:publicPlayerIdentity(player),displayName:publicPlayerName(player)};
+ })};
+}
 // Read-only summoner lookups by stable account id. Both stay on loopback and
 // carry no credentials; the puuid shape mirrors the identity validator.
 const SUMMONER_BY_ID=/^\/lol-summoner\/v1\/summoners\/[1-9]\d{0,19}$/;
@@ -190,25 +198,31 @@ export async function clientSnapshot(installPath='',{discover=discoverClient,req
   const recovery=cache.recovery;
   let phase=await request(auth,'/lol-gameflow/v1/gameflow-phase'),session=null,rawSession=null,eligibility=null;
   phaseRead=true;delete cache.recovery;
-  let denied=false,transitionLobby=null;
-  if(LOBBY_PHASES.includes(phase)){
-   // Ready check can turn into selection during the lobby read. Complete
-   // that selection snapshot now instead of publishing a phase without it.
+  let denied=false,transitionLobby=null,hiddenLobbySelf=false;
+  // A transition within the lobby phases warrants one more read. Ready check
+  // may also advance to selection, where the draft must confirm the party.
+  for(let i=0;i<2&&LOBBY_PHASES.includes(phase);i++){
    let lobby,readLobby=false,after=phase;
    try{lobby=await request(auth,'/lol-lobby/v2/lobby');readLobby=true;}
-   catch(error){if(error.status===401)throw error;if(['None','Lobby'].includes(phase))cache.lobby=null;}
+   catch(error){if(error.status===401)throw error;denied||=accessDenied(error);if(['None','Lobby'].includes(phase))cache.lobby=null;}
    if(readLobby||phase==='ReadyCheck')try{after=await request(auth,'/lol-gameflow/v1/gameflow-phase');}
-   catch(error){if(error.status===401)throw error;readLobby=false;if(['None','Lobby'].includes(phase))cache.lobby=null;}
-   if(readLobby&&after===phase){cache.lobby=sanitizeLobbyParty(lobby,now());cache.gameId=null;}
+   catch(error){if(error.status===401)throw error;denied||=accessDenied(error);readLobby=false;if(['None','Lobby'].includes(phase))cache.lobby=null;}
+   if(readLobby&&after===phase){
+    hiddenLobbySelf=!!lobby?.localMember&&!hasPublicIdentity(lobby.localMember);
+    cache.lobby=sanitizeLobbyParty(lobby,now());cache.gameId=null;
+   }
    else if(readLobby&&after==='ChampSelect'&&phase!=='None')transitionLobby=sanitizeLobbyParty(lobby,now());
+   const retry=readLobby&&after!==phase&&LOBBY_PHASES.includes(after);
+   if(retry)cache.lobby=null; // An unstable reread cannot revive an earlier party.
    phase=after;
+   if(!retry)break;
   }
   if(phase==='ChampSelect'){
    rawSession=await request(auth,'/lol-champ-select/v1/session');session=sanitizeSession(rawSession);
    const context=pickEligibilityContext(session);
    const reads=await Promise.allSettled(['pickable-champion-ids','disabled-champion-ids'].map(name=>request(auth,'/lol-champ-select/v1/'+name)));
    if(reads.some(r=>r.status==='rejected'&&r.reason?.status===401))throw Error('客户端连接已变化，请重新连接');
-   denied=reads.some(r=>r.status==='rejected'&&accessDenied(r.reason));
+   denied||=reads.some(r=>r.status==='rejected'&&accessDenied(r.reason));
    const [pickable,disabled]=reads.map(r=>r.status==='fulfilled'?normalizeChampionIds(r.value):null);
    eligibility={pickable,disabled,context,localPlayerCellId:session.localPlayerCellId,receivedAt:new Date(now()).toISOString()};
    if(pickable!==null||disabled!==null){
@@ -219,32 +233,76 @@ export async function clientSnapshot(installPath='',{discover=discoverClient,req
     if(context!==pickEligibilityContext(session))eligibility=null;
    }
   }
-  let game={};try{game=sanitizeGame(await request(auth,'/lol-gameflow/v1/session'));}catch(error){denied||=accessDenied(error);}
-  const flowId=/^[1-9]\d{0,19}$/.test(game.gameId)?game.gameId:null;
-  const draftId=phase==='ChampSelect'&&session&&!(session.gameId&&flowId&&session.gameId!==flowId)?session.gameId||flowId:null;
-  const identities=session?{...session,myTeam:session.myTeam.map(p=>{const raw=rawSession.myTeam?.find(m=>Number(m.cellId)===p.cellId);return {...p,identity:publicPlayerIdentity(raw),displayName:publicPlayerName(raw)};})}:null;
+  const readGame=async()=>{
+   try{return sanitizeGame(await request(auth,'/lol-gameflow/v1/session'));}
+   catch(error){denied||=accessDenied(error);return {};}
+  };
+  let game=await readGame();
+  let draftId=phase==='ChampSelect'?draftGameId(session,game):null;
+  let identities=session?draftPartyIdentities(session,rawSession):null;
   const canRecover=!!recovery&&!denied&&draftId===recovery.gameId&&freshDraftLobby(recovery.lobby,now())&&verifiedDraftParty(identities,recovery.lobby);
-  const gameId=String(session?.gameId||game.gameId||'');
+  let gameId=String(session?.gameId||game.gameId||'');
   if(session&&cache.gameId&&gameId&&cache.gameId!==gameId)cache.lobby=null;
   if(!denied&&draftId&&transitionLobby&&verifiedDraftParty(identities,transitionLobby))cache.lobby=transitionLobby;
+  if(!denied&&draftId&&!canRecover&&(!cache.lobby?.key||!freshDraftLobby(cache.lobby,now()))){
+   try{
+    const candidate=sanitizeLobbyParty(await request(auth,'/lol-lobby/v2/lobby'),now());
+    // The extra read can itself straddle a draft change.
+    if(candidate&&(candidate.key||!freshDraftLobby(cache.lobby,now()))&&verifiedDraftParty(identities,candidate)){
+     const after=await request(auth,'/lol-gameflow/v1/gameflow-phase');
+     if(after!=='ChampSelect'){
+      phase=after;session=rawSession=identities=eligibility=draftId=null;
+      cache.lobby=cache.gameId=null;
+     }else{
+      const current=await request(auth,'/lol-champ-select/v1/session'),currentSession=sanitizeSession(current);
+      const currentGame=await readGame();
+      const currentId=draftGameId(currentSession,currentGame);
+      if(currentId!==draftId||pickEligibilityContext(currentSession)!==pickEligibilityContext(session))eligibility=null;
+      rawSession=current;session=currentSession;game=currentGame;identities=draftPartyIdentities(session,rawSession);
+      gameId=String(session.gameId||game.gameId||'');
+      if(!denied&&currentId===draftId&&verifiedDraftParty(identities,candidate))cache.lobby=candidate;
+      else cache.lobby=null;
+      draftId=currentId;
+     }
+    }
+   }catch(error){if(error.status===401)throw error;denied||=accessDenied(error);}
+  }
   if(session&&gameId)cache.gameId=gameId;
   const partyAt=now(),lobbyFresh=freshLobby(cache.lobby,partyAt)&&LOBBY_PHASES.includes(phase);
-  const ownIdentity=lobbyFresh?cache.lobby.local:publicPlayerIdentity(rawSession?.myTeam?.find(p=>p.cellId===session?.localPlayerCellId));
-  const baseName=ownIdentity?.riotId||(lobbyFresh?cache.lobby.localName:publicPlayerName(rawSession?.myTeam?.find(p=>p.cellId===session?.localPlayerCellId)))||'';
-  let nameIdentity={...ownIdentity},detectedName=baseName;
+  const localPlayer=identities?.myTeam.find(p=>p.cellId===session.localPlayerCellId);
+  const ownIdentity=lobbyFresh?cache.lobby.local:localPlayer?.identity;
+  const rawLocalPlayer=rawSession?.myTeam?.find(p=>Number(p.cellId)===session?.localPlayerCellId);
+  const ownHidden=hiddenLobbySelf||!!rawLocalPlayer&&!hasPublicIdentity(rawLocalPlayer);
+  const baseName=ownIdentity?.riotId||(lobbyFresh?cache.lobby.localName:localPlayer?.displayName)||'';
+  let nameIdentity={...ownIdentity},nameOwner=ownIdentity,detectedName=baseName;
   const identityKey=value=>value?.puuid||value?.summonerId||'';
   const seed=identityKey(nameIdentity);
-  if(seed&&cache.own?.seed&&seed!==cache.own.seed){cache.own=null;cache.ownReadAt=0;}
-  const readDisplay=async route=>{try{const player=await request(auth,route),identity=publicPlayerIdentity(player);nameIdentity={...nameIdentity,...identity};return identity.riotId||publicPlayerName(player)||cleanDisplayName(player?.displayName);}catch(error){denied||=accessDenied(error);return '';}};
+  const changedAccount=seed&&cache.own&&seed!==cache.own.seed&&!sameIdentity(ownIdentity,cache.own.identity);
+  if(ownHidden||changedAccount){cache.own=null;delete cache.ownReadAt;}
+  // A plain name with no stable identifier cannot claim a cached account.
+  if(!seed&&baseName&&baseName!==cache.own?.name)cache.own=null;
+  const currentSummoner='/lol-summoner/v1/current-summoner';
+  const readDisplay=async route=>{
+   try{
+    const player=await request(auth,route),identity=publicPlayerIdentity(player);
+    if(['puuid','summonerId'].some(key=>nameIdentity[key]&&identity[key]&&nameIdentity[key]!==identity[key]))return '';
+    const name=identity.riotId||publicPlayerName(player);
+    nameIdentity={...nameIdentity,...identity};
+    if(name)nameOwner=route===currentSummoner?identity:nameIdentity;
+    return name;
+   }catch(error){denied||=accessDenied(error);return '';}
+  };
   // Optional name lookups are throttled and cached per account. A temporary
   // legacy display name must not downgrade a previously verified Riot ID.
-  if(!baseName&&(!cache.ownReadAt||now()<cache.ownReadAt||now()-cache.ownReadAt>=60000)){
-   cache.ownReadAt=now();detectedName=await readDisplay('/lol-summoner/v1/current-summoner');
-   if(!detectedName&&nameIdentity.summonerId)detectedName=await readDisplay(`/lol-summoner/v1/summoners/${nameIdentity.summonerId}`);
-   if(!detectedName&&nameIdentity.puuid)detectedName=await readDisplay(`/lol-summoner/v2/summoners/puuid/${nameIdentity.puuid}`);
+  if(!ownHidden&&(!baseName||!baseName.includes('#')&&(cache.own?.rank||0)<2)&&
+   (!Number.isFinite(cache.ownReadAt)||now()<cache.ownReadAt||now()-cache.ownReadAt>=60000)){
+   cache.ownReadAt=now();let readName=await readDisplay(currentSummoner);
+   if(!baseName&&!readName&&nameIdentity.summonerId)readName=await readDisplay(`/lol-summoner/v1/summoners/${nameIdentity.summonerId}`);
+   if(!baseName&&!readName&&nameIdentity.puuid)readName=await readDisplay(`/lol-summoner/v2/summoners/puuid/${nameIdentity.puuid}`);
+   detectedName=readName||baseName;
   }
-  const rank=detectedName?(detectedName.includes('#')?2:1):0,account=identityKey(nameIdentity)||cache.own?.seed||'';
-  if(detectedName&&(!cache.own||account!==cache.own.seed||rank>=cache.own.rank))cache.own={name:detectedName,rank,seed:account};
+  const rank=detectedName?(detectedName.includes('#')?2:1):0,account=seed||identityKey(nameIdentity);
+  if(detectedName&&(!cache.own||account!==cache.own.seed||rank>=cache.own.rank))cache.own={name:detectedName,rank,seed:account,identity:nameOwner};
   const ownName=cache.own?.name||detectedName;
   // Validated account IDs stay in main, including PUUID-only clients.
   const own={...(ownName?{riotId:ownName}:{}),...(nameIdentity.summonerId?{summonerId:nameIdentity.summonerId}:{}),...(nameIdentity.puuid&&!nameIdentity.summonerId?{puuid:nameIdentity.puuid}:{})};
@@ -257,6 +315,13 @@ export async function clientSnapshot(installPath='',{discover=discoverClient,req
   }
   cache.verifiedDraftId=!denied&&draftId&&session&&freshDraftLobby(cache.lobby,now())&&verifiedDraftParty(identities,cache.lobby)?draftId:null;
   const baseParty=session?resolveClientParty(identities,cache.lobby,normalizePartyIds(partyIds),partyAt):{status:lobbyFresh?'lobby':'unknown',members:lobbyFresh?lobbyPartyMembers(cache.lobby):[],lobbyCount:lobbyFresh?cache.lobby?.members.length:null,unmatched:0};
+  if(ownName&&sameIdentity(ownIdentity,cache.own?.identity)){
+   const local=baseParty.members.find(member=>member.local);
+   if(local){
+    local.displayName||=ownName;
+    if(!local.publicRiotId&&cache.own.identity.riotId)local.publicRiotId=cache.own.identity.riotId;
+   }
+  }
   const roomEvidence=lobbyFresh||session&&baseParty.status==='known'||['GameStart','InProgress','Reconnect'].includes(phase)&&cache.gameId===gameId;
   const party=roomEvidence&&cache.lobby?.key?{...baseParty,key:cache.lobby.key,lobbyCount:baseParty.lobbyCount??cache.lobby.members.length}:baseParty;
   if(native&&!failedConnections.has(auth)){snapshotAuth=auth;snapshotPath=installPath;snapshotAuthAt=now();}

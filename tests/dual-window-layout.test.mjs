@@ -10,7 +10,7 @@ import {validateState,defaultState} from '../services/storage.mjs';
 const area={x:0,y:0,width:1920,height:1040},anchor={x:40,y:80,width:1280,height:720,foreground:true,minimized:false};
 const nativeRequire=createRequire(import.meta.url);
 
-function fixture({timing={setTimeout,clearTimeout},initialPreferences={}}={}){
+function fixture({timing={setTimeout,clearTimeout},initialPreferences={},getDisplayMatching=()=>({id:1,workArea:area})}={}){
  const windows=[],preferences={clientCompanion:true,companionWidth:440,...initialPreferences},saved=[];let client={connected:true,phase:'ChampSelect'},shown=0,id=0;
  class Window extends EventEmitter{
   constructor(options={}){super();this.bounds={x:options.x||0,y:options.y||0,width:options.width||1200,height:options.height||800};this.visible=options.show===true;this.minimum=[options.minWidth||0,options.minHeight||0];this.top=false;this.destroyed=false;this.changes=0;this.messages=[];this.webContents=new EventEmitter();this.webContents.id=++id;this.webContents.send=(...value)=>this.messages.push(value);this.webContents.setWindowOpenHandler=()=>{};windows.push(this);}
@@ -18,7 +18,7 @@ function fixture({timing={setTimeout,clearTimeout},initialPreferences={}}={}){
  }
  const main=new Window({x:100,y:100,width:1200,height:850,show:true}),before=main.getBounds();
  const peek={folded:false,fold(){this.folded=true;windows.at(-1).hide();},unfold(){this.folded=false;},active(){return this.folded;},sync(){},destroy(){this.folded=false;}};
- const module={exports:{}};vm.runInNewContext(fs.readFileSync(new URL('../electron/client-companion.cjs',import.meta.url),'utf8'),{module,require:name=>name==='electron'?{screen:{getDisplayMatching:()=>({workArea:area}),getPrimaryDisplay:()=>({bounds:area})},BrowserWindow:Window}:name==='./window-peek.cjs'?()=>peek:name==='./companion-placement.cjs'?placement:nativeRequire(name),setTimeout:timing.setTimeout,clearTimeout:timing.clearTimeout});
+ const module={exports:{}};vm.runInNewContext(fs.readFileSync(new URL('../electron/client-companion.cjs',import.meta.url),'utf8'),{module,require:name=>name==='electron'?{screen:{getDisplayMatching,getPrimaryDisplay:()=>({bounds:area})},BrowserWindow:Window}:name==='./window-peek.cjs'?()=>peek:name==='./companion-placement.cjs'?placement:nativeRequire(name),setTimeout:timing.setTimeout,clearTimeout:timing.clearTimeout});
  const companion=module.exports({root:'D:/fixture',getWindow:()=>main,showMain:()=>shown++,getClient:()=>client,getPreferences:()=>preferences,savePlacement:async patch=>{saved.push(patch);for(const [key,value] of Object.entries(patch))if(value===undefined)delete preferences[key];else preferences[key]=value;},placement:windowPlacement,diagnostic:()=>{}});companion.bindWindow();
  return {companion,main,before,windows,preferences,saved,setClient:value=>client=value,getShown:()=>shown};
 }
@@ -26,6 +26,52 @@ test('sidebar width stays fixed through tight side room and its height matches t
  for(const client of [anchor,{...anchor,x:80,width:1500},{...anchor,x:100,width:1510},{...anchor,x:120,width:1520}]){const copy=structuredClone(client),bounds=placement(client,area);assert.equal(bounds.width,440);assert.equal(bounds.height,720);assert.deepEqual(client,copy);assert.ok(bounds.x>=area.x&&bounds.x+bounds.width<=area.width);}
  const negative=placement({...anchor,x:-1400}, {...area,x:-1920});assert.equal(negative.width,440);assert.equal(negative.height,anchor.height);assert.equal(negative.side,'left');
  assert.equal(validateState(defaultState()).preferences.companionWidth,440);for(const width of [400,440,480,520,600])assert.equal(validateState({...defaultState(),preferences:{companionWidth:width}}).preferences.companionWidth,width);
+});
+
+test('sidebar placement keeps its preferred side through 100 DIP boundary oscillations',()=>{
+ const client={...anchor,width:1000,x:472};
+ assert.equal(placement(client,area).side,'right');
+ let side='right';
+ for(let n=0;n<100;n++){
+  const result=placement({...client,x:472+n%16},area,440,side);
+  assert.equal(result.side,'right');assert.equal(result.overlap,n%16!==0);
+  side=result.side;
+ }
+ assert.equal(placement({...client,x:488},area,440,side).side,'right');
+ assert.equal(placement({...client,x:489},area,440,side).side,'left');
+ assert.equal(placement(client,area,440,'left').side,'left','both sides fit');
+ assert.equal(placement({...client,x:431},area,440,'left').side,'right');
+ const tight={...client,width:1120};
+ assert.equal(placement({...tight,x:407},area,440,'right').side,'right','neither side fits and the difference is 14 DIP');
+ assert.equal(placement({...tight,x:408},area,440,'right').side,'left','neither side fits and the difference reaches 16 DIP');
+});
+
+test('sidebar resets its preferred side on layout reset, manual placement, display change, and release',async()=>{
+ const second={...area,x:1920};
+ const f=fixture({getDisplayMatching:bounds=>bounds.x>=1920?{id:2,workArea:second}:{id:1,workArea:area}});
+ const client={...anchor,width:1000,x:472};
+ f.companion.observe(client);await Promise.resolve();const side=f.companion.getWindow();
+ for(let n=0;n<100;n++){
+  f.companion.observe({...client,x:472+n%2});assert.equal(side.getBounds().x,1480);
+ }
+ f.companion.observe({...client,x:500});assert.ok(side.getBounds().x<client.x);
+ f.companion.observe(client);assert.ok(side.getBounds().x<client.x);
+ await f.companion.reset();assert.equal(side.getBounds().x,1480);
+
+ f.companion.observe({...client,x:500});f.companion.observe(client);
+ const manual={x:50,y:30,width:480,height:640};f.preferences.companionBounds=manual;
+ f.companion.sync();assert.deepEqual(side.getBounds(),manual);
+ delete f.preferences.companionBounds;f.companion.sync();assert.equal(side.getBounds().x,1480);
+
+ f.companion.observe({...client,x:500});
+ f.companion.observe({...client,x:client.x+second.x});assert.equal(side.getBounds().x,1480+second.x);
+
+ f.companion.observe({...client,x:500+second.x});
+ f.companion.observe({...client,x:client.x+second.x});assert.ok(side.getBounds().x<client.x+second.x);
+ f.setClient({connected:true,phase:'GameStart'});f.companion.sync();assert.ok(side.isDestroyed());
+ f.setClient({connected:true,phase:'Lobby'});f.companion.sync();await Promise.resolve();
+ assert.equal(f.companion.getWindow().getBounds().x,1480+second.x);
+ f.companion.destroy();
 });
 test('main and sidebar coexist, bounds ignore rounding noise, and expansion preserves the sidebar',async()=>{
  const f=fixture();f.companion.observe(anchor);await Promise.resolve();const side=f.companion.getWindow();assert.ok(side.isVisible());assert.ok(f.main.isVisible());assert.deepEqual(f.main.getBounds(),f.before);assert.equal(f.companion.layout().docked,false);assert.equal(f.companion.layout('companion').docked,true);
@@ -64,8 +110,23 @@ test('automatic sidebar following and release never persist a layout without a n
  const timing=placementClock(),f=fixture({timing});f.companion.observe(anchor);await Promise.resolve();f.companion.observe({...anchor,x:100,y:110,width:1300});
  f.companion.dismiss();await timing.flush();assert.equal(f.saved.length,0);assert.equal(f.preferences.companionBounds,undefined);f.companion.destroy();
 });
-test('missing or minimized client hides only sidebar and follow resumes without moving main',async()=>{
- const f=fixture();f.companion.observe(anchor);await Promise.resolve();const side=f.companion.getWindow();f.companion.observe(null);assert.equal(side.isVisible(),false);assert.equal(f.main.isVisible(),true);f.companion.observe({...anchor,minimized:true});assert.equal(side.isVisible(),false);f.companion.observe(anchor);assert.equal(side.isVisible(),true);assert.deepEqual(f.main.getBounds(),f.before);f.companion.destroy();
+test('one missing client poll preserves sidebar visibility and a second consecutive miss hides only the sidebar',async()=>{
+ const f=fixture();f.companion.observe(anchor);await Promise.resolve();const side=f.companion.getWindow();
+ f.companion.observe(null);f.companion.sync();assert.ok(side.isVisible());
+ f.companion.observe(anchor);f.companion.observe(null);assert.ok(side.isVisible());
+ f.companion.observe(null);assert.equal(side.isVisible(),false);assert.ok(f.main.isVisible());
+ f.companion.observe(anchor);assert.ok(side.isVisible());assert.deepEqual(f.main.getBounds(),f.before);f.companion.destroy();
+});
+
+test('minimization, observer error, phase exit, and dismissal hide immediately despite a missed poll',async()=>{
+ const f=fixture();f.companion.observe(anchor);await Promise.resolve();const side=f.companion.getWindow();
+ f.companion.observe({...anchor,minimized:true});assert.equal(side.isVisible(),false);
+ f.companion.observe(anchor);assert.ok(side.isVisible());
+ f.companion.observe(null,{immediate:true});assert.equal(side.isVisible(),false);
+ f.companion.observe(anchor);f.setClient({connected:true,phase:'GameStart'});f.companion.observe(null);assert.ok(side.isDestroyed());
+ f.setClient({connected:true,phase:'Lobby'});f.companion.observe(anchor);await Promise.resolve();const replacement=f.companion.getWindow();
+ f.companion.observe(null);assert.ok(replacement.isVisible());f.companion.dismiss();assert.ok(replacement.isDestroyed());
+ f.companion.observe(anchor);assert.equal(f.companion.getWindow(),null);assert.ok(f.main.isVisible());f.companion.destroy();
 });
 
 test('the same sidebar follows lobby, matchmaking, ready check and selection without resizing main',async()=>{

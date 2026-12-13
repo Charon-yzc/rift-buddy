@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {captureScroll,restoreScroll} from '../src/scroll-state.mjs';
+import {readFile} from 'node:fs/promises';
+import vm from 'node:vm';
+import {companionView} from '../src/companion-view.mjs';
+import {createSlots} from '../src/core/recommend.mjs';
 
 const box=(key,top=0,left=0)=>({dataset:{scrollKey:key},scrollTop:top,scrollLeft:left});
 const root=nodes=>({querySelectorAll:selector=>{assert.equal(selector,'[data-scroll-key]');return nodes;}});
@@ -12,6 +16,22 @@ test('inner scroll offsets survive a rebuilt page by key and unscrolled boxes ar
  assert.equal(restoreScroll(root(rebuilt),kept),2);
  assert.deepEqual(rebuilt.map(node=>[node.scrollTop,node.scrollLeft]),[[0,300],[120,0],[0,0]]);
  assert.equal(restoreScroll(root(rebuilt),new Map()),0);assert.equal(captureScroll(null).size,0);
+});
+
+test('sidebar restores content, persistent roster and preparation dock as independent siblings',async()=>{
+ const app=await readFile(new URL('../src/app.mjs',import.meta.url),'utf8');
+ const client={connected:true,phase:'ChampSelect',mode:{id:'rift'},session:{gameId:'101',localPlayerCellId:0,myTeam:[{cellId:0}],theirTeam:[]}};
+ const html=companionView({data:{champions:[]},client,slots:createSlots(),scope:'party',style:'fun',tab:'recommend',results:[],unassigned:[],taskControls:'准备'});
+ const keys=[...html.matchAll(/class="(companion-persistent|companion-preparation-dock)" data-scroll-key="([^"]+)"/g)].map(match=>match[2]);
+ assert.equal(new Set(keys).size,2);
+ const old={dataset:{view:'recommend'},scrollTop:135},content={};
+ const ctx={app:root([box(keys[0],80,5),box(keys[1],125,12)]),captureScroll,restoreScroll,companionScroll:new Map(),
+  old,content,view:'recommend'};
+ vm.runInNewContext(app.split('\n').find(line=>line.includes('companionScroll.set(old.dataset.view,')),ctx);
+ const rebuilt=keys.map(key=>box(key));ctx.app=root(rebuilt);
+ vm.runInNewContext(app.split('\n').find(line=>line.includes('const scroll=companionScroll.get(view)')),ctx);
+ assert.equal(content.scrollTop,135);
+ assert.deepEqual(rebuilt.map(node=>[node.scrollTop,node.scrollLeft]),[[80,5],[125,12]]);
 });
 
 test('RB-10 main draft uses a bounded independent Hex scroller and resolves augment tooltips in Hex mode',async()=>{

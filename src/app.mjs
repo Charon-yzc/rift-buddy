@@ -93,7 +93,8 @@ import {createSharedPreparationController} from './controllers/shared-preparatio
 import {createRoomActionHandler} from './controllers/room-actions.mjs';
 import {createReferenceActionHandler} from './controllers/reference-actions.mjs';
 import {windowInfoDialog,windowInfoText} from './window-info-view.mjs';
-import {roomPanel,roomMemberBindingControls} from './room-view.mjs';
+import {roomPanel,roomMemberBindingControls,roomViewSignature} from './room-view.mjs';
+import {partyPlayerName,roomDisplayName} from './core/room-member-bindings.mjs';
 import {clientPreparationPlan,clientPreparationControls,clientPreparationKey,preparationGameId} from './client-preparation-view.mjs';
 import {shareFromSlots,sanitizeNick} from './core/room.mjs';
 import {captureRoomStrategy,captureRoomConfigurations,roomPlayerRole,roomClientPlan} from './core/room-configuration.mjs';
@@ -577,6 +578,7 @@ let pendingIntentPreparation=null,pendingIntentPlanId='';
 let stateRevision=0,externalState=null,externalStateTimer;
 let room=null,roomScanning=false,roomScanResults=null,roomError='',roomInvite='',roomPin='',roomAddresses=[],roomShareTimer=null,roomShareSig='',roomShareRoom='',roomBusy=false,roomShareWarned=false,roomAutoQuiet=false,roomQuietTimer=null;
 let roomConfigurationView=null,roomStrategySnapshot=null,roomPreparationFile=null,preparationFileBusy=false;
+let renderedRoomSignature='';
 let roomRoleChoice=null,clickedRoomPlan=null;
 let roomTransport='relay',roomRelayUrl=initialRelayUrl(),roomRelayRoom='';
 let activeCreativePlan=null,creativePlanNotice='';
@@ -666,8 +668,8 @@ function queueCompanionRecommendation(){
  autoRecommendTimer=setTimeout(()=>{if((!windowLayout.docked&&route!=='draft')||generating||syncing)return;autoRecommendationKey=key;generate(false,true);},80);
 }
 function acceptWindowLayout(value){
- if(JSON.stringify(windowLayout)===JSON.stringify(value))return;
  const previous=windowLayout;windowLayout=value;
+ if(['docked','surface','custom','companionVisible'].every(key=>previous[key]===value[key]))return;
  if(route==='ongoing'&&previous.docked!==value.docked){if(value.docked){clearOngoingPresentation();ongoing.stop();}else ongoing.start();}
  render();queueCompanionRecommendation();
 }
@@ -963,6 +965,26 @@ function scheduleRoomPublish(){
  clearTimeout(roomShareTimer);
  roomShareTimer=setTimeout(()=>{publishRoomShare();},600);
 }
+async function subscribeRoom(){
+ let pushed=false;
+ api.onRoomUpdate?.(snapshot=>{
+  pushed=true;
+  const count=sidebarRoomCount(room);
+  applyRoomSnapshot(snapshot);
+  if(!dataReady)return;
+  if(api.roomBindMember)patchTaskRoomBindings();
+  const signature=roomViewSignature(room,client,history.state.streamer);
+  if(signature===renderedRoomSignature)return;
+  refreshPartyRange();
+  const nextCount=sidebarRoomCount(room);
+  if(count!==nextCount){const status=overlay.querySelector('[data-task-members-room]');if(status)status.textContent=taskMembersRoomText(nextCount);}
+  if(windowLayout.docked||route==='draft'||route==='room')render();
+  else{renderedRoomSignature=signature;if(count!==nextCount)refreshMainSidebar();}
+ });
+ const initial=await api.roomStatus?.();
+ if(!pushed){room=initial||null;applyRoomSnapshot(room);}
+ if(room?.mode==='host')roomAddresses=await api.roomAddresses?.()||[];
+}
 // The quiet hint is a claim about the room, not about a single update: it
 // starts on the first connected snapshot of an auto room (including the one a
 // rebuilt window reads at boot) and is reset by any snapshot that is not a
@@ -1029,8 +1051,9 @@ function render(){
  activeAppSelect=null;pendingAppRender=false;renderedSelectContext=selectContext;
  if(!selectionUiReset)disclosureState.capture(renderedDisclosureScope,app);
  applyPresentation(saved.preferences.presentation);
+ renderedRoomSignature=roomViewSignature(room,client,history.state.streamer);
  const old=document.querySelector('.companion-content');if(old&&!selectionUiReset){
-   companionScroll.set(old.dataset.view,{top:old.scrollTop,inner:captureScroll(old)});
+   companionScroll.set(old.dataset.view,{top:old.scrollTop,inner:captureScroll(app)});
  }
  if(windowLayout.docked||selectionUiReset)renderedItemReference=null;
  selectionUiReset=false;
@@ -1074,12 +1097,12 @@ function render(){
   const ownPrepared=clientPreparationPlan(data,preparation||prepared.currentOnly);
   const focusScope=JSON.stringify([client.connected,client.phase,client.game?.gameId||'',own,client.mode?.id||'']);
   if(plan)maybeRefreshBuild(plan.selection.id,plan.selection.role,plan.selection.mode);
-  lastRenderedClient=clientRenderIdentity(client);replacingApp=true;try{app.innerHTML=companionView({data,client,heroAction:renderedHeroAction,reconnectDraft,partyRangeMode:partyRangeMode(saved.draft?.partyRangeMode),displayedRoster:companionDisplayRoster(),hexRound:hexRoundForHero(hexRoundSnapshot,companionPreview?.id)||hexRoundSnapshot.live||hexRoundSnapshot.manual,enemyRoles:saved.draft?.enemyRoles,connectionBusy:manualSyncing,slots,unassigned,enemy,bans:clientBans,scope,soloRole,playerPosition:saved.draft?.playerPosition,preselection:displayedPreselection(),style,tab:companionTab,results,ballotKeys:room?.mode!=='idle'&&room?.ballots?results.map(r=>proposalKey(roomResultProposal(r))):[],generating,error:recommendationError,preparation,plan,favorites:saved.favorites,preferences:{...saved.preferences,ongoing:{...saved.preferences.ongoing,streamer:history.state.streamer}},room,roomContent:companionTab==='room'?roomPanelHTML():'',rankings:companionTab==='rankings'?rankingContent(true):'',activePlan:activeCreativePlan,adoptedShare:lastAdoptedRoomShare,draftNotice:draftPositionNotice()||creativePlanNotice,preparationStatus:clientPreparing?{message:'正在预选并配置…'}:ownPrepared&&clientPreparationStatuses.get(clientPreparationKey(client,ownPrepared)),configurationStatus:{heroStatistics:plan?championStatisticsView(client,data,plan.selection):'',rankedAdvice:plan?rankedConfigurationAdvice(client,data,plan.selection,plan.build,saved.draft?.enemyRoles):null,pending:clientPreparing||runeApplying||!!itemSetPending,itemSetStatuses,clientControls:clientControls(plan,'companion'),refreshing:refreshingBuilds.has(configurationKey),error:buildErrors.get(configurationKey),enemyIds:publicMatchupIds(),publicContext:matchupPreparationContext(),opponentId:plan?chosenMatchupOpponent(plan.selection)?.id||'':'',matchupStatus:plan?matchupFocusStatus(plan.selection):'',opponentRefresh:plan?opponentRefreshStatus(plan.selection):{}},applied:!!preparation&&runeAppliedKeys.has(runeApplicationKey(own,preparation.build.role,preparation.build.runePage)),guideAutoShow:saved.preferences.guideAutoShow!==false,appVersion:boot.version,pairRefresh:pairRefreshStatus(),overlap:windowLayout.overlap,recovery:stateRecovery,taskControls:taskControls(prepared.task),taskPlan:prepared.task,taskComparing:draftComparing,claimingPosition:claiming,showAllCandidates}).replaceAll('loading="lazy"','loading="eager"');}finally{replacingApp=false;}
+  lastRenderedClient=clientRenderIdentity(client);replacingApp=true;try{app.innerHTML=companionView({data,client,heroAction:renderedHeroAction,reconnectDraft,partyRangeMode:partyRangeMode(saved.draft?.partyRangeMode),displayedRoster:companionDisplayRoster(),hexRound:hexRoundForHero(hexRoundSnapshot,companionPreview?.id)||hexRoundSnapshot.live||hexRoundSnapshot.manual,enemyRoles:saved.draft?.enemyRoles,connectionBusy:manualSyncing,slots,unassigned,enemy,bans:clientBans,scope,soloRole,playerPosition:saved.draft?.playerPosition,preselection:displayedPreselection(),style,tab:companionTab,results,ballotKeys:room?.mode!=='idle'&&room?.ballots?results.map(r=>proposalKey(roomResultProposal(r))):[],generating,error:recommendationError,preparation,plan,favorites:saved.favorites,preferences:{...saved.preferences,ongoing:{...saved.preferences.ongoing,streamer:history.state.streamer}},room,roomContent:companionTab==='room'?roomPanelHTML():'',rankings:companionTab==='rankings'?rankingContent(true):'',activePlan:activeCreativePlan,adoptedShare:lastAdoptedRoomShare,draftNotice:draftPositionNotice()||creativePlanNotice,preparationStatus:clientPreparing?{message:'正在预选并配置…'}:ownPrepared&&clientPreparationStatuses.get(clientPreparationKey(client,ownPrepared)),configurationStatus:{heroStatistics:plan?championStatisticsView(client,data,plan.selection):'',rankedAdvice:plan?rankedConfigurationAdvice(client,data,plan.selection,plan.build,saved.draft?.enemyRoles):null,pending:clientPreparing||runeApplying||!!itemSetPending,itemSetStatuses,clientControls:clientControls(plan,'companion'),refreshing:refreshingBuilds.has(configurationKey),error:buildErrors.get(configurationKey),enemyIds:publicMatchupIds(),publicContext:matchupPreparationContext(),opponentId:plan?chosenMatchupOpponent(plan.selection)?.id||'':'',matchupStatus:plan?matchupFocusStatus(plan.selection):'',opponentRefresh:plan?opponentRefreshStatus(plan.selection):{}},applied:!!preparation&&runeAppliedKeys.has(runeApplicationKey(own,preparation.build.role,preparation.build.runePage)),guideAutoShow:saved.preferences.guideAutoShow!==false,appVersion:boot.version,pairRefresh:pairRefreshStatus(),recovery:stateRecovery,taskControls:taskControls(prepared.task),taskPlan:prepared.task,taskComparing:draftComparing,claimingPosition:claiming,showAllCandidates}).replaceAll('loading="lazy"','loading="eager"');}finally{replacingApp=false;}
   const content=document.querySelector('.companion-content');content.dataset.view=view;content.dataset.disclosureScope=disclosureScope;content.dataset.focusScope=focusScope;
   renderedDisclosureScope='companion:'+disclosureScope;disclosureState.restore(renderedDisclosureScope,app);markNewRoomProposals(previousProposals);
   if(poolSelection){const input=[...app.querySelectorAll('.hex-config-pool-tabs input')].find(node=>node.name===poolSelection.name&&node.value===poolSelection.value);if(input)input.checked=true;}
   if(disclosureFocus.scope===renderedDisclosureScope&&old?.dataset.focusScope===focusScope)disclosureState.restoreFocus(disclosureFocus.key,app);
-  const scroll=companionScroll.get(view);content.scrollTop=scroll?.top||0;restoreScroll(content,scroll?.inner);
+  const scroll=companionScroll.get(view);content.scrollTop=scroll?.top||0;restoreScroll(app,scroll?.inner);
   renderedSelectContext=appSelectionContext(prepared);reflectRunePending();
   if(view==='rankings'&&old?.dataset.view===view&&rankingFocus)restoreRankingFocus(rankingFocus);
   if(focus&&(focus.room&&companionTab==='room'||old?.dataset.focusScope===focusScope)){const target=focus.id?document.getElementById(focus.id):[...app.querySelectorAll('button,input,select')].find(control=>control.tagName===focus.tag&&Object.keys(focus.data).length&&Object.entries(focus.data).every(([key,value])=>control.dataset[key]===value));if(target&&!target.disabled&&(!focus.room||!target.readOnly)){if(focus.room){target.value=focus.value;if(['room-nick','room-relay-url'].includes(target.id))target.restoredChangeDraft=true;}target.focus({preventScroll:true});if(focus.room)try{target.setSelectionRange(focus.start,focus.end);}catch{}}}return;
@@ -1226,7 +1249,7 @@ function chooseRoomRole(role){
 }
 for(const type of ['focusout','keydown'])document.addEventListener(type,event=>{const el=event.target;if(!el.restoredChangeDraft||!['room-nick','room-relay-url','update-mirror'].includes(el.id)||replacingApp||el.isConnected===false||el.readOnly||event.type==='keydown'&&(event.key!=='Enter'||event.isComposing||event.keyCode===229))return;if(event.type==='keydown')event.preventDefault();el.dispatchEvent(new Event('change',{bubbles:true}));});
 function roomNickname(){return saved.preferences.roomNick?.trim()||'队友';}
-function roomPanelHTML(){return api.roomStatus?roomBallotView(room,publicDraftContext(),data.champions,{heroAction:renderedHeroAction,scope,soloRole:taskOwnRole(),clientSession:client.connected?client.session:null,party:currentParty(),...publicDraftOptions(),patch:data.patch,catalogStatus:data.catalogInfo?.status,streamer:!!history.state.streamer})+roomPanel({room,streamer:!!history.state.streamer,transport:roomTransport,relayUrl:roomRelayUrl,relayRoom:roomRelayRoom,nick:roomNickname(),busy:roomBusy,scanning:roomScanning,scanResults:roomScanResults,error:roomError,invite:roomInvite,pin:roomPin,addresses:roomAddresses,champ,hasPreparationFile:!!roomPreparationFile,preparationFileBusy,autoEnabled:saved.preferences.roomAuto===true,autoSync:saved.preferences.autoSync!==false,autoError:room?.autoError||'',autoQuiet:roomAutoQuiet&&(room?.members?.length??0)<=1}):'<p>连接队友房间请使用桌面版。</p>';}
+function roomPanelHTML(){return api.roomStatus?roomBallotView(room,publicDraftContext(),data.champions,{client,heroAction:renderedHeroAction,scope,soloRole:taskOwnRole(),clientSession:client.connected?client.session:null,party:currentParty(),...publicDraftOptions(),patch:data.patch,catalogStatus:data.catalogInfo?.status,streamer:!!history.state.streamer})+roomPanel({room,client,streamer:!!history.state.streamer,transport:roomTransport,relayUrl:roomRelayUrl,relayRoom:roomRelayRoom,nick:roomNickname(),busy:roomBusy,scanning:roomScanning,scanResults:roomScanResults,error:roomError,invite:roomInvite,pin:roomPin,addresses:roomAddresses,champ,hasPreparationFile:!!roomPreparationFile,preparationFileBusy,autoEnabled:saved.preferences.roomAuto===true,autoSync:saved.preferences.autoSync!==false,autoError:room?.autoError||'',autoQuiet:roomAutoQuiet&&(room?.members?.length??0)<=1}):'<p>连接队友房间请使用桌面版。</p>';}
 function roomOwnPreparation(){
  const role=roomOwnRole(),slot=slots.find(s=>s.role===role),mode=client.connected?client.mode?.id:'rift';
  if(!slot?.champion||!['rift','hex'].includes(mode))return null;
@@ -1265,15 +1288,35 @@ function setPartyRangeMode(mode){
  invalidate({rangeEdit});if(membersOpen)renderTaskMembers();
 }
 const taskMembersRoomText=count=>count===null?'助手房间未连接':`助手房间 ${count} 人`;
+function taskPartyList(){
+ const players=client.connected?client.party?.members||[]:[];
+ return players.map((player,i)=>{
+  const slot=Number.isInteger(player.cellId)&&slots.find(s=>s.clientCellId===player.cellId);
+  const role=slot?.role||CLIENT_POSITION_ROLES[player.firstPosition];
+  const name=!history.state.streamer&&((player.local&&client.playerName)||partyPlayerName(player,players));
+  return '<li><span>'+e(name||(player.local?'我':'队友 '+(i+1)))+(player.local?' · 你':'')+'</span><small>'+e(role?roleName(role):'位置待定')+'</small></li>';
+ }).join('');
+}
 function renderTaskMembers(){
  const party=client.party,position=currentLocalPosition();
  const summary=['known','lobby'].includes(party?.status)?`游戏组队 ${party.lobbyCount||party.members?.length||1} 人 · <span data-task-members-room aria-live="polite">${taskMembersRoomText(sidebarRoomCount(room))}</span>`:'暂未完整识别组队；下方可手动标记。';
- overlay.innerHTML=`<div class="modal-backdrop" data-backdrop="true"><section class="modal task-members-dialog" role="dialog" aria-modal="true" aria-label="成员与本人位置"><header class="modal-header"><h3>成员与位置</h3>${button('close','','close','quiet icon-only','aria-label="关闭"')}</header><div class="modal-body"><label>你负责的位置<select id="task-own-role" class="select"><option value="">待确认</option>${ROLES.map(r=>`<option value="${r.id}" ${(position.declaredRole||taskOwnRole())===r.id?'selected':''}>${r.name}</option>`).join('')}</select></label>${position.conflictRole?`<p class="callout warning" role="status">${e(draftPositionNotice())}</p>`:''}<p>${summary}</p><ul class="task-party-list">${(party?.members||[]).map((m,i)=>'<li><span>'+e(!history.state.streamer&&m.displayName||(m.local?'我':'队友 '+(i+1)))+(m.local?' · 你':'')+'</span><small>'+e(slots.find(s=>Number.isInteger(m.cellId)&&s.clientCellId===m.cellId)?roleName(slots.find(s=>s.clientCellId===m.cellId).role):CLIENT_POSITION_ROLES[m.firstPosition]?roleName(CLIENT_POSITION_ROLES[m.firstPosition]):'位置待定')+'</small></li>').join('')}</ul><div data-room-member-bindings></div><div class="task-member-roles">${slots.map(s=>`<div>${roleName(s.role)} · ${e(champ(s.champion)?.name||'等待选择')} ${button('toggle-party',s.party?'我们':'队友','','small',`data-role="${s.role}" aria-pressed="${s.party}"`)}${s.champion?button('move-slot','换位','','quiet small',`data-role="${s.role}"`):''}</div>`).join('')}</div></div></section></div>`;
+ overlay.innerHTML=`<div class="modal-backdrop" data-backdrop="true"><section class="modal task-members-dialog" role="dialog" aria-modal="true" aria-label="成员与本人位置"><header class="modal-header"><h3>成员与位置</h3>${button('close','','close','quiet icon-only','aria-label="关闭"')}</header><div class="modal-body"><label>你负责的位置<select id="task-own-role" class="select"><option value="">待确认</option>${ROLES.map(r=>`<option value="${r.id}" ${(position.declaredRole||taskOwnRole())===r.id?'selected':''}>${r.name}</option>`).join('')}</select></label>${position.conflictRole?`<p class="callout warning" role="status">${e(draftPositionNotice())}</p>`:''}<p>${summary}</p><ul class="task-party-list">${taskPartyList()}</ul><div data-room-member-bindings></div><div class="task-member-roles">${slots.map(s=>`<div>${roleName(s.role)} · ${e(champ(s.champion)?.name||'等待选择')} ${button('toggle-party',s.party?'我们':'队友','','small',`data-role="${s.role}" aria-pressed="${s.party}"`)}${s.champion?button('move-slot','换位','','quiet small',`data-role="${s.role}"`):''}</div>`).join('')}</div></div></section></div>`;
  if(api.roomBindMember)patchTaskRoomBindings();
 }
 function patchTaskRoomBindings(){
+ const sender=overlay.querySelector('[data-room-sender]');
+ if(sender){
+  const {sessionGen,roomSender}=sender.dataset;
+  const context=String(room?.sessionGen)===sessionGen?room:null;
+  sender.textContent=roomDisplayName(context,client,history.state.streamer)(roomSender);
+ }
  const target=overlay.querySelector('[data-room-member-bindings]');
  if(!target)return;
+ const list=overlay.querySelector('.task-party-list');
+ if(list){
+  const rows=taskPartyList();
+  if(list.innerHTML!==rows)list.innerHTML=rows;
+ }
  const markup=roomMemberBindingControls({room,client,streamer:!!history.state.streamer});
  if(target.roomBindingMarkup!==markup){target.roomBindingMarkup=markup;target.innerHTML=markup;}
 }
@@ -1900,7 +1943,7 @@ function renderDraft(){
  if(client.mode?.id==='hex')return `<section class="hex-main-workspace recommendation-ui" data-scroll-key="hex-main"><div class="draft-result-actions">${ownTaskPreparation()?.selection.mode==='hex'?button('task-configuration','我的配置','','small'):''}</div>${hexDraftView({data,client,slots,clickPrepare:saved.preferences.clickPrepare!==false})}</section>`;
  const roster=`<div class="task-roster slots" data-ranked="${rankedDraftPolicy(client).ranked}">${slots.map(slotHTML).join('')}</div>`;
  const eligibility=localPickEligibility(client,slots,data.champions,{scope,soloRole,playerPosition:saved.draft?.playerPosition});
- const incoming=rankedCurveView(client,data,{slots,enemyRoles:saved.draft?.enemyRoles})+(rankedCurveReplacesProposals(client,data,{slots})?'':roomBallotView(room,publicDraftContext(),data.champions,{heroAction:renderedHeroAction,scope,soloRole:taskOwnRole(),clientSession:client.connected?client.session:null,party:currentParty(),...publicDraftOptions(),patch:data.patch,catalogStatus:data.catalogInfo?.status,streamer:!!history.state.streamer}));
+ const incoming=rankedCurveView(client,data,{slots,enemyRoles:saved.draft?.enemyRoles})+(rankedCurveReplacesProposals(client,data,{slots})?'':roomBallotView(room,publicDraftContext(),data.champions,{client,heroAction:renderedHeroAction,scope,soloRole:taskOwnRole(),clientSession:client.connected?client.session:null,party:currentParty(),...publicDraftOptions(),patch:data.patch,catalogStatus:data.catalogInfo?.status,streamer:!!history.state.streamer}));
  const notice=(creativePlanNotice?`<p class="callout warning" data-creative-plan-notice role="status">${e(creativePlanNotice)}</p>`:'')+(draftPositionNotice()?`<p class="callout warning" role="status">${e(draftPositionNotice())}</p>`:'');
  if(rankedCurveReady(client,data,{slots}))return `<section class="draft-compare-workspace draft-curves-workspace"><header class="draft-compare-header"><h1>阵容走势</h1>${button('task-configuration','我的配置','','small')}</header>${notice}${incoming}<details class="curve-roster-details"><summary>阵容信息</summary>${roster}${rankedEnemyRoster(client,data,saved.draft?.enemyRoles)}</details></section>`;
  const plan=ownTaskPreparation(),ready=!!activeCreativePlan||!activeRoleClaim(positionClaim,client)&&(!!myPreparation()||!!currentPickIntent()||!!lastTaskSelection&&!!plan||!client.connected&&!!plan&&displayedPreselection()?.champion===plan.selection.id);
@@ -3101,18 +3144,8 @@ try{api.onHexRound?.(acceptHexRound);stopDataUpdates=api.onData?.(acceptSharedDa
  acceptHexRound(boot.hexRound);client=boot.client||client;championUsage=boot.championUsage||null;
  const observed={...client,historySession:championUsage?.session||''};history.observeClient(observed);ongoing.observeClient(observed);
  runeAppliedKeys.observe(client);windowLayout=boot.windowLayout||{docked:false};api.onWindowLayout?.(acceptWindowLayout);
- room=await api.roomStatus?.()||null;if(room?.mode==='host')roomAddresses=await api.roomAddresses?.()||[];
- applyRoomSnapshot(room);
+ await subscribeRoom();
  roomRelayUrl=initialRelayUrl(saved.preferences.relayUrl);roomTransport=room&&room.mode!=='idle'?(room.transport==='relay'?'relay':'lan'):'relay';
- api.onRoomUpdate?.(snapshot=>{
-  const count=sidebarRoomCount(room);
-  applyRoomSnapshot(snapshot);refreshPartyRange();
-  if(api.roomBindMember)patchTaskRoomBindings();
-  const nextCount=sidebarRoomCount(room);
-  if(count!==nextCount){const status=overlay.querySelector('[data-task-members-room]');if(status)status.textContent=taskMembersRoomText(nextCount);}
-  if(windowLayout.docked||route==='draft'||route==='room')render();
-  else if(count!==nextCount)refreshMainSidebar();
- });
   preparations.restore(saved.preparations);guideSelection=saved.guide?.selection||null;if(guideSelection){if(!preparations.recall(guideSelection))preparations.remember(guideSelection);guideSyncBase=guideSelection;lastGuideSyncKey=buildChoiceKey(guideSelection);}
  api.onPresentation?.(value=>{saved.preferences.presentation=value;applyPresentation(value);if(overlay.querySelector('.theme-settings'))updateThemeDialog(overlay,value);else if(overlay.querySelector('.presentation-settings'))updatePresentationDialog(overlay,value);});
  api.onGuideSelection?.((selection,meta={})=>receiveGuideSelection(selection,meta.revision));

@@ -44,6 +44,7 @@ async function fixture({partial=false,holdInitially=true,holdRoute='/lol-gameflo
     value={gameData:{gameId,mapId:11,queue:{id:420,gameMode:'CLASSIC'}}};
    }else if(options.path==='/lol-champ-select/v1/session')value={gameId,localPlayerCellId:1,myTeam:[{cellId:1,championId:0,championPickIntent:intent,assignedPosition:'BOTTOM'}],theirTeam:[],actions:[[{id:4,type:'pick',actorCellId:1,championId:intent,completed:false,isInProgress:true}]],timer:{phase:'PLANNING'},bans:{myTeamBans:[],theirTeamBans:[]}};
    else if(options.path==='/lol-summoner/v1/current-summoner')value={summonerId:1,gameName:'Isolated',tagLine:'TEST'};
+   else if(options.path==='/lol-lobby/v2/lobby')value=null;
    else if(options.path.endsWith('/pickable-champion-ids'))value=[22,157];
    else if(options.path.endsWith('/disabled-champion-ids'))value=[];
    else if(options.path==='/lol-champ-select/v1/session/actions/4'&&options.method==='PATCH'){const chosen=JSON.parse(body).championId;dispatched.push(chosen);assert.equal(options.timeout,4500);assert.equal(options.signal,undefined,'An issued write must not inherit the read cancellation signal');if(holdWrite&&!held){held=true;const outcome=await gate;if(outcome==='timeout'){request.emit('timeout');return;}}intent=chosen;writes.push(intent);value={};}

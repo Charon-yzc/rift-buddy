@@ -35,3 +35,39 @@ test('a connection authorization click remains effective during a fresh rune-con
  assert.deepEqual(await Promise.all([verify,authorize]),['verified','authorized']);
  assert.deepEqual(calls,[{manual:false,fresh:true},{manual:true,fresh:false}]);
 });
+
+test('events behind a pending poll share a read while explicit fresh requests each verify independently',async()=>{
+ const gate=Promise.withResolvers(),calls=[];
+ const sync=createClientSync(async(manual,fresh)=>{
+  calls.push([manual,fresh]);
+  if(calls.length===1){await gate.promise;throw Error('stale poll');}
+  return calls.length;
+ });
+ const poll=assert.rejects(sync(),/stale poll/);
+ const events=Array.from({length:100},()=>sync(true,{fresh:true,backgroundIf:()=>true}));
+ const checks=[sync(false,{fresh:true}),sync(false,{fresh:true})];
+ gate.resolve();
+ await poll;
+ assert.equal(new Set(await Promise.all(events)).size,1);
+ assert.equal(new Set(await Promise.all(checks)).size,2);
+ assert.deepEqual(calls,[[false,false],[true,true],[false,true],[false,true]]);
+});
+
+test('a successful poll cancels the queued retry but preserves a coalesced client event',async()=>{
+ const gate=Promise.withResolvers(),calls=[];
+ let lastStatus=0;
+ const sync=createClientSync(async(manual,fresh)=>{
+  calls.push([manual,fresh]);
+  await gate.promise;
+  lastStatus=calls.length;
+  return lastStatus;
+ });
+ const retry=()=>sync(true,{fresh:true,backgroundIf:()=>!lastStatus});
+ const poll=sync(),queued=retry(),event=sync(true,{fresh:true,backgroundIf:()=>true});
+ gate.resolve();
+ assert.deepEqual(await Promise.all([poll,queued,event]),[1,2,2]);
+ assert.deepEqual(calls,[[false,false],[true,true]]);
+
+ lastStatus=0;
+ assert.deepEqual(await Promise.all([sync(),retry()]),[3,undefined],'the earlier event must not enable another retry');
+});

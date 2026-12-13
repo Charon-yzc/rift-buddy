@@ -28,13 +28,14 @@ test('hero selection reuses only a fresh verified connection and never retries a
   const req=new EventEmitter();let body;req.write=value=>body=JSON.parse(value);req.destroy=error=>req.emit('error',error);
   req.end=()=>queueMicrotask(()=>{
    if(optionalFailure==='transport'&&options.path==='/lol-gameflow/v1/session'){req.emit('error',Error('isolated connection closed'));return;}
-   const response=new EventEmitter();response.statusCode=fail||optionalFailure==='401'&&options.path==='/lol-gameflow/v1/session'?401:200;callback(response);let value=null;
+   const response=new EventEmitter();response.statusCode=fail||optionalFailure==='401'&&options.path==='/lol-gameflow/v1/session'?401:options.path==='/lol-lobby/v2/lobby'?404:200;callback(response);let value=null;
    if(!fail){
     if(options.path.endsWith('/gameflow-phase'))value='ChampSelect';
     else if(options.path==='/lol-gameflow/v1/session')value={gameData:{gameId:777,mapId:11,queue:{id:420,gameMode:'CLASSIC'}}};
     else if(options.path==='/lol-champ-select/v1/session')value=raw();
     else if(options.path.endsWith('/pickable-champion-ids'))value=[22];
     else if(options.path.endsWith('/disabled-champion-ids'))value=[];
+    else if(options.path==='/lol-lobby/v2/lobby')value=null;
     else if(options.path.endsWith('/actions/4')){writes++;assert.deepEqual(body,{championId:22,completed:false});intent=22;action.championId=22;}
     else if(options.path==='/lol-summoner/v1/current-summoner')value={gameName:'Fixture',tagLine:'TEST'};
     else throw Error('Unexpected loopback request '+options.path);
@@ -73,7 +74,10 @@ test('a socket interruption drops cached native auth but can restore a fully ver
    let value;
    switch(options.path){
     case phaseRoute:value=phase;break;
-    case '/lol-lobby/v2/lobby':value={localMember:own,members:[own,friend],partyId:'fixture-premade'};break;
+    case '/lol-lobby/v2/lobby':
+     if(phase==='ChampSelect'){response.statusCode=404;value=null;}
+     else value={localMember:own,members:[own,friend],partyId:'fixture-premade'};
+     break;
     case '/lol-gameflow/v1/session':value={gameData:{gameId:777}};break;
     case '/lol-champ-select/v1/session':value={gameId:'777',localPlayerCellId:1,myTeam:[{...own,cellId:1},{...friend,cellId:2}]};break;
     case '/lol-champ-select/v1/pickable-champion-ids':case '/lol-champ-select/v1/disabled-champion-ids':value=[];break;

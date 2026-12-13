@@ -42,6 +42,20 @@ test('automatic room flow keeps manual controls on demand and exposes manual fai
  }
 });
 
+test('idle room shows only a known, actionable waiting reason above the folded manual form',()=>{
+ for(const [autoReason,message] of [
+  ['no-key','等待客户端提供组队标识'],['waiting-party','等待客户端确认组队'],['blocked','已手动离开本组队'],
+  ['retrying','冷却中'],['room-busy','已有房间'],['connecting','正在连接'],['disabled','自动连接已关闭'],
+ ]){
+  const html=roomPanel({room:{mode:'idle',autoReason},autoEnabled:true,transport:'relay'});
+  assert.ok(html.indexOf(message)>=0&&html.indexOf(message)<html.indexOf('room-manual'),autoReason);
+ }
+ const idle={mode:'idle',autoReason:'untrusted-party-key'};
+ assert.doesNotMatch(roomPanel({room:idle,autoEnabled:true}),/untrusted-party-key/);
+ assert.match(roomPanel({room:idle,autoEnabled:true,autoSync:false}),/客户端自动同步已关闭/);
+ assert.match(roomPanel({room:{mode:'idle',autoReason:'no-key'},autoEnabled:false}),/自动连接已关闭/);
+});
+
 test('host room retains invitations and member presence without auto-shared lineup cards',()=>{
  const html=roomPanel({room:snapshot(),nick:'房主',addresses:[{name:'以太网',address:'192.168.1.5'},{name:'Radmin VPN',address:'26.31.0.7'}],champ});
  assert.match(html,/开黑房间 · 482913/);assert.match(html,/2 人在线 · 口令 123456/);

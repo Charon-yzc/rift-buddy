@@ -6,6 +6,7 @@ import vm from 'node:vm';
 import {ROOM_PROTOCOL,proposalKey,ballotVotes} from '../src/core/room.mjs';
 import * as auto from '../src/core/room-auto.mjs';
 import {sidebarRoomCount} from '../src/core/sidebar-layout.mjs';
+import {roomViewSignature} from '../src/room-view.mjs';
 import {pregameControls} from '../src/pregame-controls-view.mjs';
 import {ROLES} from '../src/core/rules.mjs';
 import {button,escape as e} from '../src/ui.mjs';
@@ -140,9 +141,11 @@ test('P2-04 a relay disconnect updates the pregame menu and already opened membe
  let update,menu=pregameControls({room:connected});
  const ctx=vm.createContext({room:connected,roomShareRoom:connected.room,roomQuietTimer:null,data:null,client:party(),slots:[],ROLES,route:'draft',windowLayout:{docked:false},
   overlay,sidebarRoomCount,button,e,history:{state:{streamer:false}},taskOwnRole:()=>'',currentLocalPosition:()=>({}),refreshPartyRange(){},
-  api:{onRoomUpdate:callback=>{update=callback;}},render:()=>{menu=pregameControls({room:ctx.room});}});
+  dataReady:true,roomViewSignature,renderedRoomSignature:roomViewSignature(connected,party()),
+  api:{roomStatus:async()=>connected,onRoomUpdate:callback=>{update=callback;}},render:()=>{menu=pregameControls({room:ctx.room});}});
  vm.runInContext(extract('const taskMembersRoomText=','function taskControls(')+extract('function applyRoomSnapshot(snapshot){','function rememberPreparation(')+
-  extract(' api.onRoomUpdate?.(snapshot=>{','  preparations.restore(')+'\nrenderTaskMembers();',ctx);
+  extract('async function subscribeRoom(){','// The quiet hint')+'\nrenderTaskMembers();',ctx);
+ await ctx.subscribeRoom();
  assert.match(menu,/pregame-room is-connected/);
  assert.match(menu,/房间 123456 · 2 人/);
  assert.equal(dialogText(),'助手房间 2 人');
@@ -416,4 +419,87 @@ test('RB-02 a manual relay retries only the same session and keeps its target an
  third.close(4010);const pending=retry(expected);h.handlers.get('room-leave')();
  await assert.rejects(pending);await assert.rejects(retry(expected));assert.equal(h.snapshot().room.mode,'idle');
  assert.deepEqual(writes,[]);assert.equal(h.sockets.length,4);
+});
+
+test('idle auto reasons are available before joining and push only when the status changes',async t=>{
+ const h=harness();t.after(()=>h.dispose());
+ const status=h.handlers.get('room-status');
+ assert.equal(status(),null);
+
+ h.setClient(party(null,2));
+ assert.equal(status().autoReason,'no-key','a rebuilt window can read the reason before the next poll');
+ await h.queueRoomAuto();
+ assert.equal(h.updates.at(-1).autoReason,'no-key');
+ const count=h.updates.length;
+ await h.queueRoomAuto();
+ assert.equal(h.updates.length,count);
+
+ h.setClient(party(null,0));await h.queueRoomAuto();
+ assert.equal(h.updates.at(-1).autoReason,'waiting-party');
+ h.setPreferences({autoSync:false});h.closeAutoRoomIfRevoked();
+ assert.equal(h.updates.at(-1).autoReason,'disabled');
+ h.setPreferences({autoSync:true});h.setClient(party());
+
+ const attempt=h.queueRoomAuto();
+ await spin(()=>h.sockets.length===1);
+ h.sockets[0].open();h.sockets[0].close(4002);await attempt;
+ const cooldown=status();
+ assert.equal(cooldown.autoReason,'retrying');
+ assert.equal(cooldown.autoRetryAt,h.clock.value+auto.AUTO_RETRY_MS);
+ assert.deepEqual(h.updates.at(-1),cooldown);
+ assert.doesNotMatch(JSON.stringify(cooldown),/party-aaaaaa|Test#CN1/);
+ await h.queueRoomAuto();
+ assert.equal(h.sockets.length,1);
+ h.clock.value+=auto.AUTO_RETRY_MS;
+ const retry=h.queueRoomAuto();await spin(()=>h.sockets.length===2);
+ h.sockets[1].open();h.sockets[1].welcome();await retry;
+ const left=h.handlers.get('room-leave')();
+ assert.equal(left.autoReason,'blocked');
+ assert.equal(h.updates.at(-1).autoReason,'blocked');
+ await h.queueRoomAuto();
+ assert.equal(h.sockets.length,2);
+});
+
+test('leaving during derivation broadcasts the block before any room service exists',async t=>{
+ const gate=deferred();
+ const h=harness({derive:()=>gate.promise});t.after(()=>h.dispose());h.setClient(party());
+ const attempt=h.queueRoomAuto();
+ assert.equal(h.updates.at(-1).autoReason,'connecting');
+ assert.equal(h.services.length,0);
+ const idle=h.handlers.get('room-leave')();
+ assert.equal(idle.autoReason,'blocked');
+ assert.deepEqual(h.updates.at(-1),idle);
+ gate.resolve({code:'123456',pin:'654321'});await attempt;
+ assert.equal(h.sockets.length,0);
+});
+
+test('automatic polls preserve the failed relay target after the reconnect budget is exhausted',async t=>{
+ const h=harness({relayBackoffMs:1});t.after(()=>h.dispose());h.setClient(party());
+ const status=h.handlers.get('room-status');
+ const joining=h.queueRoomAuto();await spin(()=>h.sockets.length===1);
+ const first=h.sockets[0];first.open();first.welcome();await joining;
+ const joined=status();
+ const hello={...first.sent.find(frame=>frame.kind==='hello')};
+ first.close(1006);
+ assert.equal(status().link,'reconnecting');
+ for(let i=1;i<8;i++){
+  await spin(()=>h.sockets.length===i+1);
+  const socket=h.sockets[i];socket.open();socket.close(1006);
+ }
+ const failed=status();
+ assert.equal(failed.link,'failed');
+ assert.equal(failed.auto,true);
+ assert.equal(failed.room,joined.room);
+ assert.equal(failed.sessionGen,joined.sessionGen);
+ h.clock.value+=2*auto.AUTO_RETRY_MS;
+ await h.queueRoomAuto();
+ assert.equal(h.sockets.length,8);
+ assert.deepEqual(status(),failed);
+
+ const retry=h.handlers.get('room-reconnect')({roomId:failed.room,sessionGen:failed.sessionGen});
+ await spin(()=>h.sockets.length===9);
+ const last=h.sockets.at(-1);last.open();
+ assert.deepEqual(last.sent[0],hello);
+ last.welcome();
+ assert.equal((await retry).link,'connected');
 });

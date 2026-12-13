@@ -6,18 +6,24 @@ const interrupted=()=>Object.assign(Error('isolated phase GET interrupted'),{tra
 function fixture(){
  const own=identity(11),friend=identity(22);let phase='Lobby',gameId=123,secret='mock-auth',at=1000,port=23456,discovery,phaseError,gameError,eligibilityError,flowId,afterGamePhase,afterLobbyPhase;
  let lobby={localMember:own,members:[own,friend],partyId:'party-3ee56b17',chatPassword:'do-not-export',jwt:'do-not-export',chatRoomId:'11111111-2222-3333-4444-555555555555',chatRoomKey:'11111111-2222-3333-4444-666666666666',multiUserChatPassword:'do-not-export-pass',mucJwtDto:{jwt:'do-not-export-jwt'}};
+ let draftLobby=Object.assign(Error('No lobby in this draft'),{status:404}),currentSummoner=null;
  let team=[{...own,cellId:1,championId:0,assignedPosition:'MIDDLE'},{...friend,cellId:2,championId:99,assignedPosition:'UTILITY'}, {...identity(33),cellId:3,championId:22}];
  const calls=[],mock={discover:async()=>discovery===undefined?{port,password:secret}:discovery,now:()=>at,request:async(_a,url)=>{
   calls.push(url);
   if(url.endsWith('gameflow-phase')){if(phaseError)throw phaseError;return phase;}
-  if(url==='/lol-lobby/v2/lobby'){if(afterLobbyPhase)phase=afterLobbyPhase;if(lobby instanceof Error)throw lobby;return lobby;}
+  if(url==='/lol-lobby/v2/lobby'){
+   const value=phase==='ChampSelect'?draftLobby:lobby;
+   if(afterLobbyPhase)phase=typeof afterLobbyPhase==='function'?afterLobbyPhase(phase):afterLobbyPhase;
+   if(value instanceof Error)throw value;return value;
+  }
+  if(url==='/lol-summoner/v1/current-summoner')return currentSummoner;
   if(url==='/lol-champ-select/v1/session')return {gameId,localPlayerCellId:1,myTeam:team,theirTeam:[],bans:{}};
   if(url.endsWith('champion-ids')){if(eligibilityError)throw eligibilityError;return [];}
   if(gameError)throw gameError;
   if(afterGamePhase)phase=afterGamePhase;
   return {gameData:{gameId:flowId??gameId,queue:{id:420},gameMode:'CLASSIC'}};
  }};
- return {mock,calls,set:v=>{({phase=phase,gameId=gameId,secret=secret,lobby=lobby,team=team,at=at,port=port,discovery=discovery,phaseError=phaseError,gameError=gameError,eligibilityError=eligibilityError,flowId=flowId,afterGamePhase=afterGamePhase,afterLobbyPhase=afterLobbyPhase}=v);},friend,team};
+ return {mock,calls,set:v=>{({phase=phase,gameId=gameId,secret=secret,lobby=lobby,draftLobby=draftLobby,currentSummoner=currentSummoner,team=team,at=at,port=port,discovery=discovery,phaseError=phaseError,gameError=gameError,eligibilityError=eligibilityError,flowId=flowId,afterGamePhase=afterGamePhase,afterLobbyPhase=afterLobbyPhase}=v);},friend,team};
 }
 
 test('current summoner provides the default room name when lobby names are unavailable',async()=>{
@@ -33,6 +39,113 @@ test('one verified group retains the same room key during selection and game, ne
  f.set({phase:'InProgress',at:200000});const playing=await clientSnapshot('',f.mock);
  assert.equal(draft.party.key,lobby.party.key);assert.equal(playing.party.key,lobby.party.key);assert.equal(playing.party.lobbyCount,2);
  f.set({gameId:456});assert.equal((await clientSnapshot('',f.mock)).party.key,undefined);
+});
+
+test('lobby phase changes reread the lobby once and keep a verified party id',async()=>{
+ for(const [phase,afterLobbyPhase] of [['Lobby','Matchmaking'],['Lobby','ReadyCheck'],['Matchmaking','ReadyCheck']]){
+  const f=fixture();f.set({phase,afterLobbyPhase});
+  const snapshot=await clientSnapshot('',f.mock);
+  assert.equal(snapshot.phase,afterLobbyPhase);
+  assert.equal(snapshot.party.key,'party-3ee56b17');
+  assert.equal(f.calls.filter(route=>route==='/lol-lobby/v2/lobby').length,2);
+ }
+ const f=fixture();f.set({afterLobbyPhase:phase=>phase==='Lobby'?'Matchmaking':'ReadyCheck'});
+ const unstable=await clientSnapshot('',f.mock);
+ assert.equal(unstable.phase,'ReadyCheck');
+ assert.equal(unstable.party.key,undefined);
+ assert.equal(f.calls.filter(route=>route==='/lol-lobby/v2/lobby').length,2);
+});
+
+test('a second transition or missing reread cannot restore the previous lobby',async()=>{
+ for(const missing of [false,true]){
+  const f=fixture(),own=identity(44);
+  assert.equal((await clientSnapshot('',f.mock)).party.key,'party-3ee56b17');
+  f.set({lobby:{localMember:own,members:[own],partyId:'party-new'},afterLobbyPhase:phase=>{
+   if(missing)f.set({lobby:Object.assign(Error('gone'),{status:404})});
+   return phase==='Lobby'?'Matchmaking':'ReadyCheck';
+  }});
+  assert.equal((await clientSnapshot('',f.mock)).party.key,undefined);
+ }
+});
+
+test('selection supplements a missing party id when the same draft and members are verified',async()=>{
+ const own=identity(11),friend=identity(22),members=[own,friend];
+ for(const prior of ['absent','missing-key','expired']){
+  const f=fixture();
+  if(prior!=='absent'){
+   f.set({lobby:{localMember:own,members,...(prior==='expired'?{partyId:'party-expired'}:{})}});
+   assert.equal((await clientSnapshot('',f.mock)).party.key,prior==='expired'?'party-expired':undefined);
+  }
+  f.set({phase:'ChampSelect',at:prior==='expired'?3601001:1000,...(prior==='absent'?{gameId:0,flowId:123}:{}),
+   draftLobby:{localMember:own,members,partyId:'party-late-readable'}});
+  const draft=await clientSnapshot('',f.mock);
+  assert.equal(draft.party.key,'party-late-readable');
+  assert.deepEqual(draft.party.members.map(member=>member.cellId),[1,2]);
+  await clientSnapshot('',f.mock);
+  assert.equal(f.calls.filter(route=>route==='/lol-lobby/v2/lobby').length,prior==='absent'?1:2);
+ }
+});
+
+test('a fresh keyless lobby skips extra draft checks when the supplemental read still has no key',async()=>{
+ const f=fixture(),own=identity(11);
+ f.set({lobby:{localMember:own,members:[own,f.friend]}});
+ await clientSnapshot('',f.mock);
+ for(const at of [3000,5000]){
+  f.set({phase:'ChampSelect',at,draftLobby:{localMember:own,members:[own]}});
+  const start=f.calls.length,draft=await clientSnapshot('',f.mock);
+  const calls=f.calls.slice(start);
+  assert.equal(draft.party.key,undefined);
+  assert.deepEqual(draft.party.members.map(member=>member.cellId),[1,2]);
+  assert.equal(calls.filter(route=>route==='/lol-lobby/v2/lobby').length,1);
+  assert.equal(calls.filter(route=>route==='/lol-gameflow/v1/gameflow-phase').length,2);
+  assert.equal(calls.filter(route=>route==='/lol-champ-select/v1/session').length,2);
+  assert.equal(calls.filter(route=>route==='/lol-gameflow/v1/session').length,1);
+ }
+});
+
+test('a 401 on the supplemental draft lobby read disconnects the snapshot',async()=>{
+ const f=fixture(),draftLobby=Object.assign(Error('connection changed'),{status:401});
+ f.set({phase:'ChampSelect',draftLobby});
+ assert.deepEqual(await clientSnapshot('',f.mock),{connected:false,phase:'Offline',message:draftLobby.message});
+});
+
+test('a verified selection id suffices when the optional gameflow session is missing, but not on access denial',async()=>{
+ const own=identity(11),draftLobby={localMember:own,members:[own,identity(22)],partyId:'party-late-readable'};
+ for(const status of [404,403]){
+  const f=fixture();f.set({phase:'ChampSelect',draftLobby,gameError:Object.assign(Error('gameflow unavailable'),{status})});
+  const draft=await clientSnapshot('',f.mock);
+  assert.equal(draft.session.gameId,'123');
+  assert.equal(draft.party.key,status===404?draftLobby.partyId:undefined);
+  assert.equal(f.calls.filter(route=>route==='/lol-lobby/v2/lobby').length,status===404?1:0);
+ }
+});
+
+test('selection discards supplemental lobby evidence when the draft or members cannot be confirmed',async()=>{
+ const own=identity(11),friend=identity(22),valid={localMember:own,members:[own,friend],partyId:'party-late-readable'};
+ for(const change of [
+  {draftLobby:{...valid,members:[own,identity(44)]}},
+  {draftLobby:{...valid,localMember:friend}},
+  {draftLobby:{localMember:own,members:[own,friend],chatRoomId:'fixture-chat-key'}},
+  {eligibilityError:Object.assign(Error('denied fixture'),{status:403})},
+  {flowId:456},{gameId:0},{afterLobbyPhase:'InProgress'},
+ ]){
+  const f=fixture();f.set({phase:'ChampSelect',draftLobby:valid,...change});
+  const draft=await clientSnapshot('',f.mock);
+  assert.equal(draft.party.key,undefined);
+  if(change.afterLobbyPhase){assert.equal(draft.phase,'InProgress');assert.equal(draft.session,null);}
+  if(change.eligibilityError||change.flowId||change.gameId===0)assert.ok(!f.calls.includes('/lol-lobby/v2/lobby'));
+ }
+ for(const change of [{gameId:456},{team:[{...identity(44),cellId:1},{...friend,cellId:2}]}]){
+  const f=fixture();f.set({phase:'ChampSelect',draftLobby:valid});
+  const snapshot=await clientSnapshot('',{...f.mock,request:async(auth,route)=>{
+   const result=await f.mock.request(auth,route);
+   if(route==='/lol-lobby/v2/lobby')f.set(change);
+   return result;
+  }});
+  assert.equal(snapshot.party.key,undefined);
+  if(change.gameId){assert.equal(snapshot.session.gameId,'456');assert.equal(snapshot.eligibility,null);}
+  if(change.team)assert.equal(snapshot.own.riotId,'Player44#CN1');
+ }
 });
 
 test('a first read crossing ready check into selection includes the draft and verified room',async()=>{
@@ -207,6 +320,55 @@ test('a nameless lobby still exposes the current summoner name for the room nick
  assert.equal(c.connected,true);
  assert.equal(c.party.key,'party-3ee56b17');
  assert.equal(c.own?.riotId,'召唤师本人');
+ assert.equal(c.party.members[0].displayName,'召唤师本人');
+});
+
+test('a legacy lobby name upgrades after the profile cooldown, without changing teammates or downgrading',async()=>{
+ const f=fixture(),own={puuid:'public-player-id-11',summonerId:11,summonerName:'旧名字'},friend=identity(22);
+ f.set({lobby:{localMember:own,members:[own,friend],partyId:'party-legacy'}});
+ assert.equal((await clientSnapshot('',f.mock)).own.riotId,'旧名字');
+ f.set({at:60999,currentSummoner:{puuid:own.puuid,summonerId:11,riotIdGameName:'新名字',riotIdTagline:'CN1'}});
+ assert.equal((await clientSnapshot('',f.mock)).own.riotId,'旧名字');
+ f.set({at:61000});
+ const upgraded=await clientSnapshot('',f.mock);
+ assert.equal(upgraded.own.riotId,'新名字#CN1');
+ assert.equal(upgraded.party.members.find(member=>member.local).publicRiotId,'新名字#CN1');
+ assert.equal(upgraded.party.members.find(member=>!member.local).displayName,'Player22');
+ f.set({at:121001,currentSummoner:own});
+ assert.equal((await clientSnapshot('',f.mock)).own.riotId,'新名字#CN1');
+ assert.equal(f.calls.filter(route=>route==='/lol-summoner/v1/current-summoner').length,2);
+
+ const next={puuid:'public-player-id-44',summonerId:44,summonerName:'另一账号'};
+ f.set({lobby:{localMember:next,members:[next],partyId:'party-another'},currentSummoner:{...next,riotIdGameName:'另一账号',riotIdTagline:'CN2'}});
+ assert.equal((await clientSnapshot('',f.mock)).own.riotId,'另一账号#CN2');
+ assert.equal(f.calls.filter(route=>route==='/lol-summoner/v1/current-summoner').length,3);
+});
+
+test('a weak name cannot inherit a different account and an extra profile identifier does not break throttling',async()=>{
+ const f=fixture();await clientSnapshot('',f.mock);
+ f.set({phase:'ChampSelect',team:[{cellId:1,summonerName:'当前名字'}]});
+ assert.equal((await clientSnapshot('',f.mock)).own.riotId,'当前名字');
+ f.set({team:[{cellId:1,summonerName:'旧名字',summonerId:44}],currentSummoner:identity(44)});
+ for(let i=0;i<3;i++)assert.equal((await clientSnapshot('',f.mock)).own.riotId,'Player44#CN1');
+ assert.equal(f.calls.filter(route=>route==='/lol-summoner/v1/current-summoner').length,2);
+});
+
+test('only a matched public profile can fill the local party member in selection',async()=>{
+ const own={puuid:'public-player-id-11',summonerId:11,cellId:1};
+ for(const currentSummoner of [identity(44),{...identity(11),nameVisibilityType:'OBFUSCATED',displayName:'隐藏姓名'},identity(11)]){
+  const f=fixture();f.set({phase:'ChampSelect',team:[own],currentSummoner});
+  const c=await clientSnapshot('',f.mock);
+  const confirmed=currentSummoner.summonerId===11&&!currentSummoner.nameVisibilityType;
+  assert.equal(c.party.members[0].displayName,confirmed?'Player11#CN1':'');
+  assert.equal(c.party.members[0].publicRiotId,confirmed?'Player11#CN1':undefined);
+  assert.equal(c.own.riotId,confirmed?'Player11#CN1':undefined);
+ }
+ const f=fixture();await clientSnapshot('',f.mock);
+ f.set({phase:'ChampSelect',team:[{...own,nameVisibilityType:'ANONYMOUS'}],currentSummoner:identity(11)});
+ const hidden=await clientSnapshot('',f.mock);
+ assert.equal(hidden.own,undefined);
+ assert.equal(hidden.party.members[0].displayName,'');
+ assert.ok(!f.calls.includes('/lol-summoner/v1/current-summoner'));
 });
 test('a member id resolves the display name when the lobby carries none',async()=>{
  const mock={

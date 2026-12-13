@@ -317,6 +317,38 @@ test('confirmed room members bind only on this computer and clear on peer, game 
  assert.throws(()=>bind(request(snapshot())),/已变化/);
 });
 
+test('a hidden or disconnected player loses the local name binding until explicitly confirmed again',async t=>{
+ const h=harness();t.after(()=>h.dispose());h.setAccount(a,stats('Ahri',7));
+ const game={...client,phase:'ChampSelect',receivedAt:new Date(1000).toISOString(),
+  session:{gameId:'100',localPlayerCellId:0,myTeam:[{cellId:0},{cellId:1}]},
+  party:{status:'known',members:[{local:true,cellId:0},{cellId:1,publicRiotId:'PartyPlayer#T'}]},
+ };
+ h.setClient(game);const socket=await relayEntry(h,0);
+ receive(socket,{kind:'join',v:1,from:'PeerAlias',memberId:peerId});
+ const status=h.handlers.get('room-status'),bind=h.handlers.get('room-bind-member');
+ const confirm=()=>{
+  const room=status();
+  return bind({roomId:room.room,sessionGen:room.sessionGen,gameId:room.memberBindingGameId,
+   memberBindingRevision:room.memberBindingRevision,memberId:peerId,cellId:1});
+ };
+ for(const visibility of ['HIDDEN','ANONYMOUS','OBFUSCATED']){
+  const bound=confirm();assert.deepEqual(bound.memberBindings,[{memberId:peerId,cellId:1}]);
+  h.setClient({...game,session:{...game.session,myTeam:[{cellId:0},{cellId:1,nameVisibilityType:visibility}]}});
+  h.observeMemberBindings();
+  assert.deepEqual(h.updates.at(-1).memberBindings,[]);
+  assert.ok(h.updates.at(-1).memberBindingRevision>bound.memberBindingRevision);
+  assert.throws(confirm,/待确认/);
+  h.setClient(game);assert.deepEqual(status().memberBindings,[]);
+ }
+ confirm();h.setClient({connected:false,phase:'Offline'});h.observeMemberBindings();
+ assert.equal(h.updates.at(-1).memberBindings,undefined);
+ h.setClient(game);assert.deepEqual(status().memberBindings,[]);
+ confirm();
+ h.handlers.get('room-publish')(share);
+ assertAnonymous(socket.sent);
+ assert.doesNotMatch(JSON.stringify(socket.sent),/PartyPlayer#T/);
+});
+
 test('the renderer forwards the roster revision from the actual confirmation control',async()=>{
  const source=fs.readFileSync(new URL('../src/app.mjs',import.meta.url),'utf8');
  const marker='document.addEventListener(\'change\',async event=>{\n const el=event.target;\n if(!el.dataset?.roomMemberBind';

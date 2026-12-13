@@ -2,22 +2,26 @@
 // read chat messages, or carry lobby credentials into renderer/storage/rooms.
 import {sanitizePartyKey} from './room-auto.mjs';
 const clean = value => typeof value === 'string' ? value.trim().normalize('NFKC') : '';
+const hiddenName = new Set(['HIDDEN', 'ANONYMOUS', 'OBFUSCATED']);
+export const hasPublicIdentity = player => !!player && !hiddenName.has(clean(player.nameVisibilityType).toUpperCase());
+const gameName = player => clean(player.gameName) || clean(player.riotIdGameName);
+const tagLine = player => clean(player.tagLine) || clean(player.riotIdTagline);
+const cleanName = value => /^[^\r\n\0]{1,64}$/.test(value) ? value : '';
 export function publicPlayerName(player){
- if(!player||String(player.nameVisibilityType||'').toUpperCase()==='HIDDEN')return '';
- const value=clean(player.gameName)||clean(player.summonerName)||clean(player.riotId).split('#')[0];
- return /^[^\r\n\0]{1,64}$/.test(value)?value:'';
+ if(!hasPublicIdentity(player))return '';
+ return cleanName(gameName(player)||clean(player.summonerName)||clean(player.riotId).split('#')[0]||clean(player.displayName));
 }
 export function publicPlayerIdentity(player) {
- if (!player || String(player.nameVisibilityType || '').toUpperCase() === 'HIDDEN') return {};
+ if (!hasPublicIdentity(player)) return {};
  const identity = {}, puuid = clean(player.puuid);
  if (/^[A-Za-z0-9_-]{16,160}$/.test(puuid) && !/^[0-]+$/.test(puuid)) identity.puuid = puuid;
  const id = typeof player.summonerId === 'string' ? player.summonerId : Number.isSafeInteger(player.summonerId) ? String(player.summonerId) : '';
  if (/^[1-9]\d{0,19}$/.test(id)) identity.summonerId = id;
- const name = clean(player.gameName), tag = clean(player.tagLine), supplied = clean(player.riotId);
- const riotId = name && tag ? name + '#' + tag : supplied || clean(player.summonerName);
+ const name = gameName(player), tag = tagLine(player), supplied = clean(player.riotId);
+ const riotId = name && tag ? name + '#' + tag : supplied || clean(player.summonerName) || clean(player.displayName);
  if (/^[^#\r\n\0]{1,64}#[^#\r\n\0]{1,16}$/.test(riotId)) identity.riotId = riotId;
- const display = clean(player.summonerName) || clean(player.gameName);
- if (display.length >= 1 && display.length <= 64) identity.summonerName = display;
+ const display = cleanName(clean(player.summonerName) || name || clean(player.displayName));
+ if (display) identity.summonerName = display;
  return identity;
 }
 export function normalizePartyIds(value) {
@@ -48,7 +52,7 @@ export function freshDraftLobby(lobby,now){
 }
 export function resolveClientParty(session, lobby, manualIds = [], now = Date.now()) {
  const team = session?.myTeam || [], localCell = session?.localPlayerCellId, own = team.find(p => p.cellId === localCell);
- const identityOf = p => String(p?.nameVisibilityType || '').toUpperCase() === 'HIDDEN' ? {} : p?.identity || publicPlayerIdentity(p);
+ const identityOf = p => hasPublicIdentity(p) ? p.identity || publicPlayerIdentity(p) : {};
  const known = freshDraftLobby(lobby,now)&&sameIdentity(identityOf(own),lobby.local);
  const ids = normalizePartyIds(manualIds).map(id => id.toLowerCase());
  const members = team.flatMap(p => {

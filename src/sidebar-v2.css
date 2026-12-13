@@ -564,12 +564,7 @@
 }
 
 .sidebar-v2 .sidebar-live[data-state=champ] :is(.sidebar-live-dot, .sidebar-live-ring) {
-  animation: sidebar-champ-pulse 1.8s ease-out infinite;
-}
-
-@keyframes sidebar-champ-pulse {
-  from { box-shadow: 0 0 0 0 color-mix(in srgb, var(--rb-ours) 36%, transparent); }
-  to { box-shadow: 0 0 0 5px transparent; }
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--rb-ours) 36%, transparent);
 }
 
 @media (max-height: 720px) {
@@ -598,10 +593,6 @@
   #app:has(> .sidebar-shell),
   .sidebar-v2 .sidebar-nav-item {
     transition: none;
-  }
-
-  .sidebar-v2 .sidebar-live[data-state=champ] :is(.sidebar-live-dot, .sidebar-live-ring) {
-    animation: none;
   }
 }
 

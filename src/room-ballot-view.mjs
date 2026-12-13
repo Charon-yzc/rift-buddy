@@ -1,5 +1,6 @@
 import {heroActionAttributes} from './hero-selection-affordance.mjs';
 import {roomBallotBoard} from './core/room-ballot.mjs';
+import {roomDisplayName} from './core/room-member-bindings.mjs';
 import {escape as e,portrait,button,roleIcon} from './ui.mjs';
 import {lineupFitView} from './lineup-fit-view.mjs';
 import {proposalKey,ballotVotes} from './core/room.mjs';
@@ -7,7 +8,9 @@ import {communityCombinationBadge} from './community-combination-view.mjs';
 
 export function proposalNicknames(names,streamer=false){
  const values=[...new Set(names.filter(Boolean))];
- const full=values.join('、'),short=!streamer&&values.length>1?values.map(name=>[...name].slice(0,values.length>3?1:2).join('')).join('、'):full;
+ const full=values.join('、');
+ const shortened=values.map(name=>/^队友-[A-Za-z0-9_-]+$/.test(name)?name.slice(-4):[...name].slice(0,values.length>3?1:2).join(''));
+ const short=!streamer&&values.length>1?shortened.map((label,index)=>shortened.indexOf(label)===shortened.lastIndexOf(label)?label:values[index]).join('、'):full;
  return `<small class="ballot-proposers" tabindex="0" title="${e(full)}" aria-label="提议者：${e(full)}">${e(short)}</small>`;
 }
 
@@ -22,8 +25,7 @@ export function roomBallotView(room,slots,champions,options={}){
  if(!room||room.mode==='idle')return '';
  const {streamer=false}=options;
  const board=roomBallotBoard(room,slots,champions,options);
- const memberNames=streamer?new Map((room.members||[]).map((member,index)=>[member.nick,member.self?'我':`队友 ${index+1}`])):null;
- const visibleNick=nick=>memberNames?(memberNames.get(nick)||'队友'):nick;
+ const visibleNick=roomDisplayName(room,options.client,streamer);
  const warning=room.warning?`<p class="ballot-adoption has-change" role="alert">${e(room.warning)}</p>`:'';
  const incompatible=(room.members||[]).filter(m=>!m.self&&m.online!==false&&m.packedStates===false);
  const compatibility=room.packedStates&&incompatible.length&&board.some(r=>r.proposal.strategy?.members.length>=4)?`<p class="ballot-adoption has-change" role="status" title="${e(incompatible.map(m=>visibleNick(m.nick)).join('、'))}">${incompatible.length} 位队友需更新助手，才能同步完整多人方案</p>`:'';

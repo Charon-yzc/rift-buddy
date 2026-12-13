@@ -2,6 +2,7 @@
 import {escape as e, icon, portrait, button} from '../ui.mjs';
 import {ROLES, STYLES, profile, matchesSearch} from '../core/rules.mjs';
 import {pickerMatches} from '../core/draft.mjs';
+import {roomSender} from '../room-view.mjs';
 import {roleRepresentatives} from '../core/role-claim.mjs';
 import {pregamePhase} from '../core/pregame-intent.mjs';
 import {preselectionPicker} from '../preselection-picker-view.mjs';
@@ -102,7 +103,7 @@ export function renderDraftFiltersModal({data, saved, style, restrictionSummary,
   return `<div class="modal-backdrop" data-backdrop="true"><section class="modal" role="dialog" aria-modal="true" aria-label="推荐偏好"><header class="modal-header"><h3>推荐偏好</h3>${button('close', '', 'close', 'quiet icon-only', 'aria-label="关闭"')}</header><div class="modal-body"><details class="draft-preferences" open><summary>${e(restrictionSummary())}</summary>${playControls(saved.preferences)}</details><div class="segmented">${styles}</div>${button('combination-library', '浏览组合库', '', 'small')}${button('hero-pool', '英雄池', '', 'small')}${button('role-pools', '各位置英雄池', '', 'small')}${button('exclusions', '排除英雄', '', 'small')}${button('reset-draft', '清空未选英雄', '', 'quiet small')}${pairRefreshView(data, currentPairTargets(), pairRefreshStatus())}${button('example', '载入空阵容示例', '', 'quiet small')}</div></section></div>`;
 }
 
-export function renderRoomBallotDetailsModal({row, champ, roleName, streamer}) {
+export function renderRoomBallotDetailsModal({row, champ, roleName, room, client, streamer}) {
   const members = row.proposal.lineup
     .filter(s => s.champion)
     .map(
@@ -110,7 +111,7 @@ export function renderRoomBallotDetailsModal({row, champ, roleName, streamer}) {
         `<div class="setting-row"><b>${e(champ(s.champion)?.name || s.champion)} · ${roleName(s.role)}</b>${button('room-ballot-hero', '查看配置', '', 'small', `data-key="${e(row.key)}" data-id="${e(s.champion)}" data-role="${s.role}" data-readonly="true"`)}</div>`,
     )
     .join('');
-  return `<div class="modal-backdrop" data-backdrop="true"><section class="modal" role="dialog" aria-modal="true" aria-label="候选阵容详情"><header class="modal-header"><h3>${e(streamer ? '队友' : row.from)}的提议</h3>${button('close', '', 'close', 'quiet icon-only', 'aria-label="关闭"')}</header><div class="modal-body"><p>${e(row.proposal.strategy?.why || row.proposal.strategy?.name || '分路搭配')}</p>${members}<p class="bottom-note">${e(row.fit.reason)}</p>${button('room-adopt-ballot', '采用整套方案', '', 'small', `data-key="${e(row.key)}"`)}</div></section></div>`;
+  return `<div class="modal-backdrop" data-backdrop="true"><section class="modal" role="dialog" aria-modal="true" aria-label="候选阵容详情"><header class="modal-header"><h3>${roomSender(row.from, room, client, streamer)}的提议</h3>${button('close', '', 'close', 'quiet icon-only', 'aria-label="关闭"')}</header><div class="modal-body"><p>${e(row.proposal.strategy?.why || row.proposal.strategy?.name || '分路搭配')}</p>${members}<p class="bottom-note">${e(row.fit.reason)}</p>${button('room-adopt-ballot', '采用整套方案', '', 'small', `data-key="${e(row.key)}"`)}</div></section></div>`;
 }
 
 export function renderCatalogJsonModal(catalog) {

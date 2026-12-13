@@ -741,7 +741,13 @@ async function boot(){
  const {createBallotRoundObserver}=await import('../src/core/room-ballot.mjs');
  const ballotRoundChanged=createBallotRoundObserver();
  // The lobby identifier and local history connection stay in the main process.
- const forRenderer=client=>{if(!client)return client;const lobbyContext=rendererLobbyContext(client);const {own,party,usageConnection,region,...rest}=client,{key,...cleanParty}=party||{};return {...rest,...gameDisplay.rendererFields(client),...(own?.riotId?{playerName:own.riotId}:{}),...(lobbyContext?{lobbyContext}:{}),...(party?{party:cleanParty}:{})};};
+ const forRenderer=client=>{
+  if(!client)return client;
+  const lobbyContext=rendererLobbyContext(client);
+  const {own,party,usageConnection,region,...rest}=client,{key,...cleanParty}=party||{};
+  const binding=client===latestClient&&client.phase==='ChampSelect'?{memberBindingRevision:roomCoordinator.getMemberBindingRevision()}:{};
+  return {...rest,...binding,...gameDisplay.rendererFields(client),...(own?.riotId?{playerName:own.riotId}:{}),...(lobbyContext?{lobbyContext}:{}),...(party?{party:cleanParty}:{})};
+ };
  const roomCoordinator=createRoomCoordinator({
   guard,createRoomService,scanRooms,initialRelayUrl,deriveAutoRoom,autoRoomNick,autoRoomDecision,decorateAutoRoom,
   autoRoomPhases:AUTO_ROOM_PHASES,autoRetryMs:AUTO_RETRY_MS,
@@ -1032,18 +1038,31 @@ async function boot(){
  const automaticReadOptions=(force=false)=>({force,autoSync:state.preferences.autoSync!==false,needsElevation:!!latestClient?.needsElevation,
   attempted:elevatedReadAttempted,observedWindows,observedAt,explicitInGame:mainExplicitInGame||inGame(),liveGameEvidence:hasLiveGameEvidence()});
  const wakeClientRead=()=>shouldWakeClientRead({...automaticReadOptions(),connected:!!latestClient.connected,clientAppeared:clientWakePending});
+ let retryTimer=null;
+ const retrySupersededRead=()=>{
+  const enabled=()=>!quitting&&state.preferences.autoSync!==false&&!lastStatus;
+  if(retryTimer||!enabled())return;
+  // Keep the timer claimed through the retry. Persistent churn must not
+  // start a retry loop, and a successful intervening read supersedes it.
+  retryTimer=setTimeout(async()=>{
+   try{await status(true,{fresh:true,backgroundIf:enabled});}catch{}
+   finally{retryTimer=null;}
+  },250);
+  retryTimer.unref?.();
+ };
  const status=createClientSync(async(force=false)=>{
   if(!force&&!wakeClientRead()&&Date.now()-lastStatus<(latestClient.connected?(latestClient.phase==='ChampSelect'?2000:3000):5000))return latestClient;
   clientWakePending=false;
   const priorGameEvidence=inGame()||hasLiveGameEvidence();
-  // Retry a superseded detection once. Further churn goes through the next
-  // normal poll rather than an unbounded loop of permission checks.
+  // Retry immediately once. A changing subscription gets one delayed read.
   const detect=async()=>{
+   const epoch=feedObservationEpoch;
    for(let attempt=0;attempt<2&&!quitting;attempt++){
     const read=await readClientStatus();
     if(read?.current())return read;
    }
    lastStatus=0;
+   if(epoch!==feedObservationEpoch)retrySupersededRead();
    throw Error('客户端连接已变化，请重新读取');
   };
   statusTask=(async()=>{const previousClient=latestClient,previousPhase=latestClient.phase,previousGame=latestClient.game?.gameId;
@@ -1594,9 +1613,9 @@ async function boot(){
  lcuEvents=createLcuEventSubscriber({onStateChange:connected=>{
   // Reads started before subscription may have missed a phase transition.
   revokeFeedObservation();
-  if(connected&&directClientEventsEnabled())status(true,{fresh:true}).catch(()=>{});
+  if(connected&&directClientEventsEnabled())status(true,{fresh:true,backgroundIf:directClientEventsEnabled}).catch(()=>{});
  },onPhaseEvent:()=>revokeFeedObservation(),onEvent:()=>{
-  if(directClientEventsEnabled()&&latestClient.connected)status(true,{fresh:true}).catch(()=>{});
+  if(directClientEventsEnabled()&&latestClient.connected)status(true,{fresh:true,backgroundIf:directClientEventsEnabled}).catch(()=>{});
  }});
  statusTimer=setInterval(()=>{if(state.preferences.autoSync!==false)status().catch(()=>{});else lcuEvents.disconnect();},1000);
  liveTimer=setInterval(()=>{if(state.preferences.autoLive===false&&latestLive){latestLive=null;guide.publish();}else pollLive().catch(()=>{});},3000);
@@ -1630,7 +1649,7 @@ async function boot(){
   observeFeedWindows(null);
   nativeReadEpoch++;
   observedWindows=null;observedAt=0;clientWakePending=false;
-  mainPeek.sync(true,false);companion.observe(null);guide.setGameBounds(null);observeGameWindow(false,true);
+  mainPeek.sync(true,false);companion.observe(null,{immediate:true});guide.setGameBounds(null);observeGameWindow(false,true);
   if(typeof syncHexScannerContext==='function')syncHexScannerContext();
   diagnostic(message);
  }});

@@ -63,6 +63,25 @@ test('decorating keeps manual rooms untouched and marks only the auto room',()=>
  assert.equal(decorateAutoRoom(null,{}),null);
 });
 
+test('idle room decorations expose fixed reasons only',()=>{
+ const idle={mode:'idle',members:[]};
+ for(const reason of ['no-key','waiting-party','blocked','retrying','room-busy','disabled','connecting']){
+  assert.deepEqual(decorateAutoRoom(idle,{reason,key:KEY}),{...idle,autoReason:reason});
+ }
+ assert.deepEqual(decorateAutoRoom(idle,{reason:KEY}),idle);
+ const active={mode:'client',members:[],link:'failed'};
+ assert.deepEqual(decorateAutoRoom(active,{reason:'failed'}),active);
+});
+
+test('the active auto key reports the actual link and never restarts an exhausted retry loop',()=>{
+ const base={enabled:true,connected:true,phase:'Lobby',lobbyKey:KEY,lobbyCount:2,activeAutoKey:KEY};
+ for(const link of ['connecting','connected','reconnecting','failed']){
+  assert.deepEqual(autoRoomDecision({...base,activeAutoLink:link}),{action:'hold',key:KEY,reason:link});
+ }
+ assert.deepEqual(autoRoomDecision(base),{action:'hold',key:KEY,reason:'connecting'});
+ assert.deepEqual(autoRoomDecision({...base,activeAutoLink:'failed',blockedKey:KEY}),{action:'hold',key:KEY,reason:'blocked'});
+});
+
 test('auto connect joins a solo or party lobby window with a fresh key',()=>{
  const base={enabled:true,connected:true,phase:'Lobby',lobbyKey:KEY,lobbyCount:2,now:1000};
  assert.deepEqual(autoRoomDecision(base),{action:'join',key:KEY,reason:'join'});
@@ -77,12 +96,12 @@ test('auto connect joins a solo or party lobby window with a fresh key',()=>{
  assert.deepEqual(autoRoomDecision({...base,blockedKey:KEY}),{action:'hold',key:KEY,reason:'blocked'});
  assert.deepEqual(autoRoomDecision({...base,failedKey:KEY,failedRetryAt:1001}),{action:'hold',key:KEY,reason:'retrying'});
  assert.equal(autoRoomDecision({...base,failedKey:KEY,failedRetryAt:999}).action,'join');
- assert.deepEqual(autoRoomDecision({...base,activeAutoKey:KEY}),{action:'hold',key:KEY,reason:'connected'});
+ assert.deepEqual(autoRoomDecision({...base,activeAutoKey:KEY,activeAutoLink:'connected'}),{action:'hold',key:KEY,reason:'connected'});
  assert.deepEqual(autoRoomDecision({...base,activeAutoKey:'other-key-123'}),{action:'switch',key:KEY,reason:'switch'});
 });
 
 test('leaving needs a sustained absence, an expired offline grace or a revoked switch',()=>{
- const base={enabled:true,connected:true,phase:'Lobby',lobbyKey:KEY,lobbyCount:2,activeAutoKey:KEY,now:1000};
+ const base={enabled:true,connected:true,phase:'Lobby',lobbyKey:KEY,lobbyCount:2,activeAutoKey:KEY,activeAutoLink:'connected',now:1000};
  assert.equal(autoRoomDecision({...base,lobbyCount:0,partyGoneForMs:AUTO_PARTY_GONE_MS-1}).action,'hold');
  assert.deepEqual(autoRoomDecision({...base,lobbyCount:0,partyGoneForMs:AUTO_PARTY_GONE_MS}),{action:'leave',key:KEY,reason:'party-ended'});
  assert.deepEqual(autoRoomDecision({...base,lobbyCount:1,partyGoneForMs:AUTO_PARTY_GONE_MS}),{action:'hold',key:KEY,reason:'connected'},'a solo lobby is still evidence and must not close the room');
@@ -117,5 +136,5 @@ test('the decision table keeps the manual room and the blocked key safe',()=>{
  assert.deepEqual(autoRoomDecision({...base,lobbyKey:null,activeAutoKey:KEY,partyGoneForMs:AUTO_PARTY_GONE_MS-1}),{action:'hold',reason:'no-key'});
  assert.deepEqual(autoRoomDecision({...base,lobbyKey:null,activeAutoKey:KEY,partyGoneForMs:AUTO_PARTY_GONE_MS}),{action:'leave',key:KEY,reason:'party-ended'});
  // Entering champ select keeps the room: there is no lobby evidence to act on.
- assert.deepEqual(autoRoomDecision({...base,phase:'ChampSelect',activeAutoKey:KEY}),{action:'hold',key:KEY,reason:'connected'});
+ assert.deepEqual(autoRoomDecision({...base,phase:'ChampSelect',activeAutoKey:KEY,activeAutoLink:'connected'}),{action:'hold',key:KEY,reason:'connected'});
 });

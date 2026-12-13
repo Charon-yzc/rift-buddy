@@ -24,7 +24,18 @@ module.exports=function createJungleWindow({root,getState,setState,getPayload,ge
  async function remember(){clearTimeout(timer);timer=null;if(!win||win.isDestroyed()||!getState())return;const state=getState(),b=win.getBounds();try{await setState({...state,jungleWidget:{...state.jungleWidget,offset:jungleWidgetOffset(b,getArea(),getGameBounds()),size:{width:b.width,height:b.height}}},state);onChange();}catch(error){diagnostic('jungle placement not saved '+error.message);}}
  const visible=()=>!!win&&!win.isDestroyed()&&(win.isVisible()||peek.visible());
  function fit(){if(!win||win.isDestroyed()||timer||resize.active())return;const current=win.getBounds(),next=jungleWidgetPlacement(getState()?.jungleWidget?.offset,getArea(),getGameBounds(),getScale(),getState()?.jungleWidget?.size);if(['x','y','width','height'].every(k=>Math.abs(current[k]-next[k])<=2))return;moving=true;win.setBounds(next);moving=false;}
- function publish(value=getPayload()){if(!isActive()){hide();return;}if(peek.active()){peek.sync(true);if(!eligible(value)||getState()?.jungleWidget?.enabled===false)peek.sync(false);return;}if(!eligible(value)||getState()?.jungleWidget?.enabled===false){if(win&&!win.isDestroyed())win.hide();scheduleRelease({allowRequested:true});return;}if(requested&&(!win||win.isDestroyed()))show();if(!win||win.isDestroyed())return;cancelRelease();if(requested&&!win.isVisible())win.showInactive();win.setOpacity(getState()?.opacity||1);const m=value.model,payload={jungle:m.jungle,level:m.live?.level,time:m.live?.gameTime,objectives:m.objectives,presentation:value.presentation,interactionContext:guideRenderContext(value)},key=JSON.stringify(payload);if(key!==last){last=key;win.webContents.send('jungle-update',payload);}fit();}
+ function publish(value=getPayload()){
+  if(!isActive()){hide();return;}
+  const canShow=eligible(value)&&getState()?.jungleWidget?.enabled!==false;
+  if(peek.active()){peek.sync(canShow);return;}
+  if(!canShow){if(win&&!win.isDestroyed())win.hide();scheduleRelease({allowRequested:true});return;}
+  if(requested&&(!win||win.isDestroyed()))show();
+  if(!win||win.isDestroyed())return;
+  cancelRelease();if(requested&&!win.isVisible())win.showInactive();win.setOpacity(getState()?.opacity||1);
+  const m=value.model,payload={jungle:m.jungle,level:m.live?.level,time:m.live?.gameTime,objectives:m.objectives,presentation:value.presentation,interactionContext:guideRenderContext(value)},key=JSON.stringify(payload);
+  if(key!==last){last=key;win.webContents.send('jungle-update',payload);}
+  fit();
+ }
  function hide(){peek.unfold();resize.cancel();requested=false;if(win&&!win.isDestroyed())win.hide();scheduleRelease();}
  function create(){cancelRelease();const bounds=jungleWidgetPlacement(getState()?.jungleWidget?.offset,getArea(),getGameBounds(),getScale(),getState()?.jungleWidget?.size);
   win=new BrowserWindow({...bounds,frame:false,show:false,alwaysOnTop:true,skipTaskbar:true,focusable:false,resizable:false,transparent:true,backgroundColor:'#00000000',title:'开黑搭子 · 野区规划',icon:path.join(root,'assets/icon.png'),webPreferences:{preload:path.join(root,'electron/jungle-preload.cjs'),contextIsolation:true,nodeIntegration:false,sandbox:true}});

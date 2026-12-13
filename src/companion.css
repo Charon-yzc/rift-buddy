@@ -354,7 +354,7 @@
 .curve-point.ally{fill:var(--rb-accent)}.curve-point.enemy{fill:var(--rb-enemy)}.curve-point:focus{outline:none;stroke:currentColor;stroke-width:3}
 .curve-legend{display:inline-block;width:8px;height:3px;vertical-align:middle;margin:0 3px 2px 7px;background:var(--rb-accent)}.curve-legend.enemy{background:var(--rb-enemy)}
 .ranked-curve-method,.ranked-curve-note{font-size:var(--fs-meta);color:var(--rb-muted);line-height:1.5}.ranked-curve-method p{margin:6px 0}.ranked-curve-link{margin:0 0 7px;width:100%;border-color:var(--rb-accent)}
-@media(prefers-reduced-motion:no-preference){.ranked-curve-link[data-attention=true]{animation:curve-ready 1.6s ease-in-out infinite}@keyframes curve-ready{50%{transform:translateY(-2px);box-shadow:0 0 0 2px color-mix(in srgb,var(--rb-accent) 35%,transparent)}}}
+.ranked-curve-link[data-attention=true]{box-shadow:0 0 0 2px color-mix(in srgb,var(--rb-accent) 35%,transparent)}
 .ranked-configuration-advice{font-size:var(--fs-meta);margin:5px 0 9px}.ranked-configuration-advice>summary{color:var(--rb-accent)}.ranked-configuration-advice p{margin:5px 0;line-height:1.5;color:var(--rb-muted)}
 .ranked-advice-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:3px 8px;margin:8px 0}.ranked-advice-row>b{align-self:center}.ranked-advice-row>small,.ranked-advice-row>p{grid-column:1/-1}
 .champion-statistics,.ranked-lanes{font-size:var(--fs-meta);margin:6px 0 9px}.ranked-lanes>summary{color:var(--rb-accent)}.champion-statistics small,.ranked-lanes small{font-size:var(--fs-meta);color:var(--rb-muted)}

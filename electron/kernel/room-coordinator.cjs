@@ -1,6 +1,9 @@
 'use strict';
 
 const os = require('node:os');
+const {hasPublicIdentity} = require('../../src/core/client-party.mjs');
+
+const emptyRoom = () => ({mode: 'idle', members: [], transport: 'relay'});
 
 function createRoomCoordinator({
  guard,
@@ -23,7 +26,7 @@ function createRoomCoordinator({
  saveCurrentState,
  refreshStatus,
  getRoomUsagePublisher,
- publishRoomUpdate,
+ publishRoomUpdate: emitRoomUpdate,
  onServiceChange = () => {},
  diagnostic = () => {},
  networkInterfaces = () => os.networkInterfaces(),
@@ -66,6 +69,14 @@ function createRoomCoordinator({
  let roomAutoTask = Promise.resolve();
  let roomAutoRunning = false;
  let roomAutoRequested = false;
+ let lastIdleSignature = 'null';
+
+ const publishRoomUpdate = snapshot => {
+  const idle = !snapshot || snapshot.mode === 'idle' ? JSON.stringify(snapshot) : '';
+  if (idle && idle === lastIdleSignature) return;
+  lastIdleSignature = idle;
+  emitRoomUpdate(snapshot);
+ };
 
  let roomBallot = null;
  let roomPublicShare = null;
@@ -85,7 +96,8 @@ function createRoomCoordinator({
   const self = snapshot?.members?.find(member => member.self);
   const account = getRoomAccount({pending: true});
   const gameId = client?.connected && client.phase === 'ChampSelect' ? getPublicGameId(client) : null;
-  const candidate = gameId && account?.key && Number.isInteger(ownCell) && self?.memberId && snapshot.room
+  const available = snapshot && snapshot.mode !== 'idle' && (snapshot.transport !== 'relay' || snapshot.link === 'connected');
+  const candidate = available && gameId && account?.key && Number.isInteger(ownCell) && self?.memberId && snapshot.room
    ? JSON.stringify([roomSessionGen,snapshot.room,self.memberId,account.key,gameId,ownCell])
    : '';
   const bound = candidate && !account.verifying &&
@@ -104,7 +116,7 @@ function createRoomCoordinator({
   const players = (client?.party?.status === 'known' ? client.party.members || [] : []).filter(member => {
    if (member.local || member.cellId === ownCell || !Number.isInteger(member.cellId) || !member.publicRiotId) return false;
    const cells = client.session?.myTeam?.filter(player => player.cellId === member.cellId);
-   return cells?.length === 1 && String(cells[0].nameVisibilityType || '').toUpperCase() !== 'HIDDEN';
+   return cells?.length === 1 && hasPublicIdentity(cells[0]);
   });
   const playerAt = cell => players.filter(player => player.cellId === cell).length === 1
    ? players.find(player => player.cellId === cell)
@@ -144,11 +156,15 @@ function createRoomCoordinator({
    roomPublicShare = null;
    ballotRoom = identity;
   }
+  const decision = snapshot?.mode === 'idle' ? decideRoomAuto(getLatestClient(), snapshot) : null;
+  const reason = decision?.action === 'join' ? 'connecting' : decision?.reason;
+  const retrying = reason === 'retrying';
   const decorated = decorateAutoRoom(snapshot, {
    auto: !!roomAutoKey && !!roomAutoPin,
    pin: roomAutoPin,
-   error: roomAutoError,
-   retryAt: roomAutoFailedUntil || null,
+   reason,
+   error: retrying ? roomAutoError : '',
+   retryAt: retrying ? roomAutoFailedUntil : null,
   });
   const local = localBindings(snapshot);
   return snapshot && snapshot.mode !== 'idle'
@@ -156,6 +172,16 @@ function createRoomCoordinator({
     memberBindingGameId: local.gameId, memberBindingObservedAt, memberBindings: local.bindings,
    } : {})}
    : decorated;
+ };
+
+ const idleRoomStatus = () => {
+  const snapshot = decorateRoom(emptyRoom());
+  return snapshot.autoReason ? snapshot : null;
+ };
+
+ const publishIdleAutoRoom = () => {
+  const snapshot = roomService?.snapshot();
+  if (!snapshot || snapshot.mode === 'idle') publishRoomUpdate(snapshot ? decorateRoom(snapshot) : idleRoomStatus());
  };
 
  let localBindingSignature = '';
@@ -198,8 +224,8 @@ function createRoomCoordinator({
   roomAutoFailedKey = null;
   roomAutoFailedUntil = 0;
   if (had || hadError) {
-   publishRoomUpdate(decorateRoom(roomService ? roomService.snapshot() : {mode: 'idle', members: [], transport: 'relay'}));
-  }
+   publishRoomUpdate(decorateRoom(roomService ? roomService.snapshot() : emptyRoom()));
+  } else publishIdleAutoRoom();
   return true;
  };
 
@@ -235,10 +261,30 @@ function createRoomCoordinator({
   return beginRoom();
  };
 
- const observeRoomAuto = client => {
+ function decideRoomAuto(client, snapshot, ts = now()) {
   const prefs = getState().preferences;
   const enabled = prefs?.roomAuto === true && prefs?.autoSync !== false;
-  if (!enabled) {
+  return autoRoomDecision({
+   enabled,
+   connected: !!client?.connected,
+   phase: client?.phase || '',
+   lobbyKey: client?.party?.key || null,
+   lobbyCount: Number.isFinite(client?.party?.lobbyCount) ? client.party.lobbyCount : null,
+   activeAutoKey: roomAutoKey,
+   activeAutoLink: snapshot?.link,
+   manualRoomActive: !!(snapshot && snapshot.mode !== 'idle' && !roomAutoKey),
+   blockedKey: roomAutoBlockedKey,
+   failedKey: roomAutoFailedKey,
+   failedRetryAt: roomAutoFailedUntil,
+   partyGoneForMs: roomAutoGoneSince === null ? null : ts - roomAutoGoneSince,
+   offlineForMs: roomAutoOfflineSince === null ? null : ts - roomAutoOfflineSince,
+   now: ts,
+  });
+ }
+
+ const observeRoomAuto = client => {
+  const prefs = getState().preferences;
+  if (prefs?.roomAuto !== true || prefs?.autoSync === false) {
    roomAutoError = '';
    roomAutoFailedKey = null;
    roomAutoFailedUntil = 0;
@@ -252,22 +298,7 @@ function createRoomCoordinator({
   }
   if (client?.connected) roomAutoOfflineSince = null;
   else roomAutoOfflineSince = roomAutoOfflineSince ?? now();
-  const ts = now();
-  return autoRoomDecision({
-   enabled,
-   connected: !!client?.connected,
-   phase: client?.phase || '',
-   lobbyKey: client?.party?.key || null,
-   lobbyCount: Number.isFinite(client?.party?.lobbyCount) ? client.party.lobbyCount : null,
-   activeAutoKey: roomAutoKey,
-   manualRoomActive: !!(roomService && roomService.snapshot().mode !== 'idle' && !roomAutoKey),
-   blockedKey: roomAutoBlockedKey,
-   failedKey: roomAutoFailedKey,
-   failedRetryAt: roomAutoFailedUntil,
-   partyGoneForMs: roomAutoGoneSince === null ? null : ts - roomAutoGoneSince,
-   offlineForMs: roomAutoOfflineSince === null ? null : ts - roomAutoOfflineSince,
-   now: ts,
-  });
+  return decideRoomAuto(client, roomService?.snapshot());
  };
 
  const roomAutoStep = async client => {
@@ -277,6 +308,7 @@ function createRoomCoordinator({
    roomAutoPin = null;
   }
   const decision = observeRoomAuto(client);
+  publishIdleAutoRoom();
   if (decision.action === 'hold') return;
   if (decision.action === 'leave') {
    closeAutoRoom(decision.reason);
@@ -310,7 +342,7 @@ function createRoomCoordinator({
    roomAutoFailedKey = key;
    roomAutoFailedUntil = now() + autoRetryMs;
    roomAutoError = '房间码派生失败';
-   publishRoomUpdate(decorateRoom(roomService ? roomService.snapshot() : {mode: 'idle', members: [], transport: 'relay'}));
+   publishRoomUpdate(decorateRoom(roomService ? roomService.snapshot() : emptyRoom()));
    diagnostic('auto room derive failed');
    return;
   }
@@ -340,7 +372,7 @@ function createRoomCoordinator({
     roomAutoFailedKey = key;
     roomAutoFailedUntil = now() + autoRetryMs;
     roomAutoError = error?.message || '自动连接失败';
-    publishRoomUpdate(decorateRoom(roomService ? roomService.snapshot() : {mode: 'idle', members: [], transport: 'relay'}));
+    publishRoomUpdate(decorateRoom(roomService ? roomService.snapshot() : emptyRoom()));
    }
    diagnostic(`auto room join failed: ${error?.message || 'unknown'}`);
    return;
@@ -376,9 +408,7 @@ function createRoomCoordinator({
   'room-status': () =>
    roomService
     ? decorateRoom(roomService.snapshot())
-    : roomAutoError
-     ? decorateAutoRoom({mode: 'idle', members: [], transport: 'relay'}, {error: roomAutoError, retryAt: roomAutoFailedUntil || null})
-     : null,
+    : idleRoomStatus(),
   'room-host': async () => decorateRoom(await beginManualRoom().host()),
   'room-join': async target => decorateRoom(await beginManualRoom().join(target || {})),
   'room-relay': async target => decorateRoom(await beginManualRoom().relay(target || {})),
@@ -414,7 +444,8 @@ function createRoomCoordinator({
     roomAutoFailedKey = null;
     roomAutoFailedUntil = 0;
    }
-   return roomService ? decorateRoom(roomService.snapshot()) : null;
+   if (!roomService) publishIdleAutoRoom();
+   return roomService ? decorateRoom(roomService.snapshot()) : idleRoomStatus();
   },
   'room-publish': share => {
    const snapshot = roomService?.snapshot();
@@ -625,6 +656,7 @@ function createRoomCoordinator({
   handlers,
   getService: () => roomService,
   getLocalRoom: () => roomService ? decorateRoom(roomService.snapshot()) : null,
+  getMemberBindingRevision: () => memberRevision,
   observeMemberBindings,
   queueRoomAuto,
   roomAutoStep,

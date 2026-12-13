@@ -38,6 +38,47 @@ function fixture({known=false,autoSync=true,refuse=false,response}={}){
 }
 const safe={client:{x:0,y:0,width:900,height:700,foreground:false,minimized:false},game:null,gameProcessPresent:false};
 
+test('two revoked reads schedule one bounded retry and never publish either stale observation',async()=>{
+ for(const outcome of ['success','disabled','revoked','superseded']){
+  const f=fixture({response:{connected:true,phase:'Lobby'}}),c=f.context,timers=[];
+  c.setTimeout=(callback,delay)=>{assert.ok(delay>0);timers.push(callback);return timers.length;};
+  f.afterRead(()=>c.feedObservationEpoch++);
+  await assert.rejects(c.poll(true),/客户端连接已变化/);
+  assert.equal(f.reads(),2);assert.equal(c.latestClient.connected,false);
+  await assert.rejects(c.poll(true),/客户端连接已变化/);
+  assert.equal(timers.length,1);
+  f.response({connected:true,phase:'ChampSelect'});
+  if(outcome!=='revoked')f.afterRead(()=>{});
+  if(outcome==='disabled')c.state.preferences.autoSync=false;
+  if(outcome==='superseded')await c.poll(true);
+  await timers.shift()();
+  assert.equal(timers.length,0,'persistent churn must not start an automatic retry loop');
+  assert.equal(f.reads(),outcome==='revoked'?6:outcome==='disabled'?4:5);
+  assert.equal(c.latestClient.phase,['success','superseded'].includes(outcome)?'ChampSelect':'Offline');
+  assert.equal(f.asks(),0);
+ }
+});
+
+test('a burst of LCU events schedules at most one trailing read and still revokes stale observations',async()=>{
+ const f=fixture({response:{connected:true,phase:'Lobby'}}),c=f.context;
+ await c.poll(true);
+ let callbacks;
+ c.createLcuEventSubscriber=value=>{callbacks=value;return {disconnect(){}};};
+ c.revokeFeedObservation=()=>c.feedObservationEpoch++;
+ vm.runInContext(section(' lcuEvents=createLcuEventSubscriber(',' statusTimer=setInterval('),c);
+ const release=f.deferRead();
+ callbacks.onStateChange(true);await settle();
+ for(let n=0;n<100;n++)callbacks.onEvent();
+ assert.equal(f.reads(),2);
+ f.response({connected:true,phase:'ChampSelect'});release();await settle();
+ assert.equal(f.reads(),3);assert.equal(c.latestClient.phase,'ChampSelect');
+ const finish=f.deferRead();callbacks.onEvent();await settle();
+ callbacks.onPhaseEvent();callbacks.onEvent();c.state.preferences.autoSync=false;
+ f.response({connected:true,phase:'Lobby'});finish();await settle();
+ assert.equal(f.reads(),5,'one rejected read and its immediate retry, no queued refresh after disabling sync');
+ assert.equal(c.latestClient.phase,'Lobby');
+});
+
 test('a safe observation wakes cached needsElevation without waiting five seconds',async()=>{
  const f=fixture({known:true});await f.observe(safe);await f.context.poll();
  assert(f.reads()>0,'The actual status prelude kept returning its five-second cache');assert.equal(f.asks(),1);

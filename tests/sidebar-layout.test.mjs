@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import vm from 'node:vm';
 import {sidebarCollapsed} from '../src/core/sidebar-layout.mjs';
 import {createBackup,defaultState,mergeState,readBackup,readState,saveState,validateState} from '../services/storage.mjs';
 
@@ -18,6 +19,32 @@ test('a manual sidebar choice applies on both sides of the automatic breakpoint'
   assert.equal(sidebarCollapsed(true,width),true);
   assert.equal(sidebarCollapsed(false,width),false);
  }
+});
+
+test('overlap-only updates retain current layout without rebuilding or restarting recommendation work',async()=>{
+ const source=await fs.readFile(new URL('../src/app.mjs',import.meta.url),'utf8');
+ let renders=0,queued=0;
+ const ctx={windowLayout:{docked:true,surface:'companion',custom:false},route:'draft',
+  render(){renders++;},queueCompanionRecommendation(){queued++;}};
+ vm.runInNewContext(source.slice(source.indexOf('function acceptWindowLayout('),source.indexOf('const refreshingBuilds=')),ctx);
+ for(let i=0;i<100;i++)ctx.acceptWindowLayout({...ctx.windowLayout,overlap:i%2===1});
+ assert.equal(ctx.windowLayout.overlap,true);assert.deepEqual([renders,queued],[0,0]);
+ for(const change of [{custom:true},{docked:false},{surface:'main'},{companionVisible:true}]){
+  ctx.acceptWindowLayout({...ctx.windowLayout,...change});ctx.acceptWindowLayout({...ctx.windowLayout});
+ }
+ assert.deepEqual([renders,queued],[4,4]);
+});
+
+test('sidebar selection and curve readiness highlights stay visible without pulsing',async()=>{
+ const companion=await fs.readFile(new URL('../src/companion.css',import.meta.url),'utf8');
+ const sidebar=await fs.readFile(new URL('../src/sidebar-v2.css',import.meta.url),'utf8');
+ const curveRule=companion.match(/\.ranked-curve-link\[data-attention=true\]\s*\{([^}]+)\}/)?.[1];
+ const champRule=sidebar.match(/\.sidebar-live\[data-state=champ\] :is\(\.sidebar-live-dot, \.sidebar-live-ring\)\s*\{([^}]+)\}/)?.[1];
+ for(const rule of [curveRule,champRule]){
+  assert.ok(rule);assert.match(rule,/box-shadow:/);assert.doesNotMatch(rule,/animation\s*:/);
+ }
+ assert.doesNotMatch(companion,/@keyframes\s+curve-ready\b/);
+ assert.doesNotMatch(sidebar,/@keyframes\s+sidebar-champ-pulse\b/);
 });
 
 test('sidebar preferences retain boolean values on disk and in backup imports',async t=>{
