@@ -8,7 +8,7 @@ const MAX_PAYLOAD = Math.max(MAX_FRAME * 2, 128 * 1024);
 const MAX_QUEUED_BYTES = MAX_FRAME * 8;
 const CLOSE_TIMEOUT_MS = 500;
 const UPGRADE_END = '\r\n\r\n';
-const WEBSOCKET_GUID = '258EAFA5-E914-4714-95AB-DC116535C18A';
+const WEBSOCKET_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const utf8 = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true});
 const invalidHeaderValue = /[^\t\x20-\x7e\x80-\xff]/;
 const trimHeader = value => value.replace(/^[\t ]+|[\t ]+$/g, '');

@@ -83,7 +83,7 @@ async function webSocketTlsFixture(t) {
         const key = /^Sec-WebSocket-Key: ([A-Za-z0-9+/]+==)\r$/im.exec(request)?.[1];
         assert.ok(key);
         assert.equal(Buffer.from(key, 'base64').length, 16);
-        const accept = createHash('sha1').update(key + '258EAFA5-E914-4714-95AB-DC116535C18A').digest('base64');
+        const accept = createHash('sha1').update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
         return {request, accept};
       },
       async readFrame() {
@@ -272,7 +272,7 @@ test('LCU outbound text and pong share a bounded queue and close has a deadline'
     const ws = new LoopbackWebSocket(url, {headers: {Authorization: 'Basic fixture'}});
     secure();
     const key = /^Sec-WebSocket-Key: (.+)\r$/m.exec(socket.writes.pop())[1];
-    const accept = createHash('sha1').update(key + '258EAFA5-E914-4714-95AB-DC116535C18A').digest('base64');
+    const accept = createHash('sha1').update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
     socket.emit('data', Buffer.from(lcuUpgradeResponse(accept)));
     return ws;
   }
@@ -990,7 +990,7 @@ function mockPinnedRelayTls() {
       const request = Buffer.from(data).toString('ascii');
       const key = /^Sec-WebSocket-Key: (\S+)\r$/mi.exec(request)?.[1];
       assert.ok(key, 'TLS transport sends an HTTP Upgrade');
-      const accept = createHash('sha1').update(key + '258EAFA5-E914-4714-95AB-DC116535C18A').digest('base64');
+      const accept = createHash('sha1').update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
       const room = /^GET \/room\/(\d+) HTTP\/1\.1\r\n/.exec(request)?.[1];
       const welcome = Buffer.from(JSON.stringify({kind: 'welcome', v: ROOM_PROTOCOL, room, members: []}));
       queueMicrotask(() => socket.emit('data', Buffer.concat([
@@ -1443,4 +1443,17 @@ test('a Worker peer closed during pin storage cannot join or leave a stale room 
     assert.equal(claimed, undefined);
     assert.deepEqual(joining.sent, []);
   }
+});
+
+test('PinnedRelayWebSocket and LoopbackWebSocket both use the exact RFC 6455 WebSocket GUID', async () => {
+  const RFC_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
+  // RFC 6455 Section 1.3 official test vector.
+  assert.equal(
+    createHash('sha1').update('dGhlIHNhbXBsZSBub25jZQ==' + RFC_GUID).digest('base64'),
+    's3pPLMBiTxaQ9kYGzzhZRbK+xOo=',
+  );
+  const pinnedSource = await fs.readFile(new URL('../services/pinned-relay-websocket.mjs', import.meta.url), 'utf8');
+  const lcuSource = await fs.readFile(new URL('../services/lcu-events.mjs', import.meta.url), 'utf8');
+  assert.ok(pinnedSource.includes(RFC_GUID), 'PinnedRelayWebSocket must use the RFC 6455 GUID');
+  assert.ok(lcuSource.includes(RFC_GUID), 'LoopbackWebSocket must use the RFC 6455 GUID');
 });

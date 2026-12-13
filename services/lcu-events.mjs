@@ -13,7 +13,7 @@ const maxQueuedBytes = 256 * 1024;
 const firstRetryMs = 1000;
 const maxRetryMs = 30000;
 const maxUpgradeHeader = 16 * 1024;
-const websocketGuid = '258EAFA5-E914-4714-95AB-DC116535C18A';
+const websocketGuid = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const utf8Decoder = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true});
 
 function validUpgrade(response, accept) {

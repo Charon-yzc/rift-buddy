@@ -85,7 +85,7 @@ function roomIdle({nick,transport,busy,scanning,scanResults,error,invite,pin,rel
     <div class="room-nick"><label>配置文件署名<input id="room-nick" value="${e(streamer?'玩家':nick)}" maxlength="24" placeholder="队友" aria-label="配置文件署名" ${streamer?'readonly':''}></label><small>加入房间时会分配随机别名。</small></div>
    ${autoError&&autoEnabled&&autoSync?`<p class="callout warning" role="status">${e(autoError)}</p>`:''}
    <details class="ui-disclosure room-manual" data-companion-disclosure="room-manual" ${!autoEnabled||error||autoError||invite||relayRoom||scanResults!==null?'open':''}><summary>手动连接房间</summary>${transportSwitch(transport)}${forms}</details>
-   ${error?`<p class="callout warning">${e(error)}</p>`:''}
+   ${error&&!(autoError&&autoEnabled&&autoSync&&error===autoError)?`<p class="callout warning">${e(error)}</p>`:''}
    ${preparationFileControls(hasPreparationFile,preparationFileBusy)}
   </div></section>`;
 }
