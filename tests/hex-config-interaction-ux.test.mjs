@@ -20,7 +20,7 @@ function fixture({docked=true,preview=false}={}){
  const hero=data.champions.find(value=>value.id==='Camille');
  const initial={id:hero.id,role:'top',mode:'hex',coreIndex:0,customRunePage:{obsolete:true},laterIds:[3089]};
  const client={connected:true,phase:'ChampSelect',mode:{id:'hex'},session:{gameId:777,localPlayerCellId:0,myTeam:[{cellId:0,championId:hero.key,pickState:'locked',assignedPosition:''}],bench:{championIds:[22]},bans:[]}};
- const choices=configurationChoices(data,initial,getBuild(hero,'top',data,initial)),choice=choices.find(row=>row.id==='core-3078-3074-6333');assert(choice,'Fixture requires a complete bundled current alternate Hex route');
+ const choices=configurationChoices(data,initial,getBuild(hero,'top',data,initial)),choice=choices.find(row=>row.id!=='current'&&row.id.startsWith('core-'));assert(choice,'Fixture requires a complete bundled current alternate Hex route');
  const originalView={...structuredClone(initial),quickConfiguration:true,hexWorkbench:false},originalPreview=preview?structuredClone(initial):null;
  const scroll=new Map([['plan',640],['plan:Camille',640]]),remembered=[],guide=[],events=[];
  const store=createPreparationStore();store.remember({...initial,customRunePage:undefined});

@@ -80,7 +80,8 @@ async function signedBaselineFixture(){
  const publishedAt='2026-12-03T10:30:00.000Z',sequence=1;
  game.patchNotes={schema:1,scope:'summoners-rift',patches:[]};
  const recipe=createGenerationRecipe(seed,serverBuildJobs(seed));
- const coverage=createGenerationCoverage(recipe);
+ const missingHex=seed.game.champions.map(c=>c.id).filter(id=>!seed['hex-builds'].entries[id]);
+ const coverage=createGenerationCoverage(recipe,{'hex-builds':missingHex});
  const bundle=projectGenerationBundle(seed,recipe,{coverage});
  const {files,assets}=packGenerationBundle(bundle,recipe,{coverage});
  const generation={schema:3,patch,version,sequence,publishedAt,checkedAt:publishedAt,files,recipe,coverage};

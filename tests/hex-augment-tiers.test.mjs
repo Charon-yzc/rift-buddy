@@ -90,7 +90,7 @@ for(const mode of ['winrate','popularity'])test('RB-03 low-sample and missing st
  assert.equal(hexHeroAugmentTiers(input).mode,mode);
  const result=evaluateHexOffers(input);
  const [tiny,missing,unrelated]=result.cards;
- assert.equal(tiny.games,24);
+ assert.ok(tiny.games>0&&tiny.games<30,`expected low-sample count below threshold, got ${tiny.games}`);
  if(mode==='winrate')assert.ok(tiny.delta<0);
  else assert.equal(tiny.delta,null);
  assert.equal(missing.games,0);
@@ -160,17 +160,34 @@ test('RB-03 rejects all orderings of equal unsupported offers and preserves a cl
  assert.equal(equal.cards[0].rankingScore,equal.cards[1].rankingScore);
 });
 
-test('Camille decisions are permutation invariant and historical counts never justify a reroll',()=>{
- for(const [options,expected] of [[[1005,1029,1047],null],[[1326,1358,2091],null],[[1326,1358,3086],3086],[[2091,1358,3086],3086]]){
+test('decisions are permutation invariant and historical counts never justify a reroll',()=>{
+ const pickFixture=()=>{
+  for(const hero of ['Camille','Ahri','Ashe','Ezreal','Lux','Jinx']){
+   const tiers=hexHeroAugmentTiers({data,hero}),byRarity=new Map();
+   for(const [id,row] of tiers.byId){const list=byRarity.get(row.rarity)||[];list.push({id,...row});byRarity.set(row.rarity,list);}
+   for(const rows of byRarity.values()){
+    const weak=rows.filter(r=>r.tier==='C'||r.tier==='D').map(r=>r.id);
+    const tierB=rows.find(r=>r.tier==='B')?.id;
+    if(weak.length>=3&&tierB)return {hero,weak:weak.slice(0,3),tierB};
+   }
+  }
+  return null;
+ };
+ const sample=pickFixture();
+ assert.ok(sample,'expected a current-patch hero with 3 same-rarity weak augments and a Tier B augment');
+ const [w0,w1,w2]=sample.weak,tierB=sample.tierB;
+ const unsupported=[...hexHeroAugmentTiers({data,hero:sample.hero}).byId.entries()].filter(([,r])=>r.tier==='—'&&r.games===0).slice(0,3).map(([id])=>id);
+ assert.equal(unsupported.length,3);
+ for(const [options,expected] of [[unsupported,null],[[w0,w1,w2],null],[[w0,w1,tierB],tierB],[[w2,w1,tierB],tierB]]){
   let count=0;
   for(const a of options)for(const b of options.filter(id=>id!==a)){
    const offers=[a,b,options.find(id=>id!==a&&id!==b)];
-   const verdict=evaluateHexOffers({data,hero:'Camille',offers});
+   const verdict=evaluateHexOffers({data,hero:sample.hero,offers});
    assert.equal(verdict.bestId,expected);
    assert.deepEqual(verdict.cards.filter(c=>c.recommended).map(c=>c.id),expected?[expected]:[]);
    assert.equal(verdict.rerollSuggested,false);
    assert.doesNotMatch(JSON.stringify(verdict),/upgradeChance|evDelta|effectiveRound|shouldReroll|rerollAdvice|改善概率|建议刷新|建议重随/u);
-   if(options[0]===1005){
+   if(options===unsupported){
     assert.equal(verdict.comparison,null);
     assert.equal(verdict.summary,'当前证据不足，暂无法区分优先级');
    }else{

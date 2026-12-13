@@ -11,6 +11,7 @@ import {applyFeedBundle,createDataFeedActivationGate} from '../services/data-fee
 import {atomicJSON} from '../services/data.mjs';
 import {createBuildCache} from '../services/build-cache.mjs';
 import {BUILD_REGIONS,selectBuildSource} from '../src/core/build-source.mjs';
+import {completeHexSeed} from './helpers/complete-seed.mjs';
 
 const shiftPatch=(value,from,to)=>{
  const out=structuredClone(value);
@@ -18,7 +19,7 @@ const shiftPatch=(value,from,to)=>{
  for(const name of ['game','rankings','builds','hex-builds'])out[name]=JSON.parse(JSON.stringify(out[name]).replaceAll(from,to));
  return out;
 };
-const rawSeed=await loadServerSeed('data');
+const rawSeed=completeHexSeed(await loadServerSeed('data'));
 const seed=shiftPatch(rawSeed,rawSeed.game.patch,'16.20'),pair=generateKeyPairSync('ed25519'),keys={test:pair.publicKey.export({type:'spki',format:'pem'})},now=Date.parse('2026-12-03T08:00:00Z');
 function fixture(value=seed,{sequence=100,checkedAt='2026-12-03T07:00:00Z',publishedAt='2026-12-03T07:00:00Z',missingKeys}={}){
  const recipe=createGenerationRecipe(value,serverBuildJobs(value)),coverage=missingKeys&&createGenerationCoverage(recipe,missingKeys);

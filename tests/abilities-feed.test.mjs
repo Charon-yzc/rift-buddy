@@ -34,10 +34,11 @@ async function importCollector(){
   return {schema:1,version:game.version,patch:game.patch,sources,fetchedAt,
    champions:game.champions.map(({id})=>{
     const {raw,source}=records.get(id);
-    return {id,source,resource:'Mana',abilities:raw.spells.map(({key,abilityIconPath})=>({
-     key,name:key,description:'Ability description',icon:abilityIconPath,
-     maxRank:key==='P'?null:3,metrics:[],notes:[],variants:[],
-    }))};
+    return {id,source,resource:'Mana',abilities:raw.spells.map(({key,spellKey,abilityIconPath})=>{
+     const slot=key||(spellKey==='passive'?'P':String(spellKey||'').toUpperCase());
+     return {key:slot,name:slot,description:'Ability description',icon:abilityIconPath,
+      maxRank:slot==='P'?null:3,metrics:[],notes:[],variants:[]};
+    })};
    })};
  }`;
  const hooks=registerHooks({resolve(specifier,context,nextResolve){
@@ -92,6 +93,48 @@ test('collector repairs missing and JPEG icons across champions and warns on mis
   tooltipKey:'spell_apheliosq_tooltip_2',expectedBinding:'ApheliosSeverumQ:TotalDamage'}]);
  dictionary.spell_apheliosq_tooltip_2='@ApheliosSeverumQ:TotalDamage@';
  assert.deepEqual((await collect()).warnings,[]);
+});
+
+test('collector falls back to same-patch Riot Data Dragon records when Tencent hero files lag behind',async()=>{
+ const collectAbilityReference=await importCollector();
+ const game={...feedFixture('16.24.1').data,champions:[
+  {id:'Ahri',key:103},{id:'Annie',key:1},{id:'Ashe',key:22},{id:'Lux',key:99},{id:'Garen',key:86},{id:'Zed',key:238},
+ ]};
+ const cdn='https://ddragon.leagueoflegends.com/cdn/'+game.version;
+ const cdragon='https://raw.communitydragon.org/'+game.patch+'/game';
+ const tencent='https://game.gtimg.cn/images/lol/act/img/js/hero/';
+ const requested=[];
+ const responses=new Map([
+  [cdn+'/data/zh_CN/champion.json',{version:game.version}],
+  [cdragon+'/zh_cn/data/menu/en_us/lol.stringtable.json',{entries:{spell_apheliosq_tooltip_2:'@ApheliosSeverumQ:TotalDamage@'}}],
+ ]);
+ for(const {id,key} of game.champions){
+  const alias=id.toLowerCase();
+  responses.set(cdragon+'/data/characters/'+alias+'/'+alias+'.bin.json',{});
+  responses.set(tencent+key+'.js',{version:'16.23',hero:{heroId:String(key),alias:id},spells:[]});
+  responses.set(cdn+'/data/zh_CN/champion/'+id+'.json',{version:game.version,data:{
+   [id]:{
+    id,key:String(key),
+    passive:{name:id+'P',description:'Passive text',image:{full:id+'P.png'}},
+    spells:['Q','W','E','R'].map(slot=>({name:id+slot,description:slot+' text',range:[700],cost:[50],image:{full:id+slot+'.png'}})),
+   },
+  }});
+ }
+ // Normalize mock checks `spellKey` from Data Dragon fallback; wrap real normalizer key mapping.
+ const {reference,warnings,autoFixedIcons}=await collectAbilityReference({game,clock,fetcher:async url=>{
+  requested.push(url);
+  assert.ok(responses.has(url),'Unexpected source request '+url);
+  return Response.json(responses.get(url));
+ }});
+ assert.equal(autoFixedIcons,0);
+ assert.equal(reference.version,'16.24.1');
+ assert.equal(reference.champions.length,6);
+ for(const hero of reference.champions){
+  assert.equal(hero.source.url,`${cdn}/data/zh_CN/champion/${hero.id}.json`);
+ }
+ assert.equal(reference.sources.some(s=>s.url.startsWith(tencent)),false,'Stale Tencent sources must not be attributed');
+ assert.ok(requested.filter(u=>u.startsWith(tencent)).length<=4,'Stops probing Tencent once lagging streak is confirmed');
+ assert.deepEqual(warnings,[{code:'TENCENT_VERSION_LAG',expected:'16.24',actual:['16.23'],fallback:'ddragon',count:6}]);
 });
 
 async function signingFixture(t){

@@ -15,8 +15,9 @@ import {rankingKey} from '../src/core/rankings.mjs';
 import {loadServerData,stageServerData} from '../services/server-data-store.mjs';
 import {publishServerData} from '../services/server-data-publish.mjs';
 import {GENERATION_NAMES,validateGenerationGame,createGenerationRecipe,projectGenerationBundle,validateGenerationBundle,packGenerationBundle,generationRelease,validateGenerationManifest,verifyGenerationEnvelope,decodeGenerationAssets,generationBaseIdentity} from '../services/data-generation.mjs';
+import {completeHexSeed} from './helpers/complete-seed.mjs';
 
-const seed=await loadServerSeed('data');delete seed.game.patchNotes;
+const seed=completeHexSeed(await loadServerSeed('data'));delete seed.game.patchNotes;
 const recipe=createGenerationRecipe(seed,serverBuildJobs(seed)),bundle=projectGenerationBundle(seed,recipe),packed=packGenerationBundle(bundle,recipe);
 const pair=generateKeyPairSync('ed25519'),keys={test:pair.publicKey.export({type:'spki',format:'pem'})};
 const base={schema:2,version:seed.game.version,patch:seed.game.patch,sequence:1,publishedAt:'2026-12-03T00:00:00Z',checkedAt:'2026-12-02T22:00:00Z',files:packed.files,recipe};
@@ -66,11 +67,22 @@ test('aggregate compressed and expanded budgets apply even when each asset is in
  for(const [key,size] of [['bytes',7*1024*1024],['rawBytes',13*1024*1024]]){const value=protocolBase();for(const file of Object.values(value.files))file[key]=size;assert.throws(()=>validateGenerationManifest(manifest(value)),/总大小/);}
 });
 test('coverage is bound to the frozen recipe, including saved-only roles absent from the default boards',()=>{
- const withoutSaved=new Set(defaultBuildJobs(seed.game,seed.rankings.entries,{}).map(job=>job.champion.id+':'+job.role)),extra=serverBuildJobs(seed).find(job=>!withoutSaved.has(job.champion.id+':'+job.role));assert.ok(extra);
- const missing=structuredClone(bundle),key=recipe.builds.find(key=>key.startsWith(extra.champion.id+':'+extra.role+':'));delete missing.builds.entries[key];
+ const withoutSaved=new Set(defaultBuildJobs(seed.game,seed.rankings.entries,{}).map(job=>job.champion.id+':'+job.role));
+ const withSaved=structuredClone(seed);
+ let extra=serverBuildJobs(withSaved).find(job=>!withoutSaved.has(job.champion.id+':'+job.role));
+ if(!extra){
+  const sample=Object.values(withSaved.builds.entries)[0];
+  const role=['top','jungle','mid','bottom','support'].find(r=>!withoutSaved.has(sample.champion+':'+r));
+  const extraRef={...structuredClone(sample),role};
+  withSaved.builds.entries[buildSourceKey(sample.champion,role,DEFAULT_BUILD_SOURCE,withSaved.game.patch)]=extraRef;
+  extra=serverBuildJobs(withSaved).find(job=>!withoutSaved.has(job.champion.id+':'+job.role));
+ }
+ assert.ok(extra);
+ const savedRecipe=createGenerationRecipe(withSaved,serverBuildJobs(withSaved)),savedBundle=projectGenerationBundle(withSaved,savedRecipe);
+ const missing=structuredClone(savedBundle),key=savedRecipe.builds.find(key=>key.startsWith(extra.champion.id+':'+extra.role+':'));delete missing.builds.entries[key];
  assert.doesNotThrow(()=>validateFeedBundle(missing,missing.game),'The legacy structural check alone misses lost coverage');
- assert.throws(()=>validateGenerationBundle(missing,recipe),/预定采集范围/);
- const replaced=structuredClone(missing);replaced.builds.entries['unknown:top:global:emerald_plus:'+seed.game.patch]=bundle.builds.entries[key];assert.equal(Object.keys(replaced.builds.entries).length,recipe.builds.length);assert.throws(()=>validateGenerationBundle(replaced,recipe));
+ assert.throws(()=>validateGenerationBundle(missing,savedRecipe),/预定采集范围/);
+ const replaced=structuredClone(missing);replaced.builds.entries['unknown:top:global:emerald_plus:'+withSaved.game.patch]=savedBundle.builds.entries[key];assert.equal(Object.keys(replaced.builds.entries).length,savedRecipe.builds.length);assert.throws(()=>validateGenerationBundle(replaced,savedRecipe));
 });
 test('projection retains the frozen missing key instead of silently narrowing the collection contract',()=>{
  const missing=structuredClone(seed);delete missing.builds.entries[recipe.builds[0]];const candidate=projectGenerationBundle(missing,recipe);
@@ -162,11 +174,12 @@ test('optional status cannot hide a required failure or allow an unknown dataset
  }
 });
 test('new patch is published globally only with current valid coverage, and replaces only generated old assets',async t=>{
- const previous=structuredClone(seed),next=shiftPatch(seed,seed.game.patch,'16.24'),f=await publication(t);await f.candidate(previous);const first=await f.publish(),before=await f.latest(),legacy=await f.legacy(previous.game.patch);
+ const [season,minor]=seed.game.patch.split('.').map(Number),nextPatch=`${season}.${minor+1}`;
+ const previous=structuredClone(seed),next=shiftPatch(seed,seed.game.patch,nextPatch),f=await publication(t);await f.candidate(previous);const first=await f.publish(),before=await f.latest(),legacy=await f.legacy(previous.game.patch);
  const oldHex=structuredClone(next);oldHex['hex-builds'].entries.Ahri=previous['hex-builds'].entries.Ahri;f.advance();
  await assert.rejects(f.candidate(oldHex),/hex-builds/);assert.equal(await f.latest(),before);assert.equal(await f.legacy(previous.game.patch),legacy);
- f.advance();await f.candidate(next);const current=await f.publish();assert.equal(current.generation.manifest.patch,'16.24');assert.equal(current.generation.manifest.version,'16.24.1');assert.ok(current.generation.manifest.sequence>first.generation.manifest.sequence);
- assert.equal(verifyGenerationEnvelope(JSON.parse(await f.latest()),{keys}).patch,'16.24');assert.equal(verifyFeedEnvelope(JSON.parse(await f.legacy('16.24')),{keys}).patch,'16.24');
+ f.advance();await f.candidate(next);const current=await f.publish();assert.equal(current.generation.manifest.patch,nextPatch);assert.equal(current.generation.manifest.version,nextPatch+'.1');assert.ok(current.generation.manifest.sequence>first.generation.manifest.sequence);
+ assert.equal(verifyGenerationEnvelope(JSON.parse(await f.latest()),{keys}).patch,nextPatch);assert.equal(verifyFeedEnvelope(JSON.parse(await f.legacy(nextPatch)),{keys}).patch,nextPatch);
  assert.ok(current.generation.removed.includes('v2/assets/'+first.generation.manifest.files.game.file));assert.equal((await fs.readdir(path.join(f.publicRoot,'v2/assets'))).length,4);
 });
 

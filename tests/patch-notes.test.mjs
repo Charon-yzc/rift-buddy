@@ -8,7 +8,7 @@ const data=JSON.parse(await fs.readFile(new URL('../data/game.json',import.meta.
 data.patchNotes=JSON.parse(await fs.readFile(new URL('../data/patch-notes.json',import.meta.url)));
 test('recent Rift patch records retain explicit source, official prose and known champion identities',()=>{
  assert.ok(validPatchNotes(data.patchNotes,data));
- assert.deepEqual(data.patchNotes.patches.map(p=>[p.patch,p.champions.length]),[['16.23',13],['16.22',14],['16.21',25],['16.20',16],['16.19',17],['16.18',11]]);
+ assert.deepEqual(data.patchNotes.patches.map(p=>[p.patch,p.champions.length]),[['16.24',17],['16.23',13],['16.22',14],['16.21',25],['16.20',16],['16.19',17],['16.18',11]]);
  for(const patch of data.patchNotes.patches)assert.match(patch.sourceURL,/leagueoflegends\.com/);
  const altered=structuredClone(data.patchNotes);altered.patches[0].mode='aram';assert.equal(validPatchNotes(altered,data),false);
  const unknown=structuredClone(data.patchNotes);unknown.patches[0].champions[0].champion='Invented';assert.equal(validPatchNotes(unknown,data),false);
@@ -22,7 +22,7 @@ test('mixed changes remain adjustments and an incomplete old formula is explicit
 });
 test('patch view searches hero aliases and warns when patch coverage trails the game snapshot',()=>{
  const filtered=patchNotesView(data,{patch:'16.20',query:'Vayne'});assert.match(filtered,/薇恩/);assert.match(filtered,/成长/);assert.doesNotMatch(filtered,/卡西奥佩娅/);
- const old=patchNotesView({...data,patch:'16.24'});assert.match(old,/尚未收录后续版本/);
+ const old=patchNotesView({...data,patch:'16.25'});assert.match(old,/尚未收录后续版本/);
  assert.match(patchNotesView({...data,patchNotes:{...data.patchNotes,unavailable:true}}),/本轮官方改动检查未完成/);
  assert.match(patchNotesView(data,{patch:'16.20',query:'Rocketbelt'}),/海克斯科技火箭腰带/);
 });

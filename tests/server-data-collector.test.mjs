@@ -10,8 +10,9 @@ import {buildSourceKey,DEFAULT_BUILD_SOURCE} from '../src/core/build-source.mjs'
 import {rankingKey} from '../src/core/rankings.mjs';
 import {characterSourceURL,dataDragonMechanicURL} from '../src/core/mechanic-source.mjs';
 import {applyFeedBundle,validateFeedBundle} from '../services/data-feed.mjs';
+import {completeHexSeed} from './helpers/complete-seed.mjs';
 const pools=JSON.parse(await fs.readFile(new URL('../data/hex-hero-observations.json',import.meta.url)));
-const seedRoot=fileURLToPath(new URL('../data/',import.meta.url)),seed=await loadServerSeed(seedRoot);
+const seedRoot=fileURLToPath(new URL('../data/',import.meta.url)),seed=completeHexSeed(await loadServerSeed(seedRoot));
 const network={stats:()=>({requests:0,bytes:0,blocked:{}}),fetcher:()=>assert.fail('unit test must not use network')};
 function sources(){return {
  game:async()=>structuredClone(seed.game),rankings:async(data,source)=>structuredClone(seed.rankings.entries[rankingKey(seed.game.patch,source)]),

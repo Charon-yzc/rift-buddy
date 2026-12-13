@@ -37,9 +37,29 @@ async function collectByChampion(champions,collect){
  }));
 }
 
+function dataDragonAbilityRecord(detail,hero,game,cdn){
+ const champion=detail?.data?.[hero.id];
+ if(detail?.version!==game.version||!champion||Number(champion.key)!==hero.key||champion.id.toLowerCase()!==hero.id.toLowerCase()){
+  throw Error(`Riot Data Dragon ability record mismatch for ${hero.id}`);
+ }
+ const icon=(kind,full)=>typeof full==='string'&&/^[\w.-]+\.png$/i.test(full)?`${cdn}/img/${kind}/${full}`:'';
+ const text=v=>Array.isArray(v)?v.join('/'):String(v??'');
+ return {
+  version:game.patch,
+  hero:{heroId:String(hero.key),alias:champion.id},
+  spells:[
+   {spellKey:'passive',name:champion.passive?.name||'',description:champion.passive?.description||'',range:'',cost:'',abilityIconPath:icon('passive',champion.passive?.image?.full)},
+   ...['q','w','e','r'].map((spellKey,index)=>{
+    const spell=champion.spells?.[index]||{};
+    return {spellKey,name:spell.name||'',description:spell.description||'',range:text(spell.range??spell.rangeBurn),cost:text(spell.cost??spell.costBurn),abilityIconPath:icon('spell',spell.image?.full)};
+   }),
+  ],
+ };
+}
+
 export async function collectAbilityReference({game,fetcher=fetch,cacheDir=null,clock=defaultClock}){
- const sources=[],warnings=[],records=new Map(),bins=new Map();
- async function get(file,url,maxBytes=4_000_000){
+ const sources=[],warnings=[],records=new Map(),bins=new Map(),ddDetails=new Map();
+ async function get(file,url,maxBytes=4_000_000,{track=true}={}){
   const filename=cacheDir&&path.join(cacheDir,file);
   let bytes=filename?await fs.readFile(filename).catch(error=>{
    if(error.code!=='ENOENT')throw error;
@@ -54,15 +74,43 @@ export async function collectAbilityReference({game,fetcher=fetch,cacheDir=null,
    await fs.writeFile(filename,bytes);
   }
   const source={url,sha256:createHash('sha256').update(bytes).digest('hex')};
-  sources.push(source);
+  if(track)sources.push(source);
   return {raw,source};
  }
 
  const cdn=`${dataDragon}/${game.version}`;
  const {raw:overview}=await get('dd-overview.json',`${cdn}/data/zh_CN/champion.json`);
+ let tencentLagStreak=0,tencentFallbackCount=0;
+ const tencentLagVersions=new Set();
+ const readDataDragonDetail=async hero=>{
+  if(ddDetails.has(hero.id))return ddDetails.get(hero.id);
+  const entry=await get(`dd-icons/${hero.id}.json`,`${cdn}/data/zh_CN/champion/${hero.id}.json`);
+  ddDetails.set(hero.id,entry);
+  return entry;
+ };
  await collectByChampion(game.champions,async hero=>{
-  records.set(hero.id,await get(`tencent-abilities/${hero.id}.json`,`https://game.gtimg.cn/images/lol/act/img/js/hero/${hero.key}.js`));
+  let record=null;
+  if(tencentLagStreak<3){
+   const tencent=await get(`tencent-abilities/${hero.id}.json`,`https://game.gtimg.cn/images/lol/act/img/js/hero/${hero.key}.js`,4_000_000,{track:false});
+   if(typeof tencent.raw?.version==='string'&&tencent.raw.version!==game.patch){
+    tencentLagStreak++;
+    tencentLagVersions.add(tencent.raw.version);
+   }else{
+    tencentLagStreak=0;
+    sources.push(tencent.source);
+    record=tencent;
+   }
+  }
+  if(!record){
+   const {raw:detail,source}=await readDataDragonDetail(hero);
+   record={raw:dataDragonAbilityRecord(detail,hero,game,cdn),source};
+   tencentFallbackCount++;
+  }
+  records.set(hero.id,record);
  });
+ if(tencentFallbackCount>0){
+  warnings.push({code:'TENCENT_VERSION_LAG',expected:game.patch,actual:[...tencentLagVersions].sort(),fallback:'ddragon',count:tencentFallbackCount});
+ }
  await collectByChampion(game.champions,async({id})=>{
   const alias=id.toLowerCase();
   const {raw}=await get(`${id}-bin.json`,`https://raw.communitydragon.org/${game.patch}/game/data/characters/${alias}/${alias}.bin.json`);
@@ -87,7 +135,7 @@ export async function collectAbilityReference({game,fetcher=fetch,cacheDir=null,
  for(const hero of reference.champions){
   const broken=hero.abilities.filter(({icon})=>typeof icon!=='string'||!/^https:\/\/[^/?#]+/i.test(icon)||/\.jpe?g(?:[?#]|$)/i.test(icon));
   if(!broken.length)continue;
-  const {raw:detail,source}=await get(`dd-icons/${hero.id}.json`,`${cdn}/data/zh_CN/champion/${hero.id}.json`);
+  const {raw:detail,source}=await readDataDragonDetail(hero);
   if(detail.version!==game.version)throw Error('Icon source version mismatch');
   const champion=detail.data[hero.id];
   for(const ability of broken){

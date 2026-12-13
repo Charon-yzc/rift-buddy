@@ -42,10 +42,11 @@ import {validHexAugmentStats} from '../src/core/hex-pool-evidence.mjs';
 import {hexCommunitySourceURLs} from '../src/core/hex-routes.mjs';
 import {fingerprint} from '../src/core/catalog-review.mjs';
 import {captureMechanicSourceAnchor} from '../src/core/mechanic-source.mjs';
+import {completeHexSeed} from './helpers/complete-seed.mjs';
 
 // Keep synthetic signed snapshots ahead of the bundled floor as curated data advances.
 const bundledParts=catalogCore.BUNDLED_CATALOG.version.split('.'),acceptedVersion=[...bundledParts.slice(0,-1),Number(bundledParts.at(-1))+1].join('.'),pendingVersion=[...bundledParts.slice(0,-1),Number(bundledParts.at(-1))+2].join('.');
-const source=await fs.readFile('electron/main.cjs','utf8'),seed=await loadServerSeed('data'),now=Date.parse('2026-12-03T08:00:00Z'),pair=generateKeyPairSync('ed25519'),keys={test:pair.publicKey.export({type:'spki',format:'pem'})};
+const source=await fs.readFile('electron/main.cjs','utf8'),seed=completeHexSeed(await loadServerSeed('data')),now=Date.parse('2026-12-03T08:00:00Z'),pair=generateKeyPairSync('ed25519'),keys={test:pair.publicKey.export({type:'spki',format:'pem'})};
 const envelope=manifest=>{const payload=Buffer.from(JSON.stringify(manifest));return {keyId:'test',payload:payload.toString('base64'),signature:sign(null,payload,pair.privateKey).toString('base64')};};
 function fixtureBundle(value=seed,sequence=100){
  const recipe=createGenerationRecipe(value,serverBuildJobs(value)),bundle=projectGenerationBundle(value,recipe),packed=packGenerationBundle(bundle,recipe),manifest={schema:2,patch:value.game.patch,version:value.game.version,sequence,publishedAt:'2026-12-03T06:00:00Z',checkedAt:'2026-12-03T05:00:00Z',files:packed.files,recipe};manifest.release=generationRelease(manifest);

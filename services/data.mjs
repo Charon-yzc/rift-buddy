@@ -132,10 +132,11 @@ export async function collectSnapshot(progress = () => {}, previous = null, {rea
   const [champions, items, runes, spells, cnResult] = await Promise.all([
     readJSON(`${base}/championFull.json`), readJSON(`${base}/item.json`),
     readJSON(`${base}/runesReforged.json`), readJSON(`${base}/summoner.json`),
-    readJSON(`${CN}/heroList/hero_list.js`).catch(() => null),
+    readJSON(`${CN}/heroList/hero_list.js`).catch(() => readJSON(`${CN}/heroList/hero_list.js`).catch(() => null)),
   ]);
   if (Object.keys(champions.data || {}).length < 150 || runes.length !== 5 || !items.data) throw new Error('官方资料不完整，已保留原数据');
-  const cnHeroes = new Map((cnResult?.hero || []).map(h => [h.alias.toLowerCase(), h]));
+  const cnHeroes = new Map((Array.isArray(cnResult?.hero) ? cnResult.hero : []).filter(h => typeof h?.alias === 'string' && typeof h.title === 'string' && h.title.trim() && typeof h.name === 'string' && h.name.trim()).map(h => [h.alias.toLowerCase(), h]));
+  const prevCnHeroes = new Map((previous?.cnVersion && Array.isArray(previous?.champions) ? previous.champions : []).map(c => [c.id.toLowerCase(), c]));
   const patch = version.split('.').slice(0,2).join('.');
   const cd = `https://raw.communitydragon.org/${patch}`;
   const enrichedChampions=await enrichChampionStats(Object.values(champions.data),patch,readJSON,progress);
@@ -171,16 +172,20 @@ export async function collectSnapshot(progress = () => {}, previous = null, {rea
       names:`${CN}/heroList/hero_list.js`, augments:augmentSource,
       augmentDescriptions:augmentSource?`${cd}/game/maps/modespecificdata/kiwi.bin.json`:null,
       championCombatStats:`${cd}/game/data/characters` },
-    cnVersion:cnResult?.version || null, augmentError,
-    champions:enrichedChampions.map(c => ({
-      id:c.id, key:Number(c.key), name:cnHeroes.get(c.id.toLowerCase())?.title || c.name,
-      title:cnHeroes.get(c.id.toLowerCase())?.name || c.title, tags:c.tags, info:c.info, stats:c.stats,
-      combatStatsSource:c.combatStatsSource,
-      mechanicSource:captureChampionMechanicSource(c,patch,version,new Date(clock()).toISOString()),
-      mechanics:{passive:{name:c.passive?.name,description:cleanText(c.passive?.description)},spells:c.spells.map(s=>({name:s.name,description:cleanText(s.description),maxrank:s.maxrank,cooldown:s.cooldown,cost:s.cost,effect:s.effect}))},
-      keywords:cnHeroes.get(c.id.toLowerCase())?.keywords || `${c.id},${c.name},${c.title}`,
-      icon:`${DD}/cdn/${version}/img/champion/${c.image.full}`,
-    })),
+    cnVersion: (cnHeroes.size && cnResult?.version) || (previous?.cnVersion && enrichedChampions.every(c => prevCnHeroes.has(c.id.toLowerCase())) ? previous.cnVersion : null), augmentError,
+    champions:enrichedChampions.map(c => {
+      const cn = cnHeroes.get(c.id.toLowerCase()), prev = prevCnHeroes.get(c.id.toLowerCase());
+      const name = cn?.title || prev?.name || c.title || c.name;
+      const title = cn?.name || prev?.title || c.name || c.title;
+      return {
+        id:c.id, key:Number(c.key), name, title, tags:c.tags, info:c.info, stats:c.stats,
+        combatStatsSource:c.combatStatsSource,
+        mechanicSource:captureChampionMechanicSource(c,patch,version,new Date(clock()).toISOString()),
+        mechanics:{passive:{name:c.passive?.name,description:cleanText(c.passive?.description)},spells:c.spells.map(s=>({name:s.name,description:cleanText(s.description),maxrank:s.maxrank,cooldown:s.cooldown,cost:s.cost,effect:s.effect}))},
+        keywords:cn?.keywords || prev?.keywords || `${c.id},${name},${title}`,
+        icon:`${DD}/cdn/${version}/img/champion/${c.image.full}`,
+      };
+    }),
     items:Object.fromEntries(Object.entries(items.data).map(([id,i]) => [id, {
       id:Number(id), name:i.name, description:cleanText(i.description), tags:i.tags, gold:i.gold, maps:i.maps,
       from:i.from || [], into:i.into || [], inStore:i.inStore !== false, requiredAlly:i.requiredAlly,requiredChampion:i.requiredChampion,stats:i.stats,specialRecipe:i.specialRecipe||null,

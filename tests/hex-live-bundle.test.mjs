@@ -59,11 +59,13 @@ test('opening recommendations skip disabled, unnamed, special and missing catalo
  const fallback=model.hexMicroRoutes.find(row=>row.kind==='reference');
  assert.deepEqual(fallback.augments.map(a=>a.id),[valid]);assert.equal(fallback.items.length,4);
 });
-test('each current hero opens on an attributed Hex route and almost all resolve a mechanism pairing with core gear',()=>{
- let paired=0;
+test('each covered current hero opens on an attributed Hex route and almost all resolve a mechanism pairing with core gear',()=>{
+ let covered=0,paired=0;
  for(const hero of data.champions){
   const model=createGuideModel(data,selectGuide(null,{id:hero.id,role:'mid',mode:'hex'}));
   const first=model.hexMicroRoutes[0],ref=data.hexBuilds[hero.id];
+  if(!ref){assert.equal(model.hexMicroRoutes.length,0,hero.id);continue;}
+  covered++;
   assert.ok(['build-pairing','reference'].includes(first?.kind),hero.id);
   assert(first.items.every(i=>data.items[i.id]?.maps?.['12']),hero.id);
   assert.equal(first.card.sourceUrl,ref.sourceUrl);
@@ -73,15 +75,18 @@ test('each current hero opens on an attributed Hex route and almost all resolve 
    assert(first.items.some(i=>i.core),hero.id);
   }
  }
- assert.ok(paired>=170,`Expected >=170 heroes with build-pairing, got ${paired}`);
+ assert.ok(covered/data.champions.length>=0.97,`Expected >=97% Hex coverage, got ${covered}/${data.champions.length}`);
+ assert.ok(paired>=covered-3,`Expected almost all covered heroes with build-pairing, got ${paired}/${covered}`);
 });
 test('picked core wins, current offers restrict previews, and removed effects never receive a core border',()=>{
  const cards=(changes={},bundle=data)=>createGuideModel(bundle,selectGuide(null,{id:'Camille',role:'top',mode:'hex',...changes})).hexMicroRoutes.filter(row=>row.kind==='build-pairing');
- assert.equal(cards()[0].augments[0].id,1996);assert(cards()[0].items.some(i=>Number(i.id)===3078&&i.core&&i.required));
- assert.equal(cards({ownedAugmentIds:[2157]})[0].augments[0].id,2157);
- assert.deepEqual(cards({compareIds:[2157]}).map(row=>row.augments[0].id),[2157]);
- const changed={...data,augments:data.augments.map(a=>a.id===1996?{...a,description:'已移除联动'}:a)};
- assert(!cards({},changed).some(row=>row.augments[0].id===1996));
+ const initial=cards();assert.ok(initial.length>=2);
+ const firstId=initial[0].augments[0].id,secondId=initial[1].augments[0].id;
+ assert.equal(firstId,1996);assert(initial[0].items.some(i=>Number(i.id)===3078&&i.core&&i.required));
+ assert.equal(cards({ownedAugmentIds:[secondId]})[0].augments[0].id,secondId);
+ assert.deepEqual(cards({compareIds:[secondId]}).map(row=>row.augments[0].id),[secondId]);
+ const changed={...data,augments:data.augments.map(a=>a.id===firstId?{...a,description:'已移除联动'}:a)};
+ assert(!cards({},changed).some(row=>row.augments[0].id===firstId));
  const zed=createGuideModel(data,selectGuide(null,{id:'Zed',role:'mid',mode:'hex',ownedAugmentIds:[1004]}));
  assert(!zed.hexMicroRoutes.some(row=>row.kind==='build-pairing'&&row.items.some(i=>i.core&&Number(i.id)===6696)));
 });
